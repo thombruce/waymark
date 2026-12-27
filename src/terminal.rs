@@ -37,7 +37,7 @@ pub async fn text(pool: SqlitePool) -> Result<Text<'static>, sqlx::Error> {
 // `a`: the input is the new todo's title.
 pub async fn add(pool: SqlitePool, input: String) -> Result<Outcome, sqlx::Error> {
     match todos::validate(&input) {
-        Ok(title) => todos::insert(&pool, title).await.map(|()| Outcome::Done),
+        Ok(title) => todos::insert(&pool, &title).await.map(|()| Outcome::Done),
         Err(problem) => Ok(Outcome::Rejected(problem.to_owned())),
     }
 }
@@ -69,27 +69,26 @@ pub async fn move_by(
         Ok(id) => id,
         Err(rejected) => return Ok(rejected),
     };
-    let todos = todos::todos(&pool).await?;
-    let end = match direction {
-        Direction::Up => todos.first(),
-        Direction::Down => todos.last(),
-    };
-    if end.is_some_and(|todo| todo.id == id) {
-        let message = match direction {
-            Direction::Up => "It's already at the top.",
-            Direction::Down => "It's already at the bottom.",
-        };
-        return Ok(Outcome::Rejected(message.to_owned()));
+    if todos::swap_with_neighbour(&pool, id, direction).await? {
+        return Ok(Outcome::Done);
     }
-    todos::swap_with_neighbour(&pool, id, direction)
-        .await
-        .map(|()| Outcome::Done)
+    let message = match direction {
+        Direction::Up => "It's already at the top.",
+        Direction::Down => "It's already at the bottom.",
+    };
+    Ok(Outcome::Rejected(message.to_owned()))
 }
 
 // The id typed (`17` or `#17`), if that todo exists; else the refusal to
 // show, with the prompt left open.
 async fn pick(pool: &SqlitePool, input: &str) -> Result<Result<i64, Outcome>, sqlx::Error> {
-    let Ok(id) = input.trim().trim_start_matches('#').parse::<i64>() else {
+    let input = input.trim();
+    let Ok(id) = input
+        .strip_prefix('#')
+        .unwrap_or(input)
+        .trim()
+        .parse::<i64>()
+    else {
         return Ok(Err(Outcome::Rejected("Type a todo's #number.".to_owned())));
     };
     let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM todos WHERE id = ?")
@@ -180,6 +179,23 @@ mod tests {
             let outcome = delete(pool.clone(), input.to_owned()).await?;
             assert_eq!(rejected(&outcome), Some(message), "{input}");
         }
+        assert_eq!(lines(&pool).await?.len(), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_id_is_never_reused() -> TestResult {
+        let pool = crate::connect("sqlite::memory:").await?;
+        for title in ["Milk", "Eggs"] {
+            add(pool.clone(), title.to_owned()).await?;
+        }
+        // The newest todo goes; a new one mustn't take its id, or a screen
+        // still showing #2 would act on it.
+        delete(pool.clone(), "2".to_owned()).await?;
+        add(pool.clone(), "Rent".to_owned()).await?;
+        assert_eq!(lines(&pool).await?, ["#1 ☐ Milk", "#3 ☐ Rent"]);
+        let stale = delete(pool.clone(), "2".to_owned()).await?;
+        assert_eq!(rejected(&stale), Some("There's no todo #2."));
         assert_eq!(lines(&pool).await?.len(), 2);
         Ok(())
     }

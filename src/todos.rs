@@ -51,7 +51,7 @@ pub async fn add(
             };
         }
     };
-    if let Err(err) = insert(&pool, title).await {
+    if let Err(err) = insert(&pool, &title).await {
         return unavailable(&hx, &content, "adding a todo", &err, Scope::List);
     }
     if hx.fragment() {
@@ -126,6 +126,7 @@ async fn reorder(
     id: i64,
     direction: Direction,
 ) -> Response {
+    // At either end nothing moves, and the list is shown as it is.
     if let Err(err) = swap_with_neighbour(pool, id, direction).await {
         return unavailable(hx, content, "moving a todo", &err, Scope::List);
     }
@@ -166,22 +167,22 @@ pub async fn remove(pool: &SqlitePool, id: i64) -> Result<(), sqlx::Error> {
         .map(|_| ())
 }
 
-// Swap positions with the todo just above or below, in one transaction. At
-// either end (or for a todo that's gone) nothing moves. IMMEDIATE takes the
+// Swap positions with the todo just above or below, in one transaction, and
+// say whether it moved: at either end (or for a todo that's gone) it doesn't. IMMEDIATE takes the
 // write lock up front: a deferred transaction that reads, then writes, can
 // fail with "busy" when another write overlaps.
 pub async fn swap_with_neighbour(
     pool: &SqlitePool,
     id: i64,
     direction: Direction,
-) -> Result<(), sqlx::Error> {
+) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let Some(position) = sqlx::query_scalar::<_, i64>("SELECT position FROM todos WHERE id = ?")
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?
     else {
-        return Ok(());
+        return Ok(false);
     };
     let neighbour = match direction {
         Direction::Up => {
@@ -196,7 +197,7 @@ pub async fn swap_with_neighbour(
         .fetch_optional(&mut *tx)
         .await?
     else {
-        return Ok(());
+        return Ok(false);
     };
     for (todo, to) in [(id, other_position), (other, position)] {
         sqlx::query("UPDATE todos SET position = ? WHERE id = ?")
@@ -205,18 +206,20 @@ pub async fn swap_with_neighbour(
             .execute(&mut *tx)
             .await?;
     }
-    tx.commit().await
+    tx.commit().await?;
+    Ok(true)
 }
 
-// The trimmed title, or what's wrong with it.
-pub fn validate(title: &str) -> Result<&str, &'static str> {
-    let title = title.trim();
+// The title with its whitespace tidied (runs of spaces, tabs or newlines,
+// say from a paste, become one space), or what's wrong with it.
+pub fn validate(title: &str) -> Result<String, &'static str> {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
     if title.is_empty() {
         Err("Add a title.")
     } else if title.chars().any(char::is_control) {
-        // A newline or an escape: harmless on the web (maud escapes) and in
+        // An escape or the like: harmless on the web (maud escapes) and in
         // the terminal (ratatui drops them), but never what was meant.
-        Err("Keep it to one line of text.")
+        Err("Leave out special characters.")
     } else if title.chars().count() > MAX_TITLE {
         Err("Keep it to 200 characters.")
     } else {
@@ -402,11 +405,15 @@ mod tests {
 
     #[test]
     fn titles_are_trimmed_and_bounded() {
-        assert_eq!(validate("  Milk  "), Ok("Milk"));
+        assert_eq!(validate("  Milk  ").as_deref(), Ok("Milk"));
         assert!(validate("   ").is_err());
         assert!(validate(&"x".repeat(200)).is_ok());
         assert!(validate(&"x".repeat(201)).is_err());
-        assert!(validate("Milk\nEggs").is_err());
+        // Pasted tabs and newlines become spaces; other controls are refused.
+        assert_eq!(
+            validate("Milk\tand\n\n eggs").as_deref(),
+            Ok("Milk and eggs")
+        );
         assert!(validate("\u{1b}[31mMilk").is_err());
     }
 }
