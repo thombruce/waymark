@@ -9,10 +9,11 @@ use std::str::FromStr;
 
 use axum::routing::{get, post};
 use include_dir::{Dir, include_dir};
-use sherwood::Site;
+use sherwood::{Action, Site};
 use sqlx::SqlitePool;
 use sqlx::sqlite::SqliteConnectOptions;
 
+mod terminal;
 mod todos;
 
 static CONTENT: Dir = include_dir!("$CARGO_MANIFEST_DIR/content");
@@ -27,6 +28,31 @@ fn site(pool: SqlitePool) -> Site<SqlitePool> {
         .route("/todos/{id}/up", post(todos::move_up))
         .route("/todos/{id}/down", post(todos::move_down))
         .nav("/todos", "Todos", 2)
+        // Over SSH: the list as a screen, its writes as keys.
+        .screen("/todos", |ctx| terminal::text(ctx.state))
+        .action(
+            "/todos",
+            Action::new('a', "add", "New todo"),
+            |ctx, input| terminal::add(ctx.state, input),
+        )
+        .action(
+            "/todos",
+            Action::new('d', "done", "Number"),
+            |ctx, input| terminal::done(ctx.state, input),
+        )
+        .action(
+            "/todos",
+            Action::new('x', "delete", "Number"),
+            |ctx, input| terminal::delete(ctx.state, input),
+        )
+        .action("/todos", Action::new('k', "up", "Number"), |ctx, input| {
+            terminal::move_by(ctx.state, input, todos::Direction::Up)
+        })
+        .action(
+            "/todos",
+            Action::new('j', "down", "Number"),
+            |ctx, input| terminal::move_by(ctx.state, input, todos::Direction::Down),
+        )
         .htmx()
 }
 

@@ -14,10 +14,10 @@ use sqlx::SqlitePool;
 const MAX_TITLE: usize = 200;
 
 #[derive(sqlx::FromRow)]
-struct Todo {
-    id: i64,
-    title: String,
-    done: bool,
+pub struct Todo {
+    pub id: i64,
+    pub title: String,
+    pub done: bool,
 }
 
 // The add form as submitted. A missing field defaults to empty, so it fails
@@ -40,7 +40,7 @@ pub async fn add(
     content: SiteContent,
     Form(draft): Form<Draft>,
 ) -> Response {
-    let title = match validate(&draft) {
+    let title = match validate(&draft.title) {
         Ok(title) => title,
         Err(problem) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
@@ -51,14 +51,7 @@ pub async fn add(
             };
         }
     };
-    let inserted = sqlx::query(
-        "INSERT INTO todos (title, position)
-         VALUES (?, (SELECT COALESCE(MAX(position), 0) + 1 FROM todos))",
-    )
-    .bind(title)
-    .execute(&pool)
-    .await;
-    if let Err(err) = inserted {
+    if let Err(err) = insert(&pool, title).await {
         return unavailable(&hx, &content, "adding a todo", &err, Scope::List);
     }
     if hx.fragment() {
@@ -75,13 +68,7 @@ pub async fn toggle(
     content: SiteContent,
     Path(id): Path<i64>,
 ) -> Response {
-    let toggled = sqlx::query_as::<_, Todo>(
-        "UPDATE todos SET done = NOT done WHERE id = ? RETURNING id, title, done",
-    )
-    .bind(id)
-    .fetch_optional(&pool)
-    .await;
-    match toggled {
+    match toggle_done(&pool, id).await {
         Err(err) => unavailable(&hx, &content, "marking a todo", &err, Scope::Item),
         // A todo that's gone (deleted elsewhere) leaves the list.
         Ok(todo) if hx.fragment() => {
@@ -98,16 +85,12 @@ pub async fn delete(
     content: SiteContent,
     Path(id): Path<i64>,
 ) -> Response {
-    let deleted = sqlx::query("DELETE FROM todos WHERE id = ?")
-        .bind(id)
-        .execute(&pool)
-        .await;
-    match deleted {
+    match remove(&pool, id).await {
         Err(err) => unavailable(&hx, &content, "deleting a todo", &err, Scope::List),
         // The list without it, focus back in the form: the button pressed is
         // gone, and focus mustn't drop to the top of the page.
-        Ok(_) if hx.fragment() => list_fragment(&pool, StatusCode::OK, "", None, true).await,
-        Ok(_) => Redirect::to("/todos").into_response(),
+        Ok(()) if hx.fragment() => list_fragment(&pool, StatusCode::OK, "", None, true).await,
+        Ok(()) => Redirect::to("/todos").into_response(),
     }
 }
 
@@ -153,11 +136,41 @@ async fn reorder(
     }
 }
 
+// The list's writes, shared by the web handlers and the terminal.
+
+// Add to the end of the list.
+pub async fn insert(pool: &SqlitePool, title: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO todos (title, position)
+         VALUES (?, (SELECT COALESCE(MAX(position), 0) + 1 FROM todos))",
+    )
+    .bind(title)
+    .execute(pool)
+    .await
+    .map(|_| ())
+}
+
+// Done, or not done again; None if it's gone.
+pub async fn toggle_done(pool: &SqlitePool, id: i64) -> Result<Option<Todo>, sqlx::Error> {
+    sqlx::query_as("UPDATE todos SET done = NOT done WHERE id = ? RETURNING id, title, done")
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+}
+
+pub async fn remove(pool: &SqlitePool, id: i64) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM todos WHERE id = ?")
+        .bind(id)
+        .execute(pool)
+        .await
+        .map(|_| ())
+}
+
 // Swap positions with the todo just above or below, in one transaction. At
 // either end (or for a todo that's gone) nothing moves. IMMEDIATE takes the
 // write lock up front: a deferred transaction that reads, then writes, can
 // fail with "busy" when another write overlaps.
-async fn swap_with_neighbour(
+pub async fn swap_with_neighbour(
     pool: &SqlitePool,
     id: i64,
     direction: Direction,
@@ -196,8 +209,8 @@ async fn swap_with_neighbour(
 }
 
 // The trimmed title, or what's wrong with it.
-fn validate(draft: &Draft) -> Result<&str, &'static str> {
-    let title = draft.title.trim();
+pub fn validate(title: &str) -> Result<&str, &'static str> {
+    let title = title.trim();
     if title.is_empty() {
         Err("Add a title.")
     } else if title.chars().count() > MAX_TITLE {
@@ -207,7 +220,7 @@ fn validate(draft: &Draft) -> Result<&str, &'static str> {
     }
 }
 
-async fn todos(pool: &SqlitePool) -> Result<Vec<Todo>, sqlx::Error> {
+pub async fn todos(pool: &SqlitePool) -> Result<Vec<Todo>, sqlx::Error> {
     sqlx::query_as("SELECT id, title, done FROM todos ORDER BY position, id")
         .fetch_all(pool)
         .await
@@ -381,16 +394,13 @@ fn item(todo: &Todo) -> Markup {
 #[cfg(test)]
 #[allow(clippy::panic_in_result_fn)]
 mod tests {
-    use super::{Draft, validate};
+    use super::validate;
 
     #[test]
     fn titles_are_trimmed_and_bounded() {
-        let draft = |title: &str| Draft {
-            title: title.to_owned(),
-        };
-        assert_eq!(validate(&draft("  Milk  ")), Ok("Milk"));
-        assert!(validate(&draft("   ")).is_err());
-        assert!(validate(&draft(&"x".repeat(200))).is_ok());
-        assert!(validate(&draft(&"x".repeat(201))).is_err());
+        assert_eq!(validate("  Milk  "), Ok("Milk"));
+        assert!(validate("   ").is_err());
+        assert!(validate(&"x".repeat(200)).is_ok());
+        assert!(validate(&"x".repeat(201)).is_err());
     }
 }

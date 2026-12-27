@@ -8,4 +8,6 @@ cargo run    # http://localhost:3000, ssh -p 2222 localhost
 
 The list is at `/todos`: add, tick off, move up and down, delete. Every action is a plain form, so it works without JavaScript; with it, htmx swaps only what changed.
 
+Over SSH (`ssh -p 2222 localhost`), `t` opens the same list, numbered: `a` adds, and `d`, `x`, `k` and `j` tick off, delete, or move up and down the todo whose number you type.
+
 `$DATABASE_URL` picks the SQLite file (default `sqlite:waymark.db`), created and migrated on start. `$PORT`, `$SSH_PORT`, `$SSH_HOST_KEY` and `$RUST_LOG` are Sherwood's. There are no accounts yet, so anyone who can reach the server can edit the list: run it locally.
