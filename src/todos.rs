@@ -213,6 +213,10 @@ pub fn validate(title: &str) -> Result<&str, &'static str> {
     let title = title.trim();
     if title.is_empty() {
         Err("Add a title.")
+    } else if title.chars().any(char::is_control) {
+        // A newline or an escape: harmless on the web (maud escapes) and in
+        // the terminal (ratatui drops them), but never what was meant.
+        Err("Keep it to one line of text.")
     } else if title.chars().count() > MAX_TITLE {
         Err("Keep it to 200 characters.")
     } else {
@@ -402,5 +406,7 @@ mod tests {
         assert!(validate("   ").is_err());
         assert!(validate(&"x".repeat(200)).is_ok());
         assert!(validate(&"x".repeat(201)).is_err());
+        assert!(validate("Milk\nEggs").is_err());
+        assert!(validate("\u{1b}[31mMilk").is_err());
     }
 }

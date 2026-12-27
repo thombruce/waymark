@@ -37,7 +37,7 @@ fn site(pool: SqlitePool) -> Site<SqlitePool> {
         )
         .action(
             "/todos",
-            Action::new('d', "done", "Number"),
+            Action::new('d', "done/undo", "Number"),
             |ctx, input| terminal::done(ctx.state, input),
         )
         .action(

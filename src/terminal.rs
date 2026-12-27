@@ -1,6 +1,8 @@
 // The todo list over SSH: Sherwood's default terminal layout shows it as a
 // route screen (`Site::screen`), and its actions (`Site::action`) are the
-// list's writes, a key each. Todos are picked by their number on the screen.
+// list's writes, a key each. Todos are picked by their id (`#17`), not their
+// place in the list: the screen can be stale (it reloads on `r` or after an
+// action), and a place would then pick a different todo than the one seen.
 use sherwood::Outcome;
 use sherwood::ratatui::style::{Modifier, Style};
 use sherwood::ratatui::text::{Line, Text};
@@ -8,24 +10,21 @@ use sqlx::SqlitePool;
 
 use crate::todos::{self, Direction};
 
-// The screen: each todo numbered, ticked off ones crossed out.
+// The screen: each todo with its id, ticked off ones crossed out.
 pub async fn text(pool: SqlitePool) -> Result<Text<'static>, sqlx::Error> {
     let todos = todos::todos(&pool).await?;
     let dim = Style::default().add_modifier(Modifier::DIM);
     let mut lines = vec![
         Line::styled("Todos", Style::default().add_modifier(Modifier::BOLD)),
-        Line::styled("Pick a todo by its number.", dim),
+        Line::styled("Pick a todo by its #number.", dim),
         Line::default(),
     ];
     if todos.is_empty() {
         lines.push(Line::from("Nothing to do."));
     }
-    for (number, todo) in (1_usize..).zip(todos) {
-        let line = format!(
-            "{number:>2}. {} {}",
-            if todo.done { "☑" } else { "☐" },
-            todo.title
-        );
+    for todo in todos {
+        let mark = if todo.done { "☑" } else { "☐" };
+        let line = format!("#{} {mark} {}", todo.id, todo.title);
         lines.push(if todo.done {
             Line::styled(line, dim.add_modifier(Modifier::CROSSED_OUT))
         } else {
@@ -43,7 +42,7 @@ pub async fn add(pool: SqlitePool, input: String) -> Result<Outcome, sqlx::Error
     }
 }
 
-// `d`: tick off (or un-tick) the todo with that number.
+// `d`: tick off (or un-tick) the todo with that id.
 pub async fn done(pool: SqlitePool, input: String) -> Result<Outcome, sqlx::Error> {
     match pick(&pool, &input).await? {
         Ok(id) => todos::toggle_done(&pool, id).await.map(|_| Outcome::Done),
@@ -51,7 +50,7 @@ pub async fn done(pool: SqlitePool, input: String) -> Result<Outcome, sqlx::Erro
     }
 }
 
-// `x`: delete the todo with that number.
+// `x`: delete the todo with that id.
 pub async fn delete(pool: SqlitePool, input: String) -> Result<Outcome, sqlx::Error> {
     match pick(&pool, &input).await? {
         Ok(id) => todos::remove(&pool, id).await.map(|()| Outcome::Done),
@@ -59,32 +58,45 @@ pub async fn delete(pool: SqlitePool, input: String) -> Result<Outcome, sqlx::Er
     }
 }
 
-// `k` and `j`: move the todo with that number up or down one.
+// `k` and `j`: move the todo with that id up or down one. At either end
+// that's refused rather than silently doing nothing.
 pub async fn move_by(
     pool: SqlitePool,
     input: String,
     direction: Direction,
 ) -> Result<Outcome, sqlx::Error> {
-    match pick(&pool, &input).await? {
-        Ok(id) => todos::swap_with_neighbour(&pool, id, direction)
-            .await
-            .map(|()| Outcome::Done),
-        Err(rejected) => Ok(rejected),
+    let id = match pick(&pool, &input).await? {
+        Ok(id) => id,
+        Err(rejected) => return Ok(rejected),
+    };
+    let todos = todos::todos(&pool).await?;
+    let end = match direction {
+        Direction::Up => todos.first(),
+        Direction::Down => todos.last(),
+    };
+    if end.is_some_and(|todo| todo.id == id) {
+        let message = match direction {
+            Direction::Up => "It's already at the top.",
+            Direction::Down => "It's already at the bottom.",
+        };
+        return Ok(Outcome::Rejected(message.to_owned()));
     }
+    todos::swap_with_neighbour(&pool, id, direction)
+        .await
+        .map(|()| Outcome::Done)
 }
 
-// The id of the todo numbered `input` on the screen (1 is the first), or
-// the refusal to show. Numbers follow the list's current order.
+// The id typed (`17` or `#17`), if that todo exists; else the refusal to
+// show, with the prompt left open.
 async fn pick(pool: &SqlitePool, input: &str) -> Result<Result<i64, Outcome>, sqlx::Error> {
-    let Ok(number) = input.trim().parse::<usize>() else {
-        return Ok(Err(Outcome::Rejected("Type a todo's number.".to_owned())));
+    let Ok(id) = input.trim().trim_start_matches('#').parse::<i64>() else {
+        return Ok(Err(Outcome::Rejected("Type a todo's #number.".to_owned())));
     };
-    let todos = todos::todos(pool).await?;
-    Ok(number
-        .checked_sub(1)
-        .and_then(|index| todos.get(index))
-        .map(|todo| todo.id)
-        .ok_or_else(|| Outcome::Rejected(format!("There's no todo {number}."))))
+    let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM todos WHERE id = ?")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(exists.ok_or_else(|| Outcome::Rejected(format!("There's no todo #{id}."))))
 }
 
 // Tests are allowed to panic (asserts); the panic-restriction lints target the
@@ -112,7 +124,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_terminal_lists_and_edits_by_number() -> TestResult {
+    async fn the_terminal_lists_and_edits_by_id() -> TestResult {
         let pool = crate::connect("sqlite::memory:").await?;
         assert_eq!(lines(&pool).await?, ["Nothing to do."]);
 
@@ -126,7 +138,7 @@ mod tests {
         assert_eq!(rejected(&blank), Some("Add a title."));
         assert_eq!(
             lines(&pool).await?,
-            [" 1. ☐ Milk", " 2. ☐ Eggs", " 3. ☐ Bread"]
+            ["#1 ☐ Milk", "#2 ☐ Eggs", "#3 ☐ Bread"]
         );
 
         assert!(matches!(
@@ -135,27 +147,35 @@ mod tests {
         ));
         let text = text(pool.clone()).await?;
         let eggs = text.lines.get(4).ok_or("no line for Eggs")?;
-        assert_eq!(eggs.to_string(), " 2. ☑ Eggs");
+        assert_eq!(eggs.to_string(), "#2 ☑ Eggs");
         assert!(eggs.style.add_modifier.contains(Modifier::CROSSED_OUT));
 
-        move_by(pool.clone(), "3".to_owned(), Direction::Up).await?;
-        move_by(pool.clone(), "1".to_owned(), Direction::Down).await?;
+        // Ids stay with their todos as they move.
+        for (input, direction) in [("3", Direction::Up), ("#1", Direction::Down)] {
+            let outcome = move_by(pool.clone(), input.to_owned(), direction).await?;
+            assert!(matches!(outcome, Outcome::Done), "{input}");
+        }
         assert_eq!(
             lines(&pool).await?,
-            [" 1. ☐ Bread", " 2. ☐ Milk", " 3. ☑ Eggs"]
+            ["#3 ☐ Bread", "#1 ☐ Milk", "#2 ☑ Eggs"]
         );
+        // Past either end is refused, not silently ignored.
+        let top = move_by(pool.clone(), "3".to_owned(), Direction::Up).await?;
+        assert_eq!(rejected(&top), Some("It's already at the top."));
+        let bottom = move_by(pool.clone(), "2".to_owned(), Direction::Down).await?;
+        assert_eq!(rejected(&bottom), Some("It's already at the bottom."));
 
         assert!(matches!(
-            delete(pool.clone(), "1".to_owned()).await?,
+            delete(pool.clone(), "#3".to_owned()).await?,
             Outcome::Done
         ));
-        assert_eq!(lines(&pool).await?, [" 1. ☐ Milk", " 2. ☑ Eggs"]);
+        assert_eq!(lines(&pool).await?, ["#1 ☐ Milk", "#2 ☑ Eggs"]);
 
-        // Numbers that don't pick a todo are refused, with a reason.
+        // An id that's gone (a stale screen) is refused, never another todo.
         for (input, message) in [
-            ("0", "There's no todo 0."),
-            ("3", "There's no todo 3."),
-            ("two", "Type a todo's number."),
+            ("3", "There's no todo #3."),
+            ("0", "There's no todo #0."),
+            ("two", "Type a todo's #number."),
         ] {
             let outcome = delete(pool.clone(), input.to_owned()).await?;
             assert_eq!(rejected(&outcome), Some(message), "{input}");
