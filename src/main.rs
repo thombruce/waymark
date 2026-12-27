@@ -16,17 +16,21 @@ use sqlx::sqlite::SqliteConnectOptions;
 mod todos;
 
 static CONTENT: Dir = include_dir!("$CARGO_MANIFEST_DIR/content");
+// Scripts served under /assets/: the drag-to-reorder script and SortableJS.
+static ASSETS: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets");
 
 // ponytail: one list, no accounts. Anyone who can reach the server can edit
 // it, so it's for running locally until accounts come.
 fn site(pool: SqlitePool) -> Site<SqlitePool> {
     Site::with_state(&CONTENT, pool)
         .route("/todos", get(todos::show).post(todos::add))
+        .route("/todos/order", post(todos::order))
         .route("/todos/{id}/toggle", post(todos::toggle))
         .route("/todos/{id}/delete", post(todos::delete))
         .route("/todos/{id}/up", post(todos::move_up))
         .route("/todos/{id}/down", post(todos::move_down))
         .nav("/todos", "Todos", 2)
+        .assets(&ASSETS)
         .htmx()
 }
 
@@ -193,7 +197,10 @@ mod tests {
             .oneshot(post("/todos/1/toggle", "", true)?)
             .await?;
         let body = body_string(res).await?;
-        assert!(body.starts_with(r#"<li id="todo-1">"#), "{body}");
+        assert!(
+            body.starts_with(r#"<li id="todo-1" data-id="1">"#),
+            "{body}"
+        );
         assert!(body.contains("<s>Milk</s>"), "{body}");
         assert!(body.contains(r#"aria-pressed="true""#), "{body}");
         // And back, by plain form.
@@ -278,6 +285,67 @@ mod tests {
             let header = |name: &str| res.headers().get(name).and_then(|v| v.to_str().ok());
             assert_eq!(header("hx-retarget"), Some("#todo-status"), "{uri}");
             assert_eq!(header("hx-reswap"), Some("innerHTML"), "{uri}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dragging_sets_the_whole_order() -> TestResult {
+        let app = test_app().await?;
+        for title in ["A", "B", "C", "D"] {
+            app.clone()
+                .oneshot(post("/todos", &format!("title={title}"), false)?)
+                .await?;
+        }
+        // htmx gets the list, without stealing focus to the form.
+        let res = app
+            .clone()
+            .oneshot(post("/todos/order", "order=3,1,4,2", true)?)
+            .await?;
+        let body = body_string(res).await?;
+        assert!(body.starts_with(r#"<section id="todos">"#), "{body}");
+        assert!(!body.contains("autofocus"), "{body}");
+        assert_eq!(titles(&app).await?, ["C", "A", "D", "B"]);
+
+        // Unknown, repeated and junk ids are ignored; todos the page didn't
+        // list (added elsewhere) follow in their current order.
+        let res = app
+            .clone()
+            .oneshot(post("/todos/order", "order=2,99,2,x,1", false)?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(titles(&app).await?, ["B", "A", "C", "D"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_list_loads_its_drag_script_and_hides_handles() -> TestResult {
+        let app = test_app().await?;
+        app.clone()
+            .oneshot(post("/todos", "title=Milk", false)?)
+            .await?;
+        let body = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+        let attr = |name: &str| -> Option<String> {
+            let rest = body.split(&format!(r#"{name}=""#)).nth(1)?;
+            rest.split('"').next().map(str::to_owned)
+        };
+        let script = attr(r#"<script type="module" src"#).ok_or("no drag script")?;
+        let library = attr("data-sortable").ok_or("no library URL")?;
+        assert!(script.starts_with("/assets/todos.js?v="), "{script}");
+        assert!(
+            library.starts_with("/assets/vendor/sortable.esm.js?v="),
+            "{library}"
+        );
+        // The handle needs the script, so it starts hidden.
+        assert!(body.contains("<span data-handle hidden"), "{body}");
+        for uri in [script, library] {
+            let res = app.clone().oneshot(get(&uri)?).await?;
+            assert_eq!(res.status(), StatusCode::OK, "{uri}");
+            let kind = res
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok());
+            assert_eq!(kind, Some("text/javascript; charset=utf-8"), "{uri}");
         }
         Ok(())
     }
