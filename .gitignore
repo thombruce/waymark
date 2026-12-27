@@ -1,0 +1,8 @@
+/target
+
+# Local path overrides (e.g. sherwood → ../sherwood)
+.cargo/config.toml
+
+# The local SQLite database (and its WAL/journal files)
+*.db
+*.db-*
