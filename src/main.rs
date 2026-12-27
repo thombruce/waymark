@@ -1,19 +1,48 @@
 //! Waymark: todos that know where and when, on Sherwood.
 //!
 //!   cargo run    # serve on :3000 (and SSH on :2222)
+//!
+//! `$DATABASE_URL` picks the database file (default `sqlite:waymark.db`),
+//! created and migrated on start.
 
+use std::str::FromStr;
+
+use axum::routing::{get, post};
 use include_dir::{Dir, include_dir};
 use sherwood::Site;
+use sqlx::SqlitePool;
+use sqlx::sqlite::SqliteConnectOptions;
+
+mod todos;
 
 static CONTENT: Dir = include_dir!("$CARGO_MANIFEST_DIR/content");
 
-fn site() -> Site {
-    Site::new(&CONTENT).htmx()
+// ponytail: one list, no accounts. Anyone who can reach the server can edit
+// it, so it's for running locally until accounts come.
+fn site(pool: SqlitePool) -> Site<SqlitePool> {
+    Site::with_state(&CONTENT, pool)
+        .route("/todos", get(todos::show).post(todos::add))
+        .route("/todos/{id}/toggle", post(todos::toggle))
+        .route("/todos/{id}/delete", post(todos::delete))
+        .route("/todos/{id}/up", post(todos::move_up))
+        .route("/todos/{id}/down", post(todos::move_down))
+        .nav("/todos", "Todos", 2)
+        .htmx()
+}
+
+// Open the database, creating the file if needed, and bring it up to date.
+async fn connect(url: &str) -> Result<SqlitePool, sqlx::Error> {
+    let options = SqliteConnectOptions::from_str(url)?.create_if_missing(true);
+    let pool = SqlitePool::connect_with(options).await?;
+    sqlx::migrate!().run(&pool).await?;
+    Ok(pool)
 }
 
 #[tokio::main]
-async fn main() -> Result<(), sherwood::Error> {
-    site().serve().await
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let url = std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:waymark.db".into());
+    site(connect(&url).await?).serve().await?;
+    Ok(())
 }
 
 // Tests are allowed to panic (asserts); the panic-restriction lints target the
@@ -21,25 +50,198 @@ async fn main() -> Result<(), sherwood::Error> {
 #[cfg(test)]
 #[allow(clippy::panic_in_result_fn)]
 mod tests {
-    use super::site;
+    use super::{connect, site};
+    use axum::Router;
     use axum::body::Body;
+    use axum::http::header::{CONTENT_TYPE, LOCATION};
     use axum::http::{Request, StatusCode};
+    use axum::response::Response;
     use tower::ServiceExt; // for `oneshot`
 
-    type TestResult = Result<(), Box<dyn std::error::Error>>;
+    type TestResult = Result<(), BoxError>;
+    type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+    // A fresh, migrated database per test: sqlx names each `sqlite::memory:`
+    // uniquely, shared by the pool's connections.
+    async fn test_app() -> Result<Router, BoxError> {
+        let site = site(connect("sqlite::memory:").await?);
+        Ok(site.router(&site.load()?))
+    }
+
+    async fn body_string(res: Response) -> Result<String, BoxError> {
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await?;
+        Ok(String::from_utf8(bytes.to_vec())?)
+    }
+
+    fn get(uri: &str) -> Result<Request<Body>, axum::http::Error> {
+        Request::builder().uri(uri).body(Body::empty())
+    }
+
+    // A same-origin form post, as a browser sends it; `htmx` adds what htmx
+    // adds for a fragment request.
+    fn post(uri: &str, form: &str, htmx: bool) -> Result<Request<Body>, axum::http::Error> {
+        let req = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header("sec-fetch-site", "same-origin");
+        let req = if htmx {
+            req.header("hx-request", "true")
+        } else {
+            req
+        };
+        req.body(Body::from(form.to_owned()))
+    }
+
+    // The todos' titles in list order, read from the page.
+    async fn titles(app: &Router) -> Result<Vec<String>, BoxError> {
+        let body = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+        Ok(body
+            .split(r#"<li id="todo-"#)
+            .skip(1)
+            .filter_map(|li| li.split("</button></form> ").nth(1))
+            .filter_map(|rest| rest.split(" <form").next())
+            .map(|title| {
+                title
+                    .trim_start_matches("<s>")
+                    .trim_end_matches("</s>")
+                    .to_owned()
+            })
+            .collect())
+    }
 
     #[tokio::test]
     async fn home_is_served_boosted() -> TestResult {
-        let site = site();
-        let app = site.router(&site.load()?);
-        let res = app
-            .oneshot(Request::builder().uri("/").body(Body::empty())?)
-            .await?;
+        let app = test_app().await?;
+        let res = app.oneshot(get("/")?).await?;
         assert_eq!(res.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await?;
-        let body = String::from_utf8(bytes.to_vec())?;
+        let body = body_string(res).await?;
         assert!(body.contains("<title>Waymark · Waymark</title>"), "{body}");
         assert!(body.contains(r#"<body hx-boost="true">"#), "{body}");
+        assert!(body.contains(r#"<a href="/todos">Todos</a>"#), "{body}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn adding_redirects_or_answers_with_the_list() -> TestResult {
+        let app = test_app().await?;
+        assert!(
+            body_string(app.clone().oneshot(get("/todos")?).await?)
+                .await?
+                .contains("Nothing to do.")
+        );
+
+        // A plain form post redirects back (post/redirect/get).
+        let res = app
+            .clone()
+            .oneshot(post("/todos", "title=+Milk+", false)?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            res.headers().get(LOCATION).and_then(|v| v.to_str().ok()),
+            Some("/todos")
+        );
+
+        // htmx gets the list section alone, with an empty form.
+        let res = app
+            .clone()
+            .oneshot(post("/todos", "title=Paint+ceiling", true)?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = body_string(res).await?;
+        assert!(body.starts_with(r#"<section id="todos">"#), "{body}");
+        assert!(!body.contains("<html"), "{body}");
+        assert!(body.contains(r#"value="""#), "{body}");
+        assert!(body.contains("autofocus"), "ready for the next: {body}");
+
+        assert_eq!(titles(&app).await?, ["Milk", "Paint ceiling"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_blank_title_is_refused_with_a_message() -> TestResult {
+        let app = test_app().await?;
+        for htmx in [false, true] {
+            let res = app
+                .clone()
+                .oneshot(post("/todos", "title=+++", htmx)?)
+                .await?;
+            assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            let body = body_string(res).await?;
+            assert!(body.contains("Add a title."), "{body}");
+            assert!(body.contains(r#"aria-invalid="true""#), "{body}");
+            assert_eq!(body.contains("<html"), !htmx, "page or fragment: {body}");
+        }
+        assert!(titles(&app).await?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn toggling_and_deleting_answer_with_the_item() -> TestResult {
+        let app = test_app().await?;
+        app.clone()
+            .oneshot(post("/todos", "title=Milk", false)?)
+            .await?;
+
+        let res = app
+            .clone()
+            .oneshot(post("/todos/1/toggle", "", true)?)
+            .await?;
+        let body = body_string(res).await?;
+        assert!(body.starts_with(r#"<li id="todo-1">"#), "{body}");
+        assert!(body.contains("<s>Milk</s>"), "{body}");
+        assert!(body.contains(r#"aria-pressed="true""#), "{body}");
+        // And back, by plain form.
+        let res = app
+            .clone()
+            .oneshot(post("/todos/1/toggle", "", false)?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let page = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+        assert!(page.contains(r#"aria-pressed="false""#), "{page}");
+
+        // Deleting answers htmx with nothing, which removes the item.
+        let res = app
+            .clone()
+            .oneshot(post("/todos/1/delete", "", true)?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(body_string(res).await?, "");
+        assert!(titles(&app).await?.is_empty());
+        // A todo that's gone leaves the list when toggled.
+        let res = app
+            .clone()
+            .oneshot(post("/todos/1/toggle", "", true)?)
+            .await?;
+        assert_eq!(body_string(res).await?, "");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn todos_move_up_and_down_but_not_past_the_ends() -> TestResult {
+        let app = test_app().await?;
+        for title in ["A", "B", "C"] {
+            app.clone()
+                .oneshot(post("/todos", &format!("title={title}"), false)?)
+                .await?;
+        }
+        app.clone().oneshot(post("/todos/3/up", "", false)?).await?;
+        assert_eq!(titles(&app).await?, ["A", "C", "B"]);
+        let res = app
+            .clone()
+            .oneshot(post("/todos/1/down", "", true)?)
+            .await?;
+        let body = body_string(res).await?;
+        // Focus stays on the button pressed (by id), not the add form.
+        assert!(!body.contains("autofocus"), "{body}");
+        assert!(body.contains(r#"id="down-1""#), "{body}");
+        assert_eq!(titles(&app).await?, ["C", "A", "B"]);
+        // At the ends, nothing moves.
+        app.clone().oneshot(post("/todos/3/up", "", false)?).await?;
+        app.clone()
+            .oneshot(post("/todos/2/down", "", false)?)
+            .await?;
+        assert_eq!(titles(&app).await?, ["C", "A", "B"]);
         Ok(())
     }
 }
