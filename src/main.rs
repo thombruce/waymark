@@ -64,7 +64,11 @@ mod tests {
     // A fresh, migrated database per test: sqlx names each `sqlite::memory:`
     // uniquely, shared by the pool's connections.
     async fn test_app() -> Result<Router, BoxError> {
-        let site = site(connect("sqlite::memory:").await?);
+        Ok(app_on(connect("sqlite::memory:").await?)?)
+    }
+
+    fn app_on(pool: sqlx::SqlitePool) -> Result<Router, sherwood::Error> {
+        let site = site(pool);
         Ok(site.router(&site.load()?))
     }
 
@@ -99,8 +103,8 @@ mod tests {
         Ok(body
             .split(r#"<li id="todo-"#)
             .skip(1)
-            .filter_map(|li| li.split("</button></form> ").nth(1))
-            .filter_map(|rest| rest.split(" <form").next())
+            .filter_map(|li| li.split("<span>").nth(1))
+            .filter_map(|rest| rest.split("</span>").next())
             .map(|title| {
                 title
                     .trim_start_matches("<s>")
@@ -170,6 +174,7 @@ mod tests {
             let body = body_string(res).await?;
             assert!(body.contains("Add a title."), "{body}");
             assert!(body.contains(r#"aria-invalid="true""#), "{body}");
+            assert!(body.contains(r#"aria-describedby="title-error""#), "{body}");
             assert_eq!(body.contains("<html"), !htmx, "page or fragment: {body}");
         }
         assert!(titles(&app).await?.is_empty());
@@ -200,13 +205,16 @@ mod tests {
         let page = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
         assert!(page.contains(r#"aria-pressed="false""#), "{page}");
 
-        // Deleting answers htmx with nothing, which removes the item.
+        // Deleting answers htmx with the list, focus back in the form (the
+        // button pressed is gone).
         let res = app
             .clone()
             .oneshot(post("/todos/1/delete", "", true)?)
             .await?;
         assert_eq!(res.status(), StatusCode::OK);
-        assert_eq!(body_string(res).await?, "");
+        let body = body_string(res).await?;
+        assert!(body.starts_with(r#"<section id="todos">"#), "{body}");
+        assert!(body.contains("autofocus"), "{body}");
         assert!(titles(&app).await?.is_empty());
         // A todo that's gone leaves the list when toggled.
         let res = app
@@ -242,6 +250,35 @@ mod tests {
             .oneshot(post("/todos/2/down", "", false)?)
             .await?;
         assert_eq!(titles(&app).await?, ["C", "A", "B"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn database_failures_answer_htmx_where_the_message_fits() -> TestResult {
+        let pool = connect("sqlite::memory:").await?;
+        let app = app_on(pool.clone())?;
+        app.clone()
+            .oneshot(post("/todos", "title=Milk", false)?)
+            .await?;
+        sqlx::query("DROP TABLE todos").execute(&pool).await?;
+
+        // An item's failure is an item: valid inside the list.
+        let res = app
+            .clone()
+            .oneshot(post("/todos/1/toggle", "", true)?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = body_string(res).await?;
+        assert!(body.starts_with(r#"<li role="alert">"#), "{body}");
+
+        // The list's goes to the status line, leaving the list and draft.
+        for uri in ["/todos", "/todos/1/up", "/todos/1/delete"] {
+            let res = app.clone().oneshot(post(uri, "title=Eggs", true)?).await?;
+            assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR, "{uri}");
+            let header = |name: &str| res.headers().get(name).and_then(|v| v.to_str().ok());
+            assert_eq!(header("hx-retarget"), Some("#todo-status"), "{uri}");
+            assert_eq!(header("hx-reswap"), Some("innerHTML"), "{uri}");
+        }
         Ok(())
     }
 }

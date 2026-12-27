@@ -59,7 +59,7 @@ pub async fn add(
     .execute(&pool)
     .await;
     if let Err(err) = inserted {
-        return unavailable(&hx, &content, "adding a todo", &err);
+        return unavailable(&hx, &content, "adding a todo", &err, Scope::List);
     }
     if hx.fragment() {
         list_fragment(&pool, StatusCode::OK, "", None, true).await
@@ -82,7 +82,7 @@ pub async fn toggle(
     .fetch_optional(&pool)
     .await;
     match toggled {
-        Err(err) => unavailable(&hx, &content, "marking a todo", &err),
+        Err(err) => unavailable(&hx, &content, "marking a todo", &err, Scope::Item),
         // A todo that's gone (deleted elsewhere) leaves the list.
         Ok(todo) if hx.fragment() => {
             Html(todo.map(|t| item(&t)).unwrap_or_default().into_string()).into_response()
@@ -103,9 +103,10 @@ pub async fn delete(
         .execute(&pool)
         .await;
     match deleted {
-        Err(err) => unavailable(&hx, &content, "deleting a todo", &err),
-        // An empty answer: the item's swapped for nothing.
-        Ok(_) if hx.fragment() => Html(String::new()).into_response(),
+        Err(err) => unavailable(&hx, &content, "deleting a todo", &err, Scope::List),
+        // The list without it, focus back in the form: the button pressed is
+        // gone, and focus mustn't drop to the top of the page.
+        Ok(_) if hx.fragment() => list_fragment(&pool, StatusCode::OK, "", None, true).await,
         Ok(_) => Redirect::to("/todos").into_response(),
     }
 }
@@ -143,7 +144,7 @@ async fn reorder(
     direction: Direction,
 ) -> Response {
     if let Err(err) = swap_with_neighbour(pool, id, direction).await {
-        return unavailable(hx, content, "moving a todo", &err);
+        return unavailable(hx, content, "moving a todo", &err, Scope::List);
     }
     if hx.fragment() {
         list_fragment(pool, StatusCode::OK, "", None, false).await
@@ -153,13 +154,15 @@ async fn reorder(
 }
 
 // Swap positions with the todo just above or below, in one transaction. At
-// either end (or for a todo that's gone) nothing moves.
+// either end (or for a todo that's gone) nothing moves. IMMEDIATE takes the
+// write lock up front: a deferred transaction that reads, then writes, can
+// fail with "busy" when another write overlaps.
 async fn swap_with_neighbour(
     pool: &SqlitePool,
     id: i64,
     direction: Direction,
 ) -> Result<(), sqlx::Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let Some(position) = sqlx::query_scalar::<_, i64>("SELECT position FROM todos WHERE id = ?")
         .bind(id)
         .fetch_optional(&mut *tx)
@@ -205,7 +208,7 @@ fn validate(draft: &Draft) -> Result<&str, &'static str> {
 }
 
 async fn todos(pool: &SqlitePool) -> Result<Vec<Todo>, sqlx::Error> {
-    sqlx::query_as("SELECT id, title, done FROM todos ORDER BY position")
+    sqlx::query_as("SELECT id, title, done FROM todos ORDER BY position, id")
         .fetch_all(pool)
         .await
 }
@@ -220,7 +223,13 @@ async fn list_page(
 ) -> Response {
     match todos(pool).await {
         Ok(todos) => {
-            let body = html! { h1 { "Todos" } (list(&todos, draft, problem, focus)) };
+            let body = html! {
+                h1 { "Todos" }
+                // Where a failed write's message goes, outside the list so
+                // the list and a typed draft survive it.
+                div id="todo-status" role="alert" {}
+                (list(&todos, draft, problem, focus))
+            };
             (status, Html(page("Todos", &body, content))).into_response()
         }
         Err(err) => {
@@ -251,30 +260,57 @@ async fn list_fragment(
             .into_response(),
         Err(err) => {
             tracing::error!("reading todos: {err}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Html(alert().into_string()),
-            )
-                .into_response()
+            fragment_error(Scope::List)
         }
     }
 }
 
 const UNAVAILABLE: &str = "Waymark can't reach its database right now.";
 
-fn alert() -> Markup {
-    html! { p role="alert" { (UNAVAILABLE) } }
+// What a failed request was swapping: one item, or the list.
+#[derive(Clone, Copy)]
+enum Scope {
+    Item,
+    List,
 }
 
-// A failed write: the error page, or for htmx an alert in place of the target.
-fn unavailable(hx: &Htmx, content: &SiteContent, doing: &str, err: &sqlx::Error) -> Response {
+// A failed write: the error page, or for htmx a fragment (`fragment_error`).
+fn unavailable(
+    hx: &Htmx,
+    content: &SiteContent,
+    doing: &str,
+    err: &sqlx::Error,
+    scope: Scope,
+) -> Response {
     tracing::error!("{doing}: {err}");
-    let status = StatusCode::INTERNAL_SERVER_ERROR;
     if hx.fragment() {
-        (status, Html(alert().into_string())).into_response()
+        fragment_error(scope)
     } else {
-        let body = html! { h1 { "Todos" } (alert()) };
-        (status, Html(page("Todos", &body, content))).into_response()
+        let body = html! { h1 { "Todos" } p role="alert" { (UNAVAILABLE) } };
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Html(page("Todos", &body, content)),
+        )
+            .into_response()
+    }
+}
+
+// The message for htmx, valid where it lands: an item becomes an alert item
+// in the list; for the list, the message goes to `#todo-status` instead,
+// so the list and a typed draft stay.
+fn fragment_error(scope: Scope) -> Response {
+    let status = StatusCode::INTERNAL_SERVER_ERROR;
+    match scope {
+        Scope::Item => {
+            let item = html! { li role="alert" { (UNAVAILABLE) } };
+            (status, Html(item.into_string())).into_response()
+        }
+        Scope::List => (
+            status,
+            [("hx-retarget", "#todo-status"), ("hx-reswap", "innerHTML")],
+            Html(UNAVAILABLE),
+        )
+            .into_response(),
     }
 }
 
@@ -287,12 +323,13 @@ fn list(todos: &[Todo], draft: &str, problem: Option<&str>, focus: bool) -> Mark
             form method="post" action="/todos"
                 hx-post="/todos" hx-target="#todos" hx-swap="outerHTML" {
                 @if let Some(problem) = problem {
-                    ul role="alert" { li { (problem) } }
+                    div id="title-error" role="alert" { ul { li { (problem) } } }
                 }
                 label for="title" { "New todo" }
                 input id="title" name="title" value=(draft) required autofocus[focus]
                     maxlength=(MAX_TITLE) autocomplete="off"
-                    aria-invalid=[problem.map(|_| "true")];
+                    aria-invalid=[problem.map(|_| "true")]
+                    aria-describedby=[problem.map(|_| "title-error")];
                 button { "Add" }
             }
             @if todos.is_empty() {
@@ -305,7 +342,7 @@ fn list(todos: &[Todo], draft: &str, problem: Option<&str>, focus: bool) -> Mark
 }
 
 // One todo: what marking it done swaps. Each button is its own form, so it
-// works without JS; htmx swaps the item (done, delete) or the list (moves).
+// works without JS; htmx swaps the item (done) or the list (moves, delete).
 // Buttons have ids so htmx keeps focus on the one pressed across the swap.
 fn item(todo: &Todo) -> Markup {
     let action = |verb: &str| format!("/todos/{}/{verb}", todo.id);
@@ -319,7 +356,7 @@ fn item(todo: &Todo) -> Markup {
                 }
             }
             " "
-            @if todo.done { s { (todo.title) } } @else { (todo.title) }
+            span { @if todo.done { s { (todo.title) } } @else { (todo.title) } }
             " "
             form method="post" action=(action("up"))
                 hx-post=(action("up")) hx-target="#todos" hx-swap="outerHTML" {
@@ -332,7 +369,7 @@ fn item(todo: &Todo) -> Markup {
                     aria-label=(format!("Move down: {}", todo.title)) { "↓" }
             }
             form method="post" action=(action("delete"))
-                hx-post=(action("delete")) hx-target="closest li" hx-swap="outerHTML" {
+                hx-post=(action("delete")) hx-target="#todos" hx-swap="outerHTML" {
                 button aria-label=(format!("Delete: {}", todo.title)) { "Delete" }
             }
         }
