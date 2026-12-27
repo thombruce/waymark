@@ -17,5 +17,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
       # Denied restriction lints fail here; pedantic/nursery stay warnings by design.
-      - run: cargo clippy --all-targets
-      - run: cargo test
+      # --locked: a Cargo.lock pointing at local checkouts (the gitignored
+      # override's path sources) fails here instead of re-resolving quietly.
+      - run: cargo clippy --all-targets --locked
+      - run: cargo test --locked

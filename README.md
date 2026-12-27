@@ -6,4 +6,6 @@ Todos that know where and when, built on [Sherwood](https://github.com/thombruce
 cargo run    # http://localhost:3000, ssh -p 2222 localhost
 ```
 
-`$PORT`, `$SSH_PORT`, `$SSH_HOST_KEY` and `$RUST_LOG` are Sherwood's.
+The list is at `/todos`: add, tick off, move up and down, delete. Every action is a plain form, so it works without JavaScript; with it, htmx swaps only what changed.
+
+`$DATABASE_URL` picks the SQLite file (default `sqlite:waymark.db`), created and migrated on start. `$PORT`, `$SSH_PORT`, `$SSH_HOST_KEY` and `$RUST_LOG` are Sherwood's. There are no accounts yet, so anyone who can reach the server can edit the list: run it locally.
