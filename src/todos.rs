@@ -1,6 +1,8 @@
 // The todo list at /todos: add, mark done, delete, move up or down. Every
 // action is a plain form that posts and redirects back (post/redirect/get);
 // with htmx, it answers with only what changed: the item, or the list.
+use std::collections::HashSet;
+
 use axum::Form;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -45,7 +47,7 @@ pub async fn add(
         Err(problem) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
             return if hx.fragment() {
-                list_fragment(&pool, status, &draft.title, Some(problem), true).await
+                list_fragment(&pool, &content, status, &draft.title, Some(problem), true).await
             } else {
                 list_page(&pool, &content, status, &draft.title, Some(problem), true).await
             };
@@ -55,7 +57,7 @@ pub async fn add(
         return unavailable(&hx, &content, "adding a todo", &err, Scope::List);
     }
     if hx.fragment() {
-        list_fragment(&pool, StatusCode::OK, "", None, true).await
+        list_fragment(&pool, &content, StatusCode::OK, "", None, true).await
     } else {
         Redirect::to("/todos").into_response()
     }
@@ -89,7 +91,9 @@ pub async fn delete(
         Err(err) => unavailable(&hx, &content, "deleting a todo", &err, Scope::List),
         // The list without it, focus back in the form: the button pressed is
         // gone, and focus mustn't drop to the top of the page.
-        Ok(()) if hx.fragment() => list_fragment(&pool, StatusCode::OK, "", None, true).await,
+        Ok(()) if hx.fragment() => {
+            list_fragment(&pool, &content, StatusCode::OK, "", None, true).await
+        }
         Ok(()) => Redirect::to("/todos").into_response(),
     }
 }
@@ -98,6 +102,62 @@ pub async fn delete(
 pub enum Direction {
     Up,
     Down,
+}
+
+// The new order after a drag: todo ids, comma-separated, first to last.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Order {
+    order: String,
+}
+
+// POST /todos/order — the whole list in a new order (dragging). Needs JS, so
+// only htmx sends it, but a plain post redirects back like the others.
+pub async fn order(
+    State(pool): State<SqlitePool>,
+    hx: Htmx,
+    content: SiteContent,
+    Form(order): Form<Order>,
+) -> Response {
+    let ids: Vec<i64> = order
+        .order
+        .split(',')
+        .filter_map(|id| id.trim().parse().ok())
+        .collect();
+    if let Err(err) = set_order(&pool, &ids).await {
+        return unavailable(&hx, &content, "reordering todos", &err, Scope::List);
+    }
+    if hx.fragment() {
+        list_fragment(&pool, &content, StatusCode::OK, "", None, false).await
+    } else {
+        Redirect::to("/todos").into_response()
+    }
+}
+
+// Renumber every todo: the ids given first, in that order, then any the
+// page didn't know of (added elsewhere since), in their current order.
+// Unknown and repeated ids are ignored.
+async fn set_order(pool: &SqlitePool, ids: &[i64]) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let current: Vec<i64> = sqlx::query_scalar("SELECT id FROM todos ORDER BY position, id")
+        .fetch_all(&mut *tx)
+        .await?;
+    let known: HashSet<i64> = current.iter().copied().collect();
+    let mut placed = HashSet::new();
+    let given = ids
+        .iter()
+        .copied()
+        .filter(|id| known.contains(id) && placed.insert(*id));
+    let order: Vec<i64> = given.collect();
+    let rest = current.into_iter().filter(|id| !placed.contains(id));
+    for (position, id) in (1_i64..).zip(order.into_iter().chain(rest)) {
+        sqlx::query("UPDATE todos SET position = ? WHERE id = ?")
+            .bind(position)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await
 }
 
 // POST /todos/{id}/up and /down — swap places with the neighbour.
@@ -131,7 +191,7 @@ async fn reorder(
         return unavailable(hx, content, "moving a todo", &err, Scope::List);
     }
     if hx.fragment() {
-        list_fragment(pool, StatusCode::OK, "", None, false).await
+        list_fragment(pool, content, StatusCode::OK, "", None, false).await
     } else {
         Redirect::to("/todos").into_response()
     }
@@ -248,7 +308,8 @@ async fn list_page(
                 // Where a failed write's message goes, outside the list so
                 // the list and a typed draft survive it.
                 div id="todo-status" role="alert" {}
-                (list(&todos, draft, problem, focus))
+                (list(&todos, content, draft, problem, focus))
+                script type="module" src=(content.asset_href("todos.js")) {}
             };
             (status, Html(page("Todos", &body, content))).into_response()
         }
@@ -267,6 +328,7 @@ async fn list_page(
 // The list section alone, for htmx to swap in place of the old one.
 async fn list_fragment(
     pool: &SqlitePool,
+    content: &SiteContent,
     status: StatusCode,
     draft: &str,
     problem: Option<&str>,
@@ -275,7 +337,7 @@ async fn list_fragment(
     match todos(pool).await {
         Ok(todos) => (
             status,
-            Html(list(&todos, draft, problem, focus).into_string()),
+            Html(list(&todos, content, draft, problem, focus).into_string()),
         )
             .into_response(),
         Err(err) => {
@@ -337,7 +399,13 @@ fn fragment_error(scope: Scope) -> Response {
 // The add form and the list: what an add or a move swaps. `focus` puts the
 // cursor in the form (after an add, for the next one; after a refusal);
 // otherwise htmx keeps focus on the button pressed, by its id.
-fn list(todos: &[Todo], draft: &str, problem: Option<&str>, focus: bool) -> Markup {
+fn list(
+    todos: &[Todo],
+    content: &SiteContent,
+    draft: &str,
+    problem: Option<&str>,
+    focus: bool,
+) -> Markup {
     html! {
         section id="todos" {
             form method="post" action="/todos"
@@ -355,7 +423,11 @@ fn list(todos: &[Todo], draft: &str, problem: Option<&str>, focus: bool) -> Mark
             @if todos.is_empty() {
                 p { "Nothing to do." }
             } @else {
-                ul { @for todo in todos { (item(todo)) } }
+                // Draggable with JS (assets/todos.js, which loads SortableJS
+                // from this URL); the ↑/↓ buttons work without.
+                ul data-sortable=(content.asset_href("vendor/sortable.esm.js")) {
+                    @for todo in todos { (item(todo)) }
+                }
             }
         }
     }
@@ -367,7 +439,9 @@ fn list(todos: &[Todo], draft: &str, problem: Option<&str>, focus: bool) -> Mark
 fn item(todo: &Todo) -> Markup {
     let action = |verb: &str| format!("/todos/{}/{verb}", todo.id);
     html! {
-        li id=(format!("todo-{}", todo.id)) {
+        li id=(format!("todo-{}", todo.id)) data-id=(todo.id) {
+            span data-handle hidden aria-hidden="true" title="Drag to reorder" { "⠿" }
+            " "
             form method="post" action=(action("toggle"))
                 hx-post=(action("toggle")) hx-target="closest li" hx-swap="outerHTML" {
                 button id=(format!("toggle-{}", todo.id)) aria-pressed=(todo.done)
