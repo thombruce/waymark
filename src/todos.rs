@@ -168,9 +168,9 @@ pub async fn remove(pool: &SqlitePool, id: i64) -> Result<(), sqlx::Error> {
 }
 
 // Swap positions with the todo just above or below, in one transaction, and
-// say whether it moved: at either end (or for a todo that's gone) it doesn't. IMMEDIATE takes the
-// write lock up front: a deferred transaction that reads, then writes, can
-// fail with "busy" when another write overlaps.
+// say whether it moved: at either end (or for a todo that's gone) it
+// doesn't. IMMEDIATE takes the write lock up front: a deferred transaction
+// that reads, then writes, can fail with "busy" when another write overlaps.
 pub async fn swap_with_neighbour(
     pool: &SqlitePool,
     id: i64,
