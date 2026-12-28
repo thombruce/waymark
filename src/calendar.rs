@@ -112,7 +112,11 @@ fn by_day(todos: &[Todo]) -> BTreeMap<&str, Vec<&Todo>> {
 
 fn calendar(first: Date, last: Date, today: Date, todos: &[Todo]) -> Markup {
     let days = by_day(todos);
-    let previous = first.previous_day().map(start_of);
+    // No months before year 1 (dates start there).
+    let previous = first
+        .previous_day()
+        .map(start_of)
+        .filter(|date| date.year() >= 1);
     let next = last.next_day();
     let this_month = start_of(today);
     html! {
@@ -123,7 +127,7 @@ fn calendar(first: Date, last: Date, today: Date, todos: &[Todo]) -> Markup {
                 @if let Some(previous) = previous {
                     li {
                         a href=(format!("/calendar?month={}", month_param(previous))) rel="prev" {
-                            "← " (previous.month())
+                            span aria-hidden="true" { "← " } (month_name(previous))
                         }
                     }
                 }
@@ -133,7 +137,7 @@ fn calendar(first: Date, last: Date, today: Date, todos: &[Todo]) -> Markup {
                 @if let Some(next) = next {
                     li {
                         a href=(format!("/calendar?month={}", month_param(next))) rel="next" {
-                            (next.month()) " →"
+                            (month_name(next)) span aria-hidden="true" { " →" }
                         }
                     }
                 }
@@ -150,7 +154,7 @@ fn calendar(first: Date, last: Date, today: Date, todos: &[Todo]) -> Markup {
                                 @match day {
                                     Some(date) => td aria-current=[(date == today).then_some("date")] {
                                         time datetime=(date) { (date.day()) }
-                                        (day_todos(days.get(date.to_string().as_str())))
+                                        (day_todos(days.get(date.to_string().as_str()), true))
                                     },
                                     None => td {},
                                 }
@@ -160,19 +164,20 @@ fn calendar(first: Date, last: Date, today: Date, todos: &[Todo]) -> Markup {
                 }
             }
         }
-        section id="agenda" aria-label=(month_name(first)) {
-            h2 { (month_name(first)) }
+        section id="agenda" aria-labelledby="agenda-month" {
+            h2 id="agenda-month" { (month_name(first)) }
             @if days.is_empty() {
                 p { "Nothing due in " (first.month()) "." }
             } @else {
                 ul {
                     @for (due, todos) in &days {
                         @let date = dates::parse(due);
-                        li aria-current=[date.filter(|d| *d == today).map(|_| "date")] {
-                            time datetime=(due) {
+                        li {
+                            time datetime=(due)
+                                aria-current=[date.filter(|d| *d == today).map(|_| "date")] {
                                 (date.map_or_else(|| (*due).to_owned(), |d| day_name(d, today)))
                             }
-                            (day_todos(Some(todos)))
+                            (day_todos(Some(todos), false))
                         }
                     }
                 }
@@ -181,15 +186,17 @@ fn calendar(first: Date, last: Date, today: Date, todos: &[Todo]) -> Markup {
     }
 }
 
-// A day's todos, each linking to its edit page; done ones marked.
-fn day_todos(todos: Option<&Vec<&Todo>>) -> Markup {
+// A day's todos, each linking to its edit page; done ones marked. In the
+// grid (`cut`), titles are cut short to fit, so each carries its full text
+// as a `title` for hover; the agenda's wrap instead.
+fn day_todos(todos: Option<&Vec<&Todo>>, cut: bool) -> Markup {
     html! {
         @if let Some(todos) = todos {
             ul {
                 @for todo in todos {
                     li {
-                        // The title in full on hover, as the grid cuts it short.
-                        a href=(format!("/todos/{}/edit", todo.id)) title=(todo.title)
+                        a href=(format!("/todos/{}/edit", todo.id))
+                            title=[cut.then_some(todo.title.as_str())]
                             data-done[todo.done] {
                             (todo.title)
                         }

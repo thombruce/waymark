@@ -122,8 +122,9 @@ form[action$="/edit"] > button + a {
   margin: 0;
 }
 
-#calendar a,
-#agenda li > ul a {
+/* In the grid, titles are cut to fit (the full text on hover); the
+   agenda's wrap, as a phone has no hover. */
+#calendar a {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -145,13 +146,14 @@ form[action$="/edit"] > button + a {
   font-weight: var(--font-weight-bold);
 }
 
-@media (max-width: 47.99rem) {
+/* One boundary, so at no width do both show. */
+@media (width < 48rem) {
   #calendar {
     display: none;
   }
 }
 
-@media (min-width: 48rem) {
+@media (width >= 48rem) {
   #agenda {
     display: none;
   }

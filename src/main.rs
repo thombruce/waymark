@@ -634,11 +634,11 @@ mod tests {
         );
         // Month links either way, and back to this month.
         assert!(
-            page.contains(r#"href="/calendar?month=2099-09" rel="prev">← September"#),
+            page.contains(r#"href="/calendar?month=2099-09" rel="prev"><span aria-hidden="true">← </span>September 2099"#),
             "{page}"
         );
         assert!(
-            page.contains(r#"href="/calendar?month=2099-11" rel="next">November →"#),
+            page.contains(r#"href="/calendar?month=2099-11" rel="next">November 2099<span aria-hidden="true"> →</span>"#),
             "{page}"
         );
         assert!(
@@ -649,6 +649,23 @@ mod tests {
             !page.contains(r#"aria-current="date""#),
             "today isn't in 2099: {page}"
         );
+
+        // The agenda is labelled by its heading, and its titles wrap, so
+        // they carry no `title` (that's for the grid's cut-short ones).
+        let agenda = page
+            .split(r#"<section id="agenda""#)
+            .nth(1)
+            .ok_or("no agenda")?;
+        assert!(
+            agenda.starts_with(r#" aria-labelledby="agenda-month">"#),
+            "{agenda}"
+        );
+        assert!(!agenda.contains("title="), "{agenda}");
+        // No month before year 1.
+        let first =
+            body_string(app.clone().oneshot(get("/calendar?month=0001-01")?).await?).await?;
+        assert!(!first.contains(r#"rel="prev""#), "{first}");
+        assert!(first.contains(r#"rel="next""#), "{first}");
 
         // This month: today is marked, once in the grid; a nonsense month is
         // this month too.
