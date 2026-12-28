@@ -57,6 +57,26 @@ main > form {
   color: var(--color-muted);
 }
 
+/* "Which one?": each match a row, its radio, its (wrapping) name, its map
+   link. */
+#which > div {
+  display: flex;
+  align-items: baseline;
+  gap: var(--gutter-sm);
+}
+
+#which > div > label {
+  flex: 1;
+  margin: 0;
+}
+
+/* Not located, and the map data's credit: quiet. */
+#places [data-unlocated],
+[data-credit] {
+  font-size: var(--font-size-sm);
+  color: var(--color-muted);
+}
+
 #places a[data-done] {
   text-decoration: line-through;
   color: var(--color-muted);
