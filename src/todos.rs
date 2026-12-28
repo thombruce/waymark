@@ -33,15 +33,33 @@ pub struct Todo {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Draft {
-    title: String,
-    due: String,
+    pub title: String,
+    pub due: String,
 }
 
-// A refused add: which field, and why.
+// A refused add or edit: which field, and why.
 #[derive(Clone, Copy)]
-struct Refusal {
-    field: &'static str,
-    message: &'static str,
+pub struct Refusal {
+    pub field: &'static str,
+    pub message: &'static str,
+}
+
+// A draft's title and due date, checked: what an add or an edit saves.
+pub fn check(draft: &Draft) -> Result<(String, Option<Date>), Refusal> {
+    let title = validate(&draft.title).map_err(|message| Refusal {
+        field: "title",
+        message,
+    })?;
+    let due = draft.due.trim();
+    if due.is_empty() {
+        return Ok((title, None));
+    }
+    dates::parse(due)
+        .map(|due| (title, Some(due)))
+        .ok_or(Refusal {
+            field: "due",
+            message: "Pick a date that exists.",
+        })
 }
 
 // GET /todos
@@ -64,24 +82,7 @@ pub async fn add(
     content: SiteContent,
     Form(draft): Form<Draft>,
 ) -> Response {
-    let checked = validate(&draft.title)
-        .map_err(|message| Refusal {
-            field: "title",
-            message,
-        })
-        .and_then(|title| {
-            let due = draft.due.trim();
-            if due.is_empty() {
-                return Ok((title, None));
-            }
-            dates::parse(due)
-                .map(|due| (title, Some(due)))
-                .ok_or(Refusal {
-                    field: "due",
-                    message: "Pick a date that exists.",
-                })
-        });
-    let (title, due) = match checked {
+    let (title, due) = match check(&draft) {
         Ok(checked) => checked,
         Err(refusal) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
@@ -295,6 +296,30 @@ pub async fn insert(pool: &SqlitePool, title: &str, due: Option<Date>) -> Result
     .map(|_| ())
 }
 
+// One todo, if it exists.
+pub async fn find(pool: &SqlitePool, id: i64) -> Result<Option<Todo>, sqlx::Error> {
+    sqlx::query_as("SELECT id, title, done, due FROM todos WHERE id = ?")
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+}
+
+// A todo's title and due date; false if it's gone.
+pub async fn update(
+    pool: &SqlitePool,
+    id: i64,
+    title: &str,
+    due: Option<Date>,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query("UPDATE todos SET title = ?, due = ? WHERE id = ?")
+        .bind(title)
+        .bind(due.map(|due| due.to_string()))
+        .bind(id)
+        .execute(pool)
+        .await
+        .map(|done| done.rows_affected() > 0)
+}
+
 // Ticked or not; None if it's gone.
 pub async fn set_done(pool: &SqlitePool, id: i64, done: bool) -> Result<Option<Todo>, sqlx::Error> {
     sqlx::query_as("UPDATE todos SET done = ? WHERE id = ? RETURNING id, title, done, due")
@@ -499,31 +524,12 @@ fn list(
     problem: Option<Refusal>,
     focus: bool,
 ) -> Markup {
-    // The field a refusal is about is marked invalid and described by it,
-    // and takes the focus; otherwise, when focusing, the title does.
-    let refused = |field: &str| problem.filter(|p| p.field == field).map(|p| p.field);
-    let focused = |field: &str| focus && problem.map_or("title", |p| p.field) == field;
     let today = dates::today();
     html! {
         section id="todos" {
             form method="post" action="/todos"
                 hx-post="/todos" hx-target="#todos" hx-swap="outerHTML" {
-                @if let Some(problem) = problem {
-                    div id=(format!("{}-error", problem.field)) role="alert" {
-                        ul { li { (problem.message) } }
-                    }
-                }
-                label for="title" { "New todo" }
-                input id="title" name="title" value=(draft.title) required
-                    autofocus[focused("title")]
-                    maxlength=(MAX_TITLE) autocomplete="off"
-                    aria-invalid=[refused("title").map(|_| "true")]
-                    aria-describedby=[refused("title").map(|f| format!("{f}-error"))];
-                label for="due" { "Due (optional)" }
-                input id="due" name="due" type="date" value=(draft.due)
-                    autofocus[focused("due")]
-                    aria-invalid=[refused("due").map(|_| "true")]
-                    aria-describedby=[refused("due").map(|f| format!("{f}-error"))];
+                (fields("New todo", draft, problem, focus))
                 button { "Add" }
             }
             @if todos.is_empty() {
@@ -536,6 +542,33 @@ fn list(
                 }
             }
         }
+    }
+}
+
+// The title and due-date inputs, with a refusal's message, shared by the
+// add form and the edit page. The field a refusal is about is marked
+// invalid, described by it, and takes the focus; otherwise, when focusing,
+// the title does.
+pub fn fields(title_label: &str, draft: &Draft, problem: Option<Refusal>, focus: bool) -> Markup {
+    let refused = |field: &str| problem.filter(|p| p.field == field).map(|p| p.field);
+    let focused = |field: &str| focus && problem.map_or("title", |p| p.field) == field;
+    html! {
+        @if let Some(problem) = problem {
+            div id=(format!("{}-error", problem.field)) role="alert" {
+                ul { li { (problem.message) } }
+            }
+        }
+        label for="title" { (title_label) }
+        input id="title" name="title" value=(draft.title) required
+            autofocus[focused("title")]
+            maxlength=(MAX_TITLE) autocomplete="off"
+            aria-invalid=[refused("title").map(|_| "true")]
+            aria-describedby=[refused("title").map(|f| format!("{f}-error"))];
+        label for="due" { "Due (optional)" }
+        input id="due" name="due" type="date" value=(draft.due)
+            autofocus[focused("due")]
+            aria-invalid=[refused("due").map(|_| "true")]
+            aria-describedby=[refused("due").map(|f| format!("{f}-error"))];
     }
 }
 
@@ -567,6 +600,10 @@ fn item(todo: &Todo, content: &SiteContent, today: Date) -> Markup {
             label for=(checkbox) { (todo.title) }
             @if let Some(due) = &todo.due {
                 (due_date(todo.id, due, todo.done, today))
+            }
+            a href=(format!("/todos/{}/edit", todo.id))
+                aria-label=(format!("Edit: {}", todo.title)) {
+                (icon(content, "pencil"))
             }
             span data-handle hidden aria-hidden="true" title="Drag to reorder" {
                 (icon(content, "grip-vertical"))
@@ -613,7 +650,7 @@ fn due_date(todo_id: i64, due: &str, done: bool, today: Date) -> Markup {
 
 // A Lucide icon from the sprite (assets/icons.svg), drawn in the text
 // colour. Decoration: the button around it carries the name.
-fn icon(content: &SiteContent, name: &str) -> Markup {
+pub fn icon(content: &SiteContent, name: &str) -> Markup {
     let href = format!("{}#{name}", content.asset_href("icons.svg"));
     html! {
         // viewBox and a 1em size: drawn sensibly even without the stylesheet.

@@ -14,6 +14,7 @@ use sqlx::SqlitePool;
 use sqlx::sqlite::SqliteConnectOptions;
 
 mod dates;
+mod edit;
 mod terminal;
 mod todos;
 
@@ -28,6 +29,7 @@ fn site(pool: SqlitePool) -> Site<SqlitePool> {
     Site::with_state(&CONTENT, pool)
         .route("/todos", get(todos::show).post(todos::add))
         .route("/todos/order", post(todos::order))
+        .route("/todos/{id}/edit", get(edit::form).post(edit::save))
         .route("/todos/{id}/done", post(todos::done))
         .route("/todos/{id}/delete", post(todos::delete))
         .route("/todos/{id}/up", post(todos::move_up))
@@ -44,6 +46,11 @@ fn site(pool: SqlitePool) -> Site<SqlitePool> {
             "/todos",
             Action::new('d', "done/undo", "Number"),
             |ctx, input| terminal::done(ctx.state, input),
+        )
+        .action(
+            "/todos",
+            Action::new('w', "when", "Number and date"),
+            |ctx, input| terminal::due(ctx.state, input),
         )
         .action(
             "/todos",
@@ -484,6 +491,83 @@ mod tests {
             assert!(!title_input.contains("autofocus"), "{title_input}");
         }
         assert_eq!(titles(&app).await?.len(), 3);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn todos_are_edited_on_their_own_page() -> TestResult {
+        let app = test_app().await?;
+        app.clone()
+            .oneshot(post("/todos", "title=Milk&due=2099-10-01", false)?)
+            .await?;
+        // The row links to its edit page, which holds its title and date.
+        let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+        assert!(
+            list.contains(r#"<a href="/todos/1/edit" aria-label="Edit: Milk">"#),
+            "{list}"
+        );
+        let res = app.clone().oneshot(get("/todos/1/edit")?).await?;
+        assert_eq!(res.status(), StatusCode::OK);
+        let form = body_string(res).await?;
+        assert!(
+            form.contains(r#"<form method="post" action="/todos/1/edit">"#),
+            "{form}"
+        );
+        assert!(
+            form.contains(r#"value="Milk" required autofocus"#),
+            "{form}"
+        );
+        assert!(form.contains(r#"type="date" value="2099-10-01""#), "{form}");
+
+        // Saving changes both and returns to the list; an empty date clears it.
+        let res = app
+            .clone()
+            .oneshot(post(
+                "/todos/1/edit",
+                "title=Oat+milk&due=2099-11-02",
+                false,
+            )?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            res.headers().get(LOCATION).and_then(|v| v.to_str().ok()),
+            Some("/todos")
+        );
+        let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+        assert!(
+            list.contains(r#"<label for="done-1">Oat milk</label>"#),
+            "{list}"
+        );
+        assert!(list.contains(r#"datetime="2099-11-02""#), "{list}");
+        app.clone()
+            .oneshot(post("/todos/1/edit", "title=Oat+milk&due=", false)?)
+            .await?;
+        let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+        assert!(!list.contains("<time"), "{list}");
+
+        // A refusal re-renders the page with the field marked and focused.
+        let res = app
+            .clone()
+            .oneshot(post("/todos/1/edit", "title=+&due=", false)?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let form = body_string(res).await?;
+        assert!(form.contains("Add a title."), "{form}");
+        assert!(
+            form.contains(r#"autofocus maxlength="200" autocomplete="off" aria-invalid="true""#),
+            "{form}"
+        );
+        assert_eq!(titles(&app).await?, ["Oat milk"]);
+
+        // A todo that's gone: a page saying so, for both the form and a save.
+        let res = app.clone().oneshot(get("/todos/9/edit")?).await?;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        assert!(body_string(res).await?.contains("That todo's gone."));
+        let res = app
+            .clone()
+            .oneshot(post("/todos/9/edit", "title=Ghost", false)?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
         Ok(())
     }
 }

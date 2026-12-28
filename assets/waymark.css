@@ -56,6 +56,19 @@
   color: color-mix(in srgb, var(--color-error) 70%, var(--color-text));
 }
 
+/* The edit link: an icon, quiet like Drizzle's icon buttons. */
+#todos li > a[aria-label] {
+  display: inline-flex;
+  padding: var(--gutter-xs);
+  color: var(--color-muted);
+  border-radius: var(--radius);
+}
+
+#todos li > a[aria-label]:hover {
+  color: var(--color-text);
+  background: var(--color-surface);
+}
+
 /* The drag handle (shown by todos.js): an icon, sized as Drizzle sizes
    icons in buttons. Not while [hidden]: a display here would override it. */
 [data-handle]:not([hidden]) {
@@ -73,4 +86,9 @@
 #todos li noscript button {
   padding: 0 var(--gutter-sm);
   font-size: var(--font-size-sm);
+}
+
+/* The edit page: room between Save and Cancel. */
+main form > button + a {
+  margin-left: var(--gutter-sm);
 }
