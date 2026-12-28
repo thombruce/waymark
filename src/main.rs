@@ -20,6 +20,7 @@ mod calendar;
 mod dates;
 mod edit;
 mod geocode;
+mod map;
 mod places;
 mod terminal;
 mod todos;
@@ -37,6 +38,7 @@ fn site(pool: SqlitePool, geocoder: Option<geocode::Geocoder>) -> Site<SqlitePoo
         .layer(Extension(geocoder))
         .route("/todos", get(todos::show).post(todos::add))
         .route("/calendar", get(calendar::show))
+        .route("/map", get(map::show))
         .route("/places", get(places::show).post(places::add))
         .route("/places/{id}/edit", get(places::edit).post(places::save))
         .route(
@@ -53,7 +55,9 @@ fn site(pool: SqlitePool, geocoder: Option<geocode::Geocoder>) -> Site<SqlitePoo
         .nav("/todos", "Todos", 2)
         .nav("/calendar", "Calendar", 3)
         .nav("/places", "Places", 4)
+        .nav("/map", "Map", 5)
         .screen("/calendar", |ctx| calendar::text(ctx.state))
+        .screen("/map", |ctx| map::text(ctx.state))
         // Over SSH: the list as a screen, its writes as keys.
         .screen("/todos", |ctx| terminal::text(ctx.state))
         .action(
@@ -989,6 +993,119 @@ mod tests {
         );
         let page = body_string(app.oneshot(get("/places")?).await?).await?;
         assert!(page.contains("data-unlocated"), "{page}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_map_shows_a_days_todos_by_place() -> TestResult {
+        let pool = connect("sqlite::memory:").await?;
+        let app = app_on(pool.clone()).await?;
+        let page = body_string(app.clone().oneshot(get("/map")?).await?).await?;
+        assert!(page.contains("Nothing at a place this day."), "{page}");
+        assert!(!page.contains(r#"id="map""#), "no pins, no map: {page}");
+
+        let today = crate::dates::today();
+        let tomorrow = today.next_day().ok_or("date")?;
+        let overdue = today.previous_day().ok_or("date")?;
+        sqlx::query(
+            "INSERT INTO places (name, lat, lon) VALUES
+                ('Home', 54.3, -2.8), ('Tesco', 54.32, -2.74), ('Dentist', 54.33, -2.75),
+                ('Lost', NULL, NULL)",
+        )
+        .execute(&pool)
+        .await?;
+        for (title, due, place, done) in [
+            ("Paint", None, 1, false),
+            ("Milk", Some(today), 2, false),
+            ("Bread", Some(overdue), 2, false),
+            ("Eggs", Some(today), 2, true),
+            ("Check-up", Some(tomorrow), 3, false),
+            ("Wander", Some(today), 4, false),
+        ] {
+            sqlx::query(
+                "INSERT INTO todos (title, due, place_id, done, position) VALUES (?, ?, ?, ?, 0)",
+            )
+            .bind(title)
+            .bind(due.map(|d| d.to_string()))
+            .bind(place)
+            .bind(done)
+            .execute(&pool)
+            .await?;
+        }
+
+        // Today: the undated, today's and the overdue; not tomorrow's, the
+        // done, or the unlocated place's.
+        let page = body_string(app.clone().oneshot(get("/map")?).await?).await?;
+        assert!(page.contains(r#"<li data-lat="54.3" data-lon="-2.8" data-when="any"><strong>Home</strong><ul><li><a href="/todos/1/edit">Paint</a> <span data-when="any">any time</span>"#), "{page}");
+        assert!(
+            page.contains(r#"data-when="overdue"><strong>Tesco</strong>"#),
+            "{page}"
+        );
+        assert!(page.contains(r#"<span data-when="overdue">"#), "{page}");
+        assert!(page.contains(">Milk</a>"), "{page}");
+        for absent in ["Check-up", "Eggs", "Wander", "Lost"] {
+            assert!(!page.contains(absent), "{absent}: {page}");
+        }
+        // The map spans every pin, any day; the slider today to tomorrow.
+        assert!(
+            page.contains(r#"data-bounds="54.3,-2.8,54.33,-2.74""#),
+            "{page}"
+        );
+        assert!(page.contains(r#"max="1" value="0""#), "{page}");
+        assert!(
+            page.contains(r#"<script type="module" src="/assets/map.js?v="#),
+            "{page}"
+        );
+
+        // Tomorrow: its todo and the undated; the overdue stays on today.
+        let res = app
+            .clone()
+            .oneshot(get(&format!("/map?day={tomorrow}"))?)
+            .await?;
+        let page = body_string(res).await?;
+        assert!(
+            page.contains(r#"data-when="due"><strong>Dentist</strong>"#),
+            "{page}"
+        );
+        assert!(page.contains("<strong>Home</strong>"), "{page}");
+        assert!(!page.contains("Bread") && !page.contains("Milk"), "{page}");
+        assert!(
+            page.contains(&format!(r#"id="map-day" data-day="{tomorrow}""#)),
+            "{page}"
+        );
+        assert!(
+            page.contains(r#"<a id="day-today" href="/map">Today</a>"#),
+            "{page}"
+        );
+
+        // A past day: its own todo, overdue now; the slider starts there.
+        let res = app
+            .clone()
+            .oneshot(get(&format!("/map?day={overdue}"))?)
+            .await?;
+        let page = body_string(res).await?;
+        assert!(page.contains(r#"<span data-when="overdue">"#), "{page}");
+        assert!(
+            page.contains(">Bread</a>") && !page.contains("Milk"),
+            "{page}"
+        );
+        assert!(page.contains(r#"max="2" value="0""#), "{page}");
+        // Today is marked on today's page, and never missing.
+        let page = body_string(app.clone().oneshot(get("/map?day=nonsense")?).await?).await?;
+        assert!(
+            page.contains(r#"<a id="day-today" href="/map" aria-current="date">Today</a>"#),
+            "{page}"
+        );
+
+        // A failed read answers in #map-day, so a step's swap shows it.
+        pool.close().await;
+        let res = app.oneshot(get("/map")?).await?;
+        assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let page = body_string(res).await?;
+        assert!(
+            page.contains(r#"<div id="map-day"><p role="alert">"#),
+            "{page}"
+        );
         Ok(())
     }
 }
