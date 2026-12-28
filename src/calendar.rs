@@ -1,0 +1,318 @@
+// The calendar at /calendar: a month of todos by their due dates. On a wide
+// screen, a month grid (a table: a caption for the month, a column per
+// weekday, a row per week; today marked aria-current="date"); on a narrow
+// one, the same month as an agenda, the days with todos in a list. Both are
+// in the page and CSS shows one. Weeks start on Monday.
+use std::collections::BTreeMap;
+
+use axum::extract::{Query, State};
+use axum::http::StatusCode;
+use axum::response::{Html, IntoResponse, Response};
+use maud::{Markup, html};
+use serde::Deserialize;
+use sherwood::ratatui::style::{Modifier, Style};
+use sherwood::ratatui::text::{Line, Text};
+use sherwood::{SiteContent, page};
+use sqlx::SqlitePool;
+use time::Date;
+
+use crate::dates;
+use crate::todos::{self, Todo};
+
+const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Month {
+    // `2026-12`; anything else (or nothing) is this month.
+    month: String,
+}
+
+// GET /calendar[?month=2026-12]
+pub async fn show(
+    State(pool): State<SqlitePool>,
+    content: SiteContent,
+    Query(query): Query<Month>,
+) -> Response {
+    let today = dates::today();
+    let first = first_of(&query.month).unwrap_or_else(|| start_of(today));
+    let last = end_of(first);
+    match todos::due_between(&pool, first, last).await {
+        Ok(todos) => {
+            let body = calendar(first, last, today, &todos);
+            let title = month_name(first);
+            Html(page(&title, &body, &content)).into_response()
+        }
+        Err(err) => {
+            tracing::error!("reading the calendar: {err}");
+            let body = html! { h1 { "Calendar" } p role="alert" { (todos::UNAVAILABLE) } };
+            let page = page("Calendar", &body, &content);
+            (StatusCode::INTERNAL_SERVER_ERROR, Html(page)).into_response()
+        }
+    }
+}
+
+// The first of the month a `YYYY-MM` names, if it's real.
+fn first_of(month: &str) -> Option<Date> {
+    dates::parse(&format!("{}-01", month.trim()))
+}
+
+fn start_of(date: Date) -> Date {
+    date.replace_day(1).unwrap_or(date)
+}
+
+fn end_of(first: Date) -> Date {
+    first
+        .replace_day(first.month().length(first.year()))
+        .unwrap_or(first)
+}
+
+// `2026-12`, as the month links carry it.
+fn month_param(first: Date) -> String {
+    format!("{:04}-{:02}", first.year(), u8::from(first.month()))
+}
+
+// "December 2026".
+fn month_name(first: Date) -> String {
+    format!("{} {}", first.month(), first.year())
+}
+
+// "Tue 30 Dec", for the agenda.
+fn day_name(date: Date, today: Date) -> String {
+    let weekday: String = date.weekday().to_string().chars().take(3).collect();
+    format!("{weekday} {}", dates::label(date, today))
+}
+
+// The month's days in weeks of seven, Monday first, with None for the days
+// before the 1st and after the last in its first and last weeks.
+fn weeks(first: Date) -> Vec<Vec<Option<Date>>> {
+    let offset = usize::from(first.weekday().number_days_from_monday());
+    let mut days: Vec<Option<Date>> = vec![None; offset];
+    let mut day = Some(first);
+    while let Some(date) = day.filter(|date| date.month() == first.month()) {
+        days.push(Some(date));
+        day = date.next_day();
+    }
+    while !days.len().is_multiple_of(7) {
+        days.push(None);
+    }
+    days.chunks(7).map(<[Option<Date>]>::to_vec).collect()
+}
+
+// The month's todos by due date (the stored ISO string), in due order.
+fn by_day(todos: &[Todo]) -> BTreeMap<&str, Vec<&Todo>> {
+    let mut days: BTreeMap<&str, Vec<&Todo>> = BTreeMap::new();
+    for todo in todos {
+        if let Some(due) = todo.due.as_deref() {
+            days.entry(due).or_default().push(todo);
+        }
+    }
+    days
+}
+
+fn calendar(first: Date, last: Date, today: Date, todos: &[Todo]) -> Markup {
+    let days = by_day(todos);
+    // No months before year 1 (dates start there).
+    let previous = first
+        .previous_day()
+        .map(start_of)
+        .filter(|date| date.year() >= 1);
+    let next = last.next_day();
+    let this_month = start_of(today);
+    html! {
+        h1 { "Calendar" }
+        // A list in the nav, which Drizzle lays out as a row.
+        nav aria-label="Months" {
+            ul {
+                @if let Some(previous) = previous {
+                    li {
+                        a href=(format!("/calendar?month={}", month_param(previous))) rel="prev" {
+                            span aria-hidden="true" { "← " } (month_name(previous))
+                        }
+                    }
+                }
+                @if first != this_month {
+                    li { a href="/calendar" { "This month" } }
+                }
+                @if let Some(next) = next {
+                    li {
+                        a href=(format!("/calendar?month={}", month_param(next))) rel="next" {
+                            (month_name(next)) span aria-hidden="true" { " →" }
+                        }
+                    }
+                }
+            }
+        }
+        div id="calendar" {
+            table class="wide" {
+                caption { (month_name(first)) }
+                thead { tr { @for day in WEEKDAYS { th scope="col" { (day) } } } }
+                tbody {
+                    @for week in weeks(first) {
+                        tr {
+                            @for day in week {
+                                @match day {
+                                    Some(date) => td aria-current=[(date == today).then_some("date")] {
+                                        time datetime=(date) { (date.day()) }
+                                        (day_todos(days.get(date.to_string().as_str()), true))
+                                    },
+                                    None => td {},
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        section id="agenda" aria-labelledby="agenda-month" {
+            h2 id="agenda-month" { (month_name(first)) }
+            @if days.is_empty() {
+                p { "Nothing due in " (first.month()) "." }
+            } @else {
+                ul {
+                    @for (due, todos) in &days {
+                        @let date = dates::parse(due);
+                        li {
+                            time datetime=(due)
+                                aria-current=[date.filter(|d| *d == today).map(|_| "date")] {
+                                (date.map_or_else(|| (*due).to_owned(), |d| day_name(d, today)))
+                            }
+                            (day_todos(Some(todos), false))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A day's todos, each linking to its edit page; done ones marked. In the
+// grid (`cut`), titles are cut short to fit, so each carries its full text
+// as a `title` for hover; the agenda's wrap instead.
+fn day_todos(todos: Option<&Vec<&Todo>>, cut: bool) -> Markup {
+    html! {
+        @if let Some(todos) = todos {
+            ul {
+                @for todo in todos {
+                    li {
+                        a href=(format!("/todos/{}/edit", todo.id))
+                            title=[cut.then_some(todo.title.as_str())]
+                            data-done[todo.done] {
+                            (todo.title)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The calendar over SSH: this month's agenda (the screen has no state of its
+// own to page through months with; the web does that).
+pub async fn text(pool: SqlitePool) -> Result<Text<'static>, sqlx::Error> {
+    let today = dates::today();
+    let first = start_of(today);
+    let todos = todos::due_between(&pool, first, end_of(first)).await?;
+    let days = by_day(&todos);
+    let dim = Style::default().add_modifier(Modifier::DIM);
+    let mut lines = vec![
+        Line::styled(
+            month_name(first),
+            Style::default().add_modifier(Modifier::BOLD),
+        ),
+        Line::styled("This month's todos by due date.", dim),
+        Line::default(),
+    ];
+    if days.is_empty() {
+        lines.push(Line::from(format!("Nothing due in {}.", first.month())));
+    }
+    for (due, todos) in &days {
+        let name = dates::parse(due).map_or_else(|| (*due).to_owned(), |d| day_name(d, today));
+        lines.push(Line::styled(
+            name,
+            Style::default().add_modifier(Modifier::BOLD),
+        ));
+        for todo in todos {
+            let mark = if todo.done { "☑" } else { "☐" };
+            let line = format!("  #{} {mark} {}", todo.id, todo.title);
+            lines.push(if todo.done {
+                Line::styled(line, dim.add_modifier(Modifier::CROSSED_OUT))
+            } else {
+                Line::from(line)
+            });
+        }
+    }
+    Ok(Text::from(lines))
+}
+
+// Tests are allowed to panic (asserts); the panic-restriction lints target the
+// long-running server, not the test harness.
+#[cfg(test)]
+#[allow(clippy::panic_in_result_fn)]
+mod tests {
+    use super::{end_of, first_of, month_param, weeks};
+    use crate::dates::parse;
+
+    type TestResult = Result<(), &'static str>;
+
+    #[test]
+    fn months_are_named_by_year_and_month() -> TestResult {
+        let december = first_of("2026-12").ok_or("2026-12")?;
+        assert_eq!(december, parse("2026-12-01").ok_or("date")?);
+        assert_eq!(end_of(december), parse("2026-12-31").ok_or("date")?);
+        assert_eq!(end_of(first_of("2028-02").ok_or("2028-02")?).day(), 29);
+        assert_eq!(
+            month_param(first_of("2027-01").ok_or("2027-01")?),
+            "2027-01"
+        );
+        for bad in ["2026-13", "2026", "", "December", "2026-12-05"] {
+            assert!(first_of(bad).is_none(), "{bad}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn weeks_start_on_monday_and_fill_with_blanks() -> TestResult {
+        // December 2026 starts on a Tuesday: one blank, then 31 days, then
+        // three blanks to finish the fifth week.
+        let december = weeks(first_of("2026-12").ok_or("2026-12")?);
+        assert_eq!(december.len(), 5);
+        let first_week = december.first().ok_or("week")?;
+        assert_eq!(first_week.first(), Some(&None));
+        assert_eq!(
+            first_week.get(1).copied().flatten().map(time::Date::day),
+            Some(1)
+        );
+        let last_week = december.last().ok_or("week")?;
+        assert_eq!(
+            last_week.get(3).copied().flatten().map(time::Date::day),
+            Some(31)
+        );
+        assert_eq!(last_week.get(4), Some(&None));
+        // February 2027 starts on a Monday and has 28 days: four full weeks.
+        let february = weeks(first_of("2027-02").ok_or("2027-02")?);
+        assert_eq!(february.len(), 4);
+        assert!(february.iter().flatten().all(Option::is_some));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_terminal_shows_this_months_agenda() -> Result<(), Box<dyn std::error::Error>> {
+        let pool = crate::connect("sqlite::memory:").await?;
+        let today = crate::dates::today();
+        crate::todos::insert(&pool, "Today's thing", Some(today)).await?;
+        crate::todos::insert(&pool, "Undated", None).await?;
+        let text = super::text(pool.clone()).await?;
+        let lines: Vec<String> = text.lines.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            lines.first(),
+            Some(&super::month_name(super::start_of(today)))
+        );
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some("  #1 ☐ Today's thing")
+        );
+        assert!(!lines.iter().any(|l| l.contains("Undated")), "{lines:?}");
+        Ok(())
+    }
+}
