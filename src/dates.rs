@@ -5,7 +5,8 @@ use time::{Date, Month, OffsetDateTime};
 // real one.
 pub fn parse(iso: &str) -> Option<Date> {
     let mut parts = iso.split('-');
-    let year = parts.next()?.parse().ok()?;
+    // From year 1: HTML's date strings have no year 0.
+    let year = parts.next()?.parse().ok().filter(|year: &i32| *year >= 1)?;
     let month = Month::try_from(parts.next()?.parse::<u8>().ok()?).ok()?;
     let day = parts.next()?.parse().ok()?;
     if parts.next().is_some() {
@@ -41,7 +42,13 @@ mod tests {
     #[test]
     fn only_real_iso_dates_parse() {
         assert!(parse("2028-02-29").is_some(), "a leap day");
+        // Stored as written back: always padded, so text order is date order.
+        assert_eq!(
+            parse("2026-1-5").map(|d| d.to_string()).as_deref(),
+            Some("2026-01-05")
+        );
         for bad in [
+            "0000-01-01",
             "2027-02-29",
             "2026-13-01",
             "2026-12-32",

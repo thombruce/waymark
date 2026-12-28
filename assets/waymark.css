@@ -44,13 +44,13 @@
 
 /* When it's due: quiet beside the title; overdue in the error colour (the
    text says "overdue" too, not only the colour). */
-#todos li > time {
+#todos li > [data-due] {
   font-size: var(--font-size-sm);
   color: var(--color-muted);
   white-space: nowrap;
 }
 
-#todos li > time[data-overdue] {
+#todos li > [data-due][data-overdue] {
   /* Drizzle's error red, mixed towards the text colour: darker on light,
      lighter on dark, so small text keeps its contrast in both. */
   color: color-mix(in srgb, var(--color-error) 70%, var(--color-text));

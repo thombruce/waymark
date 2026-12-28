@@ -421,7 +421,9 @@ mod tests {
         }
         let page = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
         assert!(
-            page.contains(r#"<time datetime="2001-01-02" data-overdue>2 Jan 2001, overdue</time>"#),
+            page.contains(
+                r#"<span id="due-1" data-due data-overdue><time datetime="2001-01-02">2 Jan 2001</time>, overdue</span>"#
+            ),
             "{page}"
         );
         assert!(
@@ -429,6 +431,17 @@ mod tests {
             "{page}"
         );
         assert_eq!(page.matches("<time").count(), 2, "Milk has no date: {page}");
+        // A dated todo's checkbox is described by its date (and "overdue").
+        assert!(
+            page.contains(
+                r#"id="done-1" name="done" autocomplete="off" aria-describedby="due-1">"#
+            ),
+            "{page}"
+        );
+        assert!(
+            page.contains(r#"id="done-3" name="done" autocomplete="off">"#),
+            "Milk's isn't: {page}"
+        );
 
         // Done, it's no longer overdue.
         app.clone()
@@ -436,7 +449,9 @@ mod tests {
             .await?;
         let page = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
         assert!(
-            page.contains(r#"<time datetime="2001-01-02">2 Jan 2001</time>"#),
+            page.contains(
+                r#"<span id="due-1" data-due><time datetime="2001-01-02">2 Jan 2001</time></span>"#
+            ),
             "{page}"
         );
 
@@ -452,7 +467,7 @@ mod tests {
             assert!(body.contains("Pick a date that exists."), "{body}");
             assert!(
                 body.contains(
-                    r#"value="2026-02-30" aria-invalid="true" aria-describedby="due-error""#
+                    r#"value="2026-02-30" autofocus aria-invalid="true" aria-describedby="due-error""#
                 ),
                 "{body}"
             );
@@ -465,6 +480,8 @@ mod tests {
                 .and_then(|rest| rest.split('>').next())
                 .ok_or("no title input")?;
             assert!(!title_input.contains("aria-invalid"), "{title_input}");
+            // The refused field takes the focus, not the title.
+            assert!(!title_input.contains("autofocus"), "{title_input}");
         }
         assert_eq!(titles(&app).await?.len(), 3);
         Ok(())

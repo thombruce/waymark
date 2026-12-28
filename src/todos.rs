@@ -499,8 +499,10 @@ fn list(
     problem: Option<Refusal>,
     focus: bool,
 ) -> Markup {
-    // The field a refusal is about is marked invalid and described by it.
+    // The field a refusal is about is marked invalid and described by it,
+    // and takes the focus; otherwise, when focusing, the title does.
     let refused = |field: &str| problem.filter(|p| p.field == field).map(|p| p.field);
+    let focused = |field: &str| focus && problem.map_or("title", |p| p.field) == field;
     let today = dates::today();
     html! {
         section id="todos" {
@@ -512,12 +514,14 @@ fn list(
                     }
                 }
                 label for="title" { "New todo" }
-                input id="title" name="title" value=(draft.title) required autofocus[focus]
+                input id="title" name="title" value=(draft.title) required
+                    autofocus[focused("title")]
                     maxlength=(MAX_TITLE) autocomplete="off"
                     aria-invalid=[refused("title").map(|_| "true")]
                     aria-describedby=[refused("title").map(|f| format!("{f}-error"))];
                 label for="due" { "Due (optional)" }
                 input id="due" name="due" type="date" value=(draft.due)
+                    autofocus[focused("due")]
                     aria-invalid=[refused("due").map(|_| "true")]
                     aria-describedby=[refused("due").map(|f| format!("{f}-error"))];
                 button { "Add" }
@@ -556,12 +560,13 @@ fn item(todo: &Todo, content: &SiteContent, today: Date) -> Markup {
                 // by position, which puts ticks on the wrong rows if the list
                 // changed elsewhere.
                 input type="checkbox" id=(checkbox) name="done" checked[todo.done]
-                    autocomplete="off";
+                    autocomplete="off"
+                    aria-describedby=[todo.due.as_ref().map(|_| format!("due-{}", todo.id))];
                 noscript { button aria-label=(format!("Save: {}", todo.title)) { "Save" } }
             }
             label for=(checkbox) { (todo.title) }
             @if let Some(due) = &todo.due {
-                (due_date(due, todo.done, today))
+                (due_date(todo.id, due, todo.done, today))
             }
             span data-handle hidden aria-hidden="true" title="Drag to reorder" {
                 (icon(content, "grip-vertical"))
@@ -591,14 +596,17 @@ fn item(todo: &Todo, content: &SiteContent, today: Date) -> Markup {
 }
 
 // When a todo is due, short ("30 Dec"); one not done by then says so, in
-// words rather than only colour (data-overdue styles it).
-fn due_date(due: &str, done: bool, today: Date) -> Markup {
+// words rather than only colour (data-overdue styles it), beside the
+// <time>, whose content is the date alone. The id lets the checkbox be
+// described by it, so a screen reader hears the date with the title.
+fn due_date(todo_id: i64, due: &str, done: bool, today: Date) -> Markup {
     let date = dates::parse(due);
     let overdue = !done && date.is_some_and(|date| date < today);
     let text = date.map_or_else(|| due.to_owned(), |date| dates::label(date, today));
     html! {
-        time datetime=(due) data-overdue[overdue] {
-            (text) @if overdue { ", overdue" }
+        span id=(format!("due-{todo_id}")) data-due data-overdue[overdue] {
+            time datetime=(due) { (text) }
+            @if overdue { ", overdue" }
         }
     }
 }
