@@ -11,6 +11,9 @@ use maud::{Markup, html};
 use serde::Deserialize;
 use sherwood::{Htmx, SiteContent, page};
 use sqlx::SqlitePool;
+use time::Date;
+
+use crate::dates;
 
 // Longest accepted title, in characters.
 const MAX_TITLE: usize = 200;
@@ -20,19 +23,38 @@ pub struct Todo {
     pub id: i64,
     pub title: String,
     pub done: bool,
+    // When it's due: an ISO date, or None.
+    pub due: Option<String>,
 }
 
 // The add form as submitted. A missing field defaults to empty, so it fails
-// validation with a message rather than axum's bare rejection.
+// validation with a message rather than axum's bare rejection; an empty due
+// date is none.
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Draft {
     title: String,
+    due: String,
+}
+
+// A refused add: which field, and why.
+#[derive(Clone, Copy)]
+struct Refusal {
+    field: &'static str,
+    message: &'static str,
 }
 
 // GET /todos
 pub async fn show(State(pool): State<SqlitePool>, content: SiteContent) -> Response {
-    list_page(&pool, &content, StatusCode::OK, "", None, false).await
+    list_page(
+        &pool,
+        &content,
+        StatusCode::OK,
+        &Draft::default(),
+        None,
+        false,
+    )
+    .await
 }
 
 // POST /todos — add to the end of the list.
@@ -42,22 +64,47 @@ pub async fn add(
     content: SiteContent,
     Form(draft): Form<Draft>,
 ) -> Response {
-    let title = match validate(&draft.title) {
-        Ok(title) => title,
-        Err(problem) => {
+    let checked = validate(&draft.title)
+        .map_err(|message| Refusal {
+            field: "title",
+            message,
+        })
+        .and_then(|title| {
+            let due = draft.due.trim();
+            if due.is_empty() {
+                return Ok((title, None));
+            }
+            dates::parse(due)
+                .map(|due| (title, Some(due)))
+                .ok_or(Refusal {
+                    field: "due",
+                    message: "Pick a date that exists.",
+                })
+        });
+    let (title, due) = match checked {
+        Ok(checked) => checked,
+        Err(refusal) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
             return if hx.fragment() {
-                list_fragment(&pool, &content, status, &draft.title, Some(problem), true).await
+                list_fragment(&pool, &content, status, &draft, Some(refusal), true).await
             } else {
-                list_page(&pool, &content, status, &draft.title, Some(problem), true).await
+                list_page(&pool, &content, status, &draft, Some(refusal), true).await
             };
         }
     };
-    if let Err(err) = insert(&pool, &title).await {
+    if let Err(err) = insert(&pool, &title, due).await {
         return unavailable(&hx, &content, "adding a todo", &err, Scope::List);
     }
     if hx.fragment() {
-        list_fragment(&pool, &content, StatusCode::OK, "", None, true).await
+        list_fragment(
+            &pool,
+            &content,
+            StatusCode::OK,
+            &Draft::default(),
+            None,
+            true,
+        )
+        .await
     } else {
         Redirect::to("/todos").into_response()
     }
@@ -83,7 +130,7 @@ pub async fn done(
         Err(err) => unavailable(&hx, &content, "marking a todo", &err, Scope::Item),
         // A todo that's gone (deleted elsewhere) leaves the list.
         Ok(todo) if hx.fragment() => Html(
-            todo.map(|t| item(&t, &content))
+            todo.map(|t| item(&t, &content, dates::today()))
                 .unwrap_or_default()
                 .into_string(),
         )
@@ -104,7 +151,15 @@ pub async fn delete(
         // The list without it, focus back in the form: the button pressed is
         // gone, and focus mustn't drop to the top of the page.
         Ok(()) if hx.fragment() => {
-            list_fragment(&pool, &content, StatusCode::OK, "", None, true).await
+            list_fragment(
+                &pool,
+                &content,
+                StatusCode::OK,
+                &Draft::default(),
+                None,
+                true,
+            )
+            .await
         }
         Ok(()) => Redirect::to("/todos").into_response(),
     }
@@ -140,7 +195,15 @@ pub async fn order(
         return unavailable(&hx, &content, "reordering todos", &err, Scope::List);
     }
     if hx.fragment() {
-        list_fragment(&pool, &content, StatusCode::OK, "", None, false).await
+        list_fragment(
+            &pool,
+            &content,
+            StatusCode::OK,
+            &Draft::default(),
+            None,
+            false,
+        )
+        .await
     } else {
         Redirect::to("/todos").into_response()
     }
@@ -203,7 +266,15 @@ async fn reorder(
         return unavailable(hx, content, "moving a todo", &err, Scope::List);
     }
     if hx.fragment() {
-        list_fragment(pool, content, StatusCode::OK, "", None, false).await
+        list_fragment(
+            pool,
+            content,
+            StatusCode::OK,
+            &Draft::default(),
+            None,
+            false,
+        )
+        .await
     } else {
         Redirect::to("/todos").into_response()
     }
@@ -211,13 +282,14 @@ async fn reorder(
 
 // The list's writes, shared by the web handlers and the terminal.
 
-// Add to the end of the list.
-pub async fn insert(pool: &SqlitePool, title: &str) -> Result<(), sqlx::Error> {
+// Add to the end of the list, due when given.
+pub async fn insert(pool: &SqlitePool, title: &str, due: Option<Date>) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO todos (title, position)
-         VALUES (?, (SELECT COALESCE(MAX(position), 0) + 1 FROM todos))",
+        "INSERT INTO todos (title, due, position)
+         VALUES (?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM todos))",
     )
     .bind(title)
+    .bind(due.map(|due| due.to_string()))
     .execute(pool)
     .await
     .map(|_| ())
@@ -225,7 +297,7 @@ pub async fn insert(pool: &SqlitePool, title: &str) -> Result<(), sqlx::Error> {
 
 // Ticked or not; None if it's gone.
 pub async fn set_done(pool: &SqlitePool, id: i64, done: bool) -> Result<Option<Todo>, sqlx::Error> {
-    sqlx::query_as("UPDATE todos SET done = ? WHERE id = ? RETURNING id, title, done")
+    sqlx::query_as("UPDATE todos SET done = ? WHERE id = ? RETURNING id, title, done, due")
         .bind(done)
         .bind(id)
         .fetch_optional(pool)
@@ -234,7 +306,7 @@ pub async fn set_done(pool: &SqlitePool, id: i64, done: bool) -> Result<Option<T
 
 // Done, or not done again; None if it's gone. (The terminal's `d`.)
 pub async fn toggle_done(pool: &SqlitePool, id: i64) -> Result<Option<Todo>, sqlx::Error> {
-    sqlx::query_as("UPDATE todos SET done = NOT done WHERE id = ? RETURNING id, title, done")
+    sqlx::query_as("UPDATE todos SET done = NOT done WHERE id = ? RETURNING id, title, done, due")
         .bind(id)
         .fetch_optional(pool)
         .await
@@ -309,7 +381,7 @@ pub fn validate(title: &str) -> Result<String, &'static str> {
 }
 
 pub async fn todos(pool: &SqlitePool) -> Result<Vec<Todo>, sqlx::Error> {
-    sqlx::query_as("SELECT id, title, done FROM todos ORDER BY position, id")
+    sqlx::query_as("SELECT id, title, done, due FROM todos ORDER BY position, id")
         .fetch_all(pool)
         .await
 }
@@ -318,8 +390,8 @@ async fn list_page(
     pool: &SqlitePool,
     content: &SiteContent,
     status: StatusCode,
-    draft: &str,
-    problem: Option<&str>,
+    draft: &Draft,
+    problem: Option<Refusal>,
     focus: bool,
 ) -> Response {
     match todos(pool).await {
@@ -351,8 +423,8 @@ async fn list_fragment(
     pool: &SqlitePool,
     content: &SiteContent,
     status: StatusCode,
-    draft: &str,
-    problem: Option<&str>,
+    draft: &Draft,
+    problem: Option<Refusal>,
     focus: bool,
 ) -> Response {
     match todos(pool).await {
@@ -423,22 +495,31 @@ fn fragment_error(scope: Scope) -> Response {
 fn list(
     todos: &[Todo],
     content: &SiteContent,
-    draft: &str,
-    problem: Option<&str>,
+    draft: &Draft,
+    problem: Option<Refusal>,
     focus: bool,
 ) -> Markup {
+    // The field a refusal is about is marked invalid and described by it.
+    let refused = |field: &str| problem.filter(|p| p.field == field).map(|p| p.field);
+    let today = dates::today();
     html! {
         section id="todos" {
             form method="post" action="/todos"
                 hx-post="/todos" hx-target="#todos" hx-swap="outerHTML" {
                 @if let Some(problem) = problem {
-                    div id="title-error" role="alert" { ul { li { (problem) } } }
+                    div id=(format!("{}-error", problem.field)) role="alert" {
+                        ul { li { (problem.message) } }
+                    }
                 }
                 label for="title" { "New todo" }
-                input id="title" name="title" value=(draft) required autofocus[focus]
+                input id="title" name="title" value=(draft.title) required autofocus[focus]
                     maxlength=(MAX_TITLE) autocomplete="off"
-                    aria-invalid=[problem.map(|_| "true")]
-                    aria-describedby=[problem.map(|_| "title-error")];
+                    aria-invalid=[refused("title").map(|_| "true")]
+                    aria-describedby=[refused("title").map(|f| format!("{f}-error"))];
+                label for="due" { "Due (optional)" }
+                input id="due" name="due" type="date" value=(draft.due)
+                    aria-invalid=[refused("due").map(|_| "true")]
+                    aria-describedby=[refused("due").map(|f| format!("{f}-error"))];
                 button { "Add" }
             }
             @if todos.is_empty() {
@@ -447,7 +528,7 @@ fn list(
                 // Draggable with JS (assets/todos.js, which loads SortableJS
                 // from this URL); the ↑/↓ buttons work without.
                 ul data-sortable=(content.asset_href("vendor/sortable.esm.js")) {
-                    @for todo in todos { (item(todo, content)) }
+                    @for todo in todos { (item(todo, content, today)) }
                 }
             }
         }
@@ -460,7 +541,7 @@ fn list(
 // checkbox and ticking it ticks the box. Each other action is a button in
 // its own form, so it works without JS; htmx swaps the list (moves,
 // delete). Controls have ids so htmx keeps focus on the one used.
-fn item(todo: &Todo, content: &SiteContent) -> Markup {
+fn item(todo: &Todo, content: &SiteContent, today: Date) -> Markup {
     let action = |verb: &str| format!("/todos/{}/{verb}", todo.id);
     let checkbox = format!("done-{}", todo.id);
     html! {
@@ -479,6 +560,9 @@ fn item(todo: &Todo, content: &SiteContent) -> Markup {
                 noscript { button aria-label=(format!("Save: {}", todo.title)) { "Save" } }
             }
             label for=(checkbox) { (todo.title) }
+            @if let Some(due) = &todo.due {
+                (due_date(due, todo.done, today))
+            }
             span data-handle hidden aria-hidden="true" title="Drag to reorder" {
                 (icon(content, "grip-vertical"))
             }
@@ -502,6 +586,19 @@ fn item(todo: &Todo, content: &SiteContent) -> Markup {
                     (icon(content, "trash-2"))
                 }
             }
+        }
+    }
+}
+
+// When a todo is due, short ("30 Dec"); one not done by then says so, in
+// words rather than only colour (data-overdue styles it).
+fn due_date(due: &str, done: bool, today: Date) -> Markup {
+    let date = dates::parse(due);
+    let overdue = !done && date.is_some_and(|date| date < today);
+    let text = date.map_or_else(|| due.to_owned(), |date| dates::label(date, today));
+    html! {
+        time datetime=(due) data-overdue[overdue] {
+            (text) @if overdue { ", overdue" }
         }
     }
 }

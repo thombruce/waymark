@@ -8,6 +8,7 @@ use sherwood::ratatui::style::{Modifier, Style};
 use sherwood::ratatui::text::{Line, Text};
 use sqlx::SqlitePool;
 
+use crate::dates;
 use crate::todos::{self, Direction};
 
 // The screen: each todo with its id, ticked off ones crossed out.
@@ -22,9 +23,18 @@ pub async fn text(pool: SqlitePool) -> Result<Text<'static>, sqlx::Error> {
     if todos.is_empty() {
         lines.push(Line::from("Nothing to do."));
     }
+    let today = dates::today();
     for todo in todos {
         let mark = if todo.done { "☑" } else { "☐" };
-        let line = format!("#{} {mark} {}", todo.id, todo.title);
+        let mut line = format!("#{} {mark} {}", todo.id, todo.title);
+        // When it's due, as on the web: "· 30 Dec", ", overdue" if not done.
+        if let Some(due) = todo.due.as_deref().and_then(dates::parse) {
+            line.push_str(" · ");
+            line.push_str(&dates::label(due, today));
+            if !todo.done && due < today {
+                line.push_str(", overdue");
+            }
+        }
         lines.push(if todo.done {
             Line::styled(line, dim.add_modifier(Modifier::CROSSED_OUT))
         } else {
@@ -37,7 +47,9 @@ pub async fn text(pool: SqlitePool) -> Result<Text<'static>, sqlx::Error> {
 // `a`: the input is the new todo's title.
 pub async fn add(pool: SqlitePool, input: String) -> Result<Outcome, sqlx::Error> {
     match todos::validate(&input) {
-        Ok(title) => todos::insert(&pool, &title).await.map(|()| Outcome::Done),
+        Ok(title) => todos::insert(&pool, &title, None)
+            .await
+            .map(|()| Outcome::Done),
         Err(problem) => Ok(Outcome::Rejected(problem.to_owned())),
     }
 }
@@ -197,6 +209,24 @@ mod tests {
         let stale = delete(pool.clone(), "2".to_owned()).await?;
         assert_eq!(rejected(&stale), Some("There's no todo #2."));
         assert_eq!(lines(&pool).await?.len(), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_terminal_shows_due_dates() -> TestResult {
+        let pool = crate::connect("sqlite::memory:").await?;
+        let past = crate::dates::parse("2001-01-02").ok_or("date")?;
+        crate::todos::insert(&pool, "Renew passport", Some(past)).await?;
+        crate::todos::insert(&pool, "Milk", None).await?;
+        assert_eq!(
+            lines(&pool).await?,
+            ["#1 ☐ Renew passport · 2 Jan 2001, overdue", "#2 ☐ Milk"]
+        );
+        done(pool.clone(), "1".to_owned()).await?;
+        assert_eq!(
+            lines(&pool).await?.first().map(String::as_str),
+            Some("#1 ☑ Renew passport · 2 Jan 2001")
+        );
         Ok(())
     }
 }

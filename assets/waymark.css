@@ -42,6 +42,20 @@
   color: var(--color-muted);
 }
 
+/* When it's due: quiet beside the title; overdue in the error colour (the
+   text says "overdue" too, not only the colour). */
+#todos li > time {
+  font-size: var(--font-size-sm);
+  color: var(--color-muted);
+  white-space: nowrap;
+}
+
+#todos li > time[data-overdue] {
+  /* Drizzle's error red, mixed towards the text colour: darker on light,
+     lighter on dark, so small text keeps its contrast in both. */
+  color: color-mix(in srgb, var(--color-error) 70%, var(--color-text));
+}
+
 /* The drag handle (shown by todos.js): an icon, sized as Drizzle sizes
    icons in buttons. Not while [hidden]: a display here would override it. */
 [data-handle]:not([hidden]) {
