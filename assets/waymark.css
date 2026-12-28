@@ -17,8 +17,10 @@
   --dark-color-link-visited: #5eead4;
 }
 
-/* Room between the add form and the list. */
-#todos > form {
+/* Room below each form directly in a page (the add forms, the edit pages'),
+   before what follows. */
+#todos > form,
+main > form {
   margin-bottom: var(--gutter-md);
 }
 
@@ -38,6 +40,24 @@
 
 /* Done: crossed out and quiet. */
 #todos li:has(input[type="checkbox"]:checked) > label {
+  text-decoration: line-through;
+  color: var(--color-muted);
+}
+
+/* Where it is: quiet beside the title, like its date. */
+#todos li > [data-place] {
+  font-size: var(--font-size-sm);
+  color: var(--color-muted);
+  white-space: nowrap;
+}
+
+/* Places: each one's address quiet beside its name. */
+#places [data-address] {
+  font-size: var(--font-size-sm);
+  color: var(--color-muted);
+}
+
+#places a[data-done] {
   text-decoration: line-through;
   color: var(--color-muted);
 }

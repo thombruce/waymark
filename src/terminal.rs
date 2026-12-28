@@ -27,6 +27,10 @@ pub async fn text(pool: SqlitePool) -> Result<Text<'static>, sqlx::Error> {
     for todo in todos {
         let mark = if todo.done { "☑" } else { "☐" };
         let mut line = format!("#{} {mark} {}", todo.id, todo.title);
+        if let Some(place) = &todo.place {
+            line.push_str(" · at ");
+            line.push_str(place);
+        }
         // When it's due, as on the web: "· 30 Dec", ", overdue" if not done.
         if let Some(due) = todo.due.as_deref().and_then(dates::parse) {
             line.push_str(" · ");
@@ -278,6 +282,20 @@ mod tests {
                 "{input}"
             );
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_terminal_shows_places() -> TestResult {
+        let pool = crate::connect("sqlite::memory:").await?;
+        sqlx::query("INSERT INTO places (name) VALUES ('Tesco')")
+            .execute(&pool)
+            .await?;
+        crate::todos::insert(&pool, "Milk", None).await?;
+        sqlx::query("UPDATE todos SET place_id = 1")
+            .execute(&pool)
+            .await?;
+        assert_eq!(lines(&pool).await?, ["#1 ☐ Milk · at Tesco"]);
         Ok(())
     }
 
