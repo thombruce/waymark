@@ -62,6 +62,39 @@ pub async fn done(pool: SqlitePool, input: String) -> Result<Outcome, sqlx::Erro
     }
 }
 
+// `w`: when it's due. The input is the id and a date (`17 2026-12-30`), or
+// the id alone to clear its date.
+pub async fn due(pool: SqlitePool, input: String) -> Result<Outcome, sqlx::Error> {
+    // A leading `#` may have a space after it, as for the other keys.
+    let input = input.trim();
+    let input = input.strip_prefix('#').map_or(input, str::trim_start);
+    let mut words = input.split_whitespace();
+    let (Some(number), date, None) = (words.next(), words.next(), words.next()) else {
+        return Ok(Outcome::Rejected(
+            "Type a todo's #number, then a date (2026-12-30) or nothing to clear it.".to_owned(),
+        ));
+    };
+    let Ok(id) = number.parse::<i64>() else {
+        return Ok(Outcome::Rejected("Type a todo's #number.".to_owned()));
+    };
+    let due = match date.map(dates::parse) {
+        None => None,
+        Some(Some(due)) => Some(due),
+        Some(None) => {
+            return Ok(Outcome::Rejected(
+                "Type the date as 2026-12-30, a date that exists.".to_owned(),
+            ));
+        }
+    };
+    // One write of the date alone: it can't undo a title edited meanwhile,
+    // and a todo deleted meanwhile is refused rather than "done".
+    if todos::set_due(&pool, id, due).await? {
+        Ok(Outcome::Done)
+    } else {
+        Ok(Outcome::Rejected(format!("There's no todo #{id}.")))
+    }
+}
+
 // `x`: delete the todo with that id.
 pub async fn delete(pool: SqlitePool, input: String) -> Result<Outcome, sqlx::Error> {
     match pick(&pool, &input).await? {
@@ -209,6 +242,42 @@ mod tests {
         let stale = delete(pool.clone(), "2".to_owned()).await?;
         assert_eq!(rejected(&stale), Some("There's no todo #2."));
         assert_eq!(lines(&pool).await?.len(), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_terminal_sets_and_clears_due_dates() -> TestResult {
+        let pool = crate::connect("sqlite::memory:").await?;
+        crate::todos::insert(&pool, "Milk", None).await?;
+        assert!(matches!(
+            super::due(pool.clone(), "#1 2099-10-01".to_owned()).await?,
+            Outcome::Done
+        ));
+        assert_eq!(lines(&pool).await?, ["#1 ☐ Milk · 1 Oct 2099"]);
+        assert!(matches!(
+            super::due(pool.clone(), " 1 ".to_owned()).await?,
+            Outcome::Done
+        ));
+        assert_eq!(lines(&pool).await?, ["#1 ☐ Milk"]);
+        // "# 1", with a space, as the other keys take it.
+        assert!(matches!(
+            super::due(pool.clone(), "# 1 2099-10-01".to_owned()).await?,
+            Outcome::Done
+        ));
+        assert_eq!(lines(&pool).await?, ["#1 ☐ Milk · 1 Oct 2099"]);
+        for (input, starts) in [
+            ("1 2026-02-30", "Type the date"),
+            ("1 tomorrow", "Type the date"),
+            ("1 2026-12-30 extra", "Type a todo's"),
+            ("", "Type a todo's"),
+            ("9 2026-12-30", "There's no todo #9."),
+        ] {
+            let outcome = super::due(pool.clone(), input.to_owned()).await?;
+            assert!(
+                rejected(&outcome).is_some_and(|m| m.starts_with(starts)),
+                "{input}"
+            );
+        }
         Ok(())
     }
 
