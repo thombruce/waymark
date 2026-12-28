@@ -31,14 +31,18 @@ static ASSETS: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets");
 
 // ponytail: one list, no accounts. Anyone who can reach the server can edit
 // it, so it's for running locally until accounts come.
-fn site(pool: SqlitePool, geocoder: geocode::Geocoder) -> Site<SqlitePool> {
+// Without a geocoder, places aren't located (`places::locate` skips them).
+fn site(pool: SqlitePool, geocoder: Option<geocode::Geocoder>) -> Site<SqlitePool> {
     Site::with_state(&CONTENT, pool)
         .layer(Extension(geocoder))
         .route("/todos", get(todos::show).post(todos::add))
         .route("/calendar", get(calendar::show))
         .route("/places", get(places::show).post(places::add))
         .route("/places/{id}/edit", get(places::edit).post(places::save))
-        .route("/places/{id}/locate", post(places::pick))
+        .route(
+            "/places/{id}/locate",
+            get(places::locate).post(places::pick),
+        )
         .route("/places/{id}/delete", post(places::delete))
         .route("/todos/order", post(todos::order))
         .route("/todos/{id}/edit", get(edit::form).post(edit::save))
@@ -96,9 +100,18 @@ async fn connect(url: &str) -> Result<SqlitePool, sqlx::Error> {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let url = std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:waymark.db".into());
-    site(connect(&url).await?, geocode::Geocoder::from_env()?)
-        .serve()
-        .await?;
+    // A geocoder that can't be built (say, no CA certificates in a slim
+    // container) turns locating places off rather than stopping the app.
+    // (Printed: the tracing subscriber starts in `serve`.)
+    let geocoder = geocode::Geocoder::from_env()
+        .inspect_err(|err| {
+            // reqwest's own message ("builder error") hides the cause.
+            let cause = std::error::Error::source(err).map(|cause| format!(": {cause}"));
+            let cause = cause.unwrap_or_default();
+            eprintln!("waymark: locating places is off: {err}{cause}");
+        })
+        .ok();
+    site(connect(&url).await?, geocoder).serve().await?;
     Ok(())
 }
 
@@ -125,7 +138,7 @@ mod tests {
     }
 
     async fn app_on(pool: sqlx::SqlitePool) -> Result<Router, BoxError> {
-        let site = site(pool, geocoder().await?);
+        let site = site(pool, Some(geocoder().await?));
         Ok(site.router(&site.load()?))
     }
 
@@ -866,29 +879,46 @@ mod tests {
         let app = test_app().await?;
         let places =
             |app: Router| async move { body_string(app.oneshot(get("/places")?).await?).await };
+        // Saving with an address redirects to its locate page (a GET, so a
+        // reload searches again rather than re-posting); its answer.
+        let save = |app: Router, uri: &'static str, form: &'static str| async move {
+            let res = app.clone().oneshot(post(uri, form, false)?).await?;
+            assert_eq!(res.status(), StatusCode::SEE_OTHER, "{uri} {form}");
+            let to = res
+                .headers()
+                .get(LOCATION)
+                .ok_or("no Location")?
+                .to_str()?
+                .to_owned();
+            if to == "/places" {
+                return Ok::<_, BoxError>((to, StatusCode::SEE_OTHER, String::new()));
+            }
+            let res = app.oneshot(get(&to)?).await?;
+            let status = res.status();
+            Ok((to, status, body_string(res).await?))
+        };
 
         // One match: stored, linked on the list, credited.
-        let res = app
-            .clone()
-            .oneshot(post("/places", "name=Town&address=Kendal", false)?)
-            .await?;
-        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let (to, status, _) = save(app.clone(), "/places", "name=Town&address=Kendal").await?;
+        assert_eq!(
+            (to.as_str(), status),
+            ("/places/1/locate", StatusCode::SEE_OTHER)
+        );
         let page = places(app.clone()).await?;
-        assert!(page.contains(r#"<a href="https://www.openstreetmap.org/?mlat=54.33&amp;mlon=-2.75#map=17/54.33/-2.75" aria-label="Town on OpenStreetMap">Map</a>"#), "{page}");
+        assert!(page.contains(r#"<a href="https://www.openstreetmap.org/?mlat=54.33&amp;mlon=-2.75#map=17/54.33/-2.75" aria-label="Map of Town">Map</a>"#), "{page}");
         assert!(page.contains("OpenStreetMap contributors"), "{page}");
+        // Located, its locate page searches no more: straight back.
+        let res = app.clone().oneshot(get("/places/1/locate")?).await?;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
 
         // Several: "Which one?", the place already saved; picking stores it.
-        let res = app
-            .clone()
-            .oneshot(post("/places", "name=Shop&address=Tesco", false)?)
-            .await?;
-        assert_eq!(res.status(), StatusCode::OK);
-        let which = body_string(res).await?;
+        let (_, status, which) = save(app.clone(), "/places", "name=Shop&address=Tesco").await?;
+        assert_eq!(status, StatusCode::OK);
         assert!(
             which.contains("<legend>Several places match “Tesco”. Which is Shop?</legend>"),
             "{which}"
         );
-        assert!(which.contains(r#"<input type="radio" id="pick-0" name="pick" value="54.32,-2.74" required><label for="pick-0">Tesco, Sandes Avenue, Kendal</label><a href="https://www.openstreetmap.org/?mlat=54.32&amp;mlon=-2.74#map=17/54.32/-2.74" target="_blank" rel="noopener" aria-label="Option 1 on OpenStreetMap, in a new tab">Map</a>"#), "{which}");
+        assert!(which.contains(r#"<input type="radio" id="pick-0" name="pick" value="54.32,-2.74" required><label for="pick-0">Tesco, Sandes Avenue, Kendal</label><a href="https://www.openstreetmap.org/?mlat=54.32&amp;mlon=-2.74#map=17/54.32/-2.74" target="_blank" rel="noopener" aria-label="Map of Tesco, Sandes Avenue, Kendal, in a new tab">Map<span aria-hidden="true"> ↗</span></a>"#), "{which}");
         assert!(which.contains(r#"action="/places/2/locate""#), "{which}");
         let res = app
             .clone()
@@ -900,68 +930,65 @@ mod tests {
                 .await?
                 .contains("mlat=54.32&amp;mlon=-2.74")
         );
-        // A point off the globe is refused; none of these clears it.
+        // Renaming keeps a picked point: no new search, no "Which one?".
+        let (to, _, _) = save(app.clone(), "/places/2/edit", "name=Big+shop&address=Tesco").await?;
+        assert_eq!(to, "/places");
+        assert!(
+            places(app.clone())
+                .await?
+                .contains("mlat=54.32&amp;mlon=-2.74")
+        );
+        // A point off the globe is refused; a place that's gone is a 404;
+        // none of these clears it.
         let res = app
             .clone()
             .oneshot(post("/places/2/locate", "pick=91%2C0", false)?)
             .await?;
         assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let res = app
+            .clone()
+            .oneshot(post("/places/99/locate", "pick=", false)?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        let res = app.clone().oneshot(get("/places/99/locate")?).await?;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
         app.clone()
             .oneshot(post("/places/2/locate", "pick=", false)?)
             .await?;
         assert!(!places(app.clone()).await?.contains("mlat=54.32"));
 
         // None, or a geocoder that fails: saved, off the map, said so.
-        for (name, address) in [("Nowhere", "Atlantis"), ("Down", "broken")] {
-            let form = format!("name={name}&address={address}");
-            let res = app.clone().oneshot(post("/places", &form, false)?).await?;
-            assert_eq!(res.status(), StatusCode::SEE_OTHER, "{name}");
-        }
+        save(app.clone(), "/places", "name=Nowhere&address=Atlantis").await?;
+        save(app.clone(), "/places", "name=Down&address=broken").await?;
         let page = places(app.clone()).await?;
         assert_eq!(page.matches("data-unlocated").count(), 3, "{page}");
 
-        // Renaming keeps the point; a new address is located afresh, and
-        // clearing it forgets the point.
-        app.clone()
-            .oneshot(post(
-                "/places/1/edit",
-                "name=Kendal+town&address=Kendal",
-                false,
-            )?)
-            .await?;
-        assert!(
-            places(app.clone())
-                .await?
-                .contains("Kendal town on OpenStreetMap")
-        );
-        app.clone()
-            .oneshot(post(
-                "/places/1/edit",
-                "name=Kendal+town&address=Atlantis",
-                false,
-            )?)
-            .await?;
+        // A new address is located afresh; clearing it forgets the point.
+        save(app.clone(), "/places/1/edit", "name=Town&address=Atlantis").await?;
         assert!(!places(app.clone()).await?.contains("mlat=54.33"));
+        save(app.clone(), "/places/3/edit", "name=Nowhere&address=Kendal").await?;
+        assert!(places(app.clone()).await?.contains("Map of Nowhere"));
+        save(app.clone(), "/places/3/edit", "name=Nowhere&address=").await?;
+        assert!(!places(app.clone()).await?.contains("Map of Nowhere"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn without_a_geocoder_places_stay_off_the_map() -> TestResult {
+        let site = site(connect("sqlite::memory:").await?, None);
+        let app = site.router(&site.load()?);
         app.clone()
-            .oneshot(post(
-                "/places/3/edit",
-                "name=Nowhere&address=Kendal",
-                false,
-            )?)
+            .oneshot(post("/places", "name=Town&address=Kendal", false)?)
             .await?;
-        assert!(
-            places(app.clone())
-                .await?
-                .contains("Nowhere on OpenStreetMap")
+        let res = app.clone().oneshot(get("/places/1/locate")?).await?;
+        assert_eq!(
+            res.headers()
+                .get(LOCATION)
+                .map(axum::http::HeaderValue::as_bytes),
+            Some(&b"/places"[..])
         );
-        app.clone()
-            .oneshot(post("/places/3/edit", "name=Nowhere&address=", false)?)
-            .await?;
-        assert!(
-            !places(app.clone())
-                .await?
-                .contains("Nowhere on OpenStreetMap")
-        );
+        let page = body_string(app.oneshot(get("/places")?).await?).await?;
+        assert!(page.contains("data-unlocated"), "{page}");
         Ok(())
     }
 }

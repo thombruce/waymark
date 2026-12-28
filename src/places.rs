@@ -98,7 +98,6 @@ pub async fn show(State(pool): State<SqlitePool>, content: SiteContent) -> Respo
 // POST /places — add one, then back to the list.
 pub async fn add(
     State(pool): State<SqlitePool>,
-    Extension(geocoder): Extension<Geocoder>,
     content: SiteContent,
     Form(draft): Form<Draft>,
 ) -> Response {
@@ -116,10 +115,8 @@ pub async fn add(
             .fetch_one(&pool)
             .await;
     match added {
-        Ok(id) => match address {
-            Some(address) => locate(&pool, &geocoder, &content, id, &name, &address).await,
-            None => Redirect::to("/places").into_response(),
-        },
+        Ok(id) if address.is_some() => Redirect::to(&locate_url(id)).into_response(),
+        Ok(_) => Redirect::to("/places").into_response(),
         Err(err) if is_duplicate(&err) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
             places_page(&pool, &content, status, &draft, Some(DUPLICATE)).await
@@ -150,7 +147,6 @@ pub async fn edit(
 // POST /places/{id}/edit — save, then back to the list.
 pub async fn save(
     State(pool): State<SqlitePool>,
-    Extension(geocoder): Extension<Geocoder>,
     content: SiteContent,
     Path(id): Path<i64>,
     Form(draft): Form<Draft>,
@@ -176,11 +172,9 @@ pub async fn save(
     .fetch_optional(&pool)
     .await;
     match saved {
-        Ok(Some(lat)) => match (lat, address) {
-            // An address not yet located (new, or not found before): try.
-            (None, Some(address)) => locate(&pool, &geocoder, &content, id, &name, &address).await,
-            _ => Redirect::to("/places").into_response(),
-        },
+        // An address not yet located (new, or not found before): try.
+        Ok(Some(None)) if address.is_some() => Redirect::to(&locate_url(id)).into_response(),
+        Ok(Some(_)) => Redirect::to("/places").into_response(),
         Ok(None) => gone(&content),
         Err(err) if is_duplicate(&err) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
@@ -190,46 +184,62 @@ pub async fn save(
     }
 }
 
-// Geocode a saved place's address: one match is stored, several are
-// offered to pick from, none (or a geocoder that failed) leaves it off the
-// map, said on the list. Back to the list otherwise.
-async fn locate(
-    pool: &SqlitePool,
-    geocoder: &Geocoder,
-    content: &SiteContent,
-    id: i64,
-    name: &str,
-    address: &str,
+fn locate_url(id: i64) -> String {
+    format!("/places/{id}/locate")
+}
+
+// GET /places/{id}/locate, where saving a place with an address not yet
+// located redirects (so a reload, without JS, searches again rather than
+// re-posting the form): one match is stored, several are offered ("Which
+// one?"), none (or a geocoder that failed or is off) leaves it off the map,
+// said on the list. A place already located, or without an address, goes
+// straight back: the stored point is the cache.
+pub async fn locate(
+    State(pool): State<SqlitePool>,
+    Extension(geocoder): Extension<Option<Geocoder>>,
+    content: SiteContent,
+    Path(id): Path<i64>,
 ) -> Response {
+    let place = match find(&pool, id).await {
+        Ok(Some(place)) => place,
+        Ok(None) => return gone(&content),
+        Err(err) => return unavailable(&content, &err),
+    };
+    let (Some(geocoder), Some(address), None) = (geocoder, place.address.as_deref(), place.lat)
+    else {
+        return Redirect::to("/places").into_response();
+    };
     let found = match geocoder.search(address).await {
         Ok(found) => found,
         Err(err) => {
-            tracing::warn!("geocoding place {id}: {err}");
+            // Without the URL, which holds the address.
+            tracing::warn!("geocoding place {id}: {}", err.without_url());
             Vec::new()
         }
     };
     match found.as_slice() {
-        [one] => match set_point(pool, id, Some((one.lat, one.lon))).await {
-            Ok(()) => Redirect::to("/places").into_response(),
-            Err(err) => unavailable(content, &err),
+        [one] => match set_point(&pool, id, Some((one.lat, one.lon))).await {
+            Ok(_) => Redirect::to("/places").into_response(),
+            Err(err) => unavailable(&content, &err),
         },
         [] => Redirect::to("/places").into_response(),
-        several => which_one(content, id, name, address, several),
+        several => which_one(&content, id, &place.name, address, several),
     }
 }
 
+// False if the place is gone.
 async fn set_point(
     pool: &SqlitePool,
     id: i64,
     point: Option<(f64, f64)>,
-) -> Result<(), sqlx::Error> {
+) -> Result<bool, sqlx::Error> {
     sqlx::query("UPDATE places SET lat = ?, lon = ? WHERE id = ?")
         .bind(point.map(|(lat, _)| lat))
         .bind(point.map(|(_, lon)| lon))
         .bind(id)
         .execute(pool)
         .await
-        .map(|_| ())
+        .map(|done| done.rows_affected() > 0)
 }
 
 // "Which one?": the matches as radio buttons, each carrying its point and a
@@ -245,7 +255,7 @@ fn which_one(
 ) -> Response {
     let body = html! {
         h1 { "Which one?" }
-        form method="post" action=(format!("/places/{id}/locate")) {
+        form method="post" action=(locate_url(id)) {
             fieldset id="which" {
                 legend { "Several places match “" (address) "”. Which is " (name) "?" }
                 @for (n, found) in found.iter().enumerate() {
@@ -255,7 +265,9 @@ fn which_one(
                             value=(format!("{},{}", found.lat, found.lon)) required;
                         label for=(radio) { (found.name) }
                         a href=(osm(found.lat, found.lon)) target="_blank" rel="noopener"
-                            aria-label=(format!("Option {} on OpenStreetMap, in a new tab", n.saturating_add(1))) { "Map" }
+                            aria-label=(format!("Map of {}, in a new tab", found.name)) {
+                            "Map" span aria-hidden="true" { " ↗" }
+                        }
                     }
                 }
                 div {
@@ -277,7 +289,8 @@ pub struct Pick {
     pick: String,
 }
 
-// POST /places/{id}/locate — the match picked, then back to the list.
+// POST /places/{id}/locate — the match picked (or none), then back to the
+// list.
 pub async fn pick(
     State(pool): State<SqlitePool>,
     content: SiteContent,
@@ -295,7 +308,8 @@ pub async fn pick(
         Some(point)
     };
     match set_point(&pool, id, point).await {
-        Ok(()) => Redirect::to("/places").into_response(),
+        Ok(true) => Redirect::to("/places").into_response(),
+        Ok(false) => gone(&content),
         Err(err) => unavailable(&content, &err),
     }
 }
@@ -371,7 +385,7 @@ async fn places_page(
                                 (Some(lat), Some(lon)) => {
                                     " "
                                     a href=(osm(lat, lon))
-                                        aria-label=(format!("{} on OpenStreetMap", place.name)) { "Map" }
+                                        aria-label=(format!("Map of {}", place.name)) { "Map" }
                                 },
                                 _ => {
                                     " " span data-unlocated { "· Not found on the map; edit it to try again." }

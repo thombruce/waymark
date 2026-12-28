@@ -62,7 +62,10 @@ impl Geocoder {
     // From the environment: Nominatim unless `$WAYMARK_GEOCODER_URL` says
     // otherwise, a second apart.
     pub fn from_env() -> Result<Self, reqwest::Error> {
-        let url = std::env::var("WAYMARK_GEOCODER_URL").unwrap_or_else(|_| NOMINATIM.to_owned());
+        let url = std::env::var("WAYMARK_GEOCODER_URL")
+            .ok()
+            .filter(|url| !url.trim().is_empty())
+            .unwrap_or_else(|| NOMINATIM.to_owned());
         let contact = std::env::var("WAYMARK_CONTACT").ok();
         Self::new(&url, contact.as_deref(), Duration::from_secs(1))
     }
@@ -87,8 +90,10 @@ impl Geocoder {
                 .json::<Vec<Hit>>()
                 .await
         };
+        // Stamped before (a request cancelled mid-flight still counts) and
+        // after: the next one waits a gap after this one's answer.
+        *last = Some(Instant::now());
         let results = request.await;
-        // The next one waits a gap after this one's answer.
         *last = Some(Instant::now());
         drop(last);
         Ok(results?.into_iter().filter_map(Hit::found).collect())
