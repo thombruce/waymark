@@ -314,6 +314,12 @@ pub async fn insert(pool: &SqlitePool, title: &str, due: Option<Date>) -> Result
     .map(|_| ())
 }
 
+// A write refused because a place it names doesn't exist (deleted since).
+pub fn is_foreign_key_violation(err: &sqlx::Error) -> bool {
+    err.as_database_error()
+        .is_some_and(sqlx::error::DatabaseError::is_foreign_key_violation)
+}
+
 // One todo, if it exists.
 pub async fn find(pool: &SqlitePool, id: i64) -> Result<Option<Todo>, sqlx::Error> {
     sqlx::query_as(select_todos!("WHERE t.id = ?"))
@@ -362,7 +368,7 @@ pub async fn set_done(pool: &SqlitePool, id: i64, done: bool) -> Result<Option<T
     find(pool, id).await
 }
 
-// Done, or not done again; None if it's gone. (The terminal's `d`.)
+// Done, or not done again; false if it's gone. (The terminal's `d`.)
 pub async fn toggle_done(pool: &SqlitePool, id: i64) -> Result<bool, sqlx::Error> {
     sqlx::query("UPDATE todos SET done = NOT done WHERE id = ?")
         .bind(id)
@@ -751,6 +757,18 @@ pub fn icon(content: &SiteContent, name: &str) -> Markup {
 #[allow(clippy::panic_in_result_fn)]
 mod tests {
     use super::validate;
+
+    #[tokio::test]
+    async fn a_missing_place_is_a_foreign_key_violation() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let pool = crate::connect("sqlite::memory:").await?;
+        super::insert(&pool, "Milk", None).await?;
+        let Err(err) = super::update(&pool, 1, "Milk", None, Some(99)).await else {
+            return Err("a missing place was accepted".into());
+        };
+        assert!(super::is_foreign_key_violation(&err), "{err}");
+        Ok(())
+    }
 
     #[test]
     fn titles_are_trimmed_and_bounded() {

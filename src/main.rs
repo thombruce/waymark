@@ -773,6 +773,13 @@ mod tests {
             "{page}"
         );
 
+        // A done todo says so in words there, not only struck through.
+        app.clone()
+            .oneshot(post("/todos/1/done", "done=on", false)?)
+            .await?;
+        let page = body_string(app.clone().oneshot(get("/places")?).await?).await?;
+        assert!(page.contains("data-done>Milk</a> (done)</li>"), "{page}");
+
         // Renaming shows everywhere; deleting leaves the todo, placeless.
         app.clone()
             .oneshot(post("/places/1/edit", "name=Tesco&address=", false)?)
@@ -789,6 +796,33 @@ mod tests {
         assert_eq!(titles(&app).await?, ["Milk"]);
         let res = app.clone().oneshot(get("/places/1/edit")?).await?;
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn place_names_are_unique_ignoring_case() -> TestResult {
+        let app = test_app().await?;
+        app.clone()
+            .oneshot(post("/places", "name=Tesco+Kendal&address=", false)?)
+            .await?;
+        app.clone()
+            .oneshot(post("/places", "name=Home&address=", false)?)
+            .await?;
+        let res = app
+            .clone()
+            .oneshot(post("/places", "name=HOME&address=", false)?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            body_string(res)
+                .await?
+                .contains("You already have a place with that name.")
+        );
+        let res = app
+            .clone()
+            .oneshot(post("/places/2/edit", "name=tesco+kendal&address=", false)?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
         Ok(())
     }
 }

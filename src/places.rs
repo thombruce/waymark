@@ -45,6 +45,18 @@ pub async fn find(pool: &SqlitePool, id: i64) -> Result<Option<Place>, sqlx::Err
         .await
 }
 
+// A name another place has (ignoring case): the unique index refuses it,
+// so there's no check-then-insert race.
+const DUPLICATE: Refusal = Refusal {
+    field: "name",
+    message: "You already have a place with that name.",
+};
+
+fn is_duplicate(err: &sqlx::Error) -> bool {
+    err.as_database_error()
+        .is_some_and(sqlx::error::DatabaseError::is_unique_violation)
+}
+
 // The name and address, cleaned, or which is wrong and why.
 fn check(draft: &Draft) -> Result<(String, Option<String>), Refusal> {
     let name = todos::clean(&draft.name).map_err(|problem| Refusal {
@@ -63,7 +75,7 @@ fn check(draft: &Draft) -> Result<(String, Option<String>), Refusal> {
                 field: "address",
                 message: match problem {
                     TextProblem::TooLong => "Keep the address to 200 characters.",
-                    _ => "Leave out special characters.",
+                    TextProblem::Control | TextProblem::Empty => "Leave out special characters.",
                 },
             });
         }
@@ -96,6 +108,10 @@ pub async fn add(
         .await;
     match added {
         Ok(_) => Redirect::to("/places").into_response(),
+        Err(err) if is_duplicate(&err) => {
+            let status = StatusCode::UNPROCESSABLE_ENTITY;
+            places_page(&pool, &content, status, &draft, Some(DUPLICATE)).await
+        }
         Err(err) => unavailable(&content, &err),
     }
 }
@@ -142,6 +158,10 @@ pub async fn save(
     match saved {
         Ok(done) if done.rows_affected() > 0 => Redirect::to("/places").into_response(),
         Ok(_) => gone(&content),
+        Err(err) if is_duplicate(&err) => {
+            let status = StatusCode::UNPROCESSABLE_ENTITY;
+            edit_page(&content, id, &draft, Some(DUPLICATE), status)
+        }
         Err(err) => unavailable(&content, &err),
     }
 }
@@ -202,6 +222,8 @@ async fn places_page(
                                     li {
                                         a href=(format!("/todos/{}/edit", todo.id))
                                             data-done[todo.done] { (todo.title) }
+                                        // In words, not only struck through.
+                                        @if todo.done { " (done)" }
                                     }
                                 }
                             }

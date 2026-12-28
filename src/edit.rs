@@ -71,6 +71,17 @@ pub async fn save(
     match todos::update(&pool, id, &title, due, place).await {
         Ok(true) => Redirect::to("/todos").into_response(),
         Ok(false) => gone(&content),
+        // The place was deleted after the check above: the foreign key
+        // refuses it, so say so as for any place not in the list.
+        Err(err) if todos::is_foreign_key_violation(&err) => {
+            let places = places::all(&pool).await.unwrap_or_default();
+            let refusal = Refusal {
+                field: "place",
+                message: "Pick a place from the list.",
+            };
+            let status = StatusCode::UNPROCESSABLE_ENTITY;
+            edit_page(&content, id, &draft, &places, Some(refusal), status)
+        }
         Err(err) => unavailable(&content, &err),
     }
 }

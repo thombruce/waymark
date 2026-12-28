@@ -9,5 +9,9 @@ CREATE TABLE places (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- One place per name, ignoring case. An index rather than a constraint in
+-- the table, so it can change (per account, say) without rebuilding it.
+CREATE UNIQUE INDEX places_name ON places (name COLLATE NOCASE);
+
 -- Where a todo is; a place deleted leaves its todos placeless.
 ALTER TABLE todos ADD COLUMN place_id INTEGER REFERENCES places(id) ON DELETE SET NULL;

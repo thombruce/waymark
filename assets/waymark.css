@@ -17,7 +17,8 @@
   --dark-color-link-visited: #5eead4;
 }
 
-/* Room between a page's form and what follows it (the todos, the places). */
+/* Room below each form directly in a page (the add forms, the edit pages'),
+   before what follows. */
 #todos > form,
 main > form {
   margin-bottom: var(--gutter-md);
