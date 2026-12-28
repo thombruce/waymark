@@ -13,6 +13,7 @@ use sherwood::{Action, Site};
 use sqlx::SqlitePool;
 use sqlx::sqlite::SqliteConnectOptions;
 
+mod dates;
 mod terminal;
 mod todos;
 
@@ -403,6 +404,86 @@ mod tests {
                 .and_then(|v| v.to_str().ok());
             assert_eq!(kind, Some("text/javascript; charset=utf-8"), "{uri}");
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn todos_can_be_due_and_show_when_overdue() -> TestResult {
+        let app = test_app().await?;
+        // Due long ago, and far ahead; one without a date.
+        for form in [
+            "title=Renew+passport&due=2001-01-02",
+            "title=Plant+bulbs&due=2099-10-01",
+            "title=Milk&due=",
+        ] {
+            let res = app.clone().oneshot(post("/todos", form, false)?).await?;
+            assert_eq!(res.status(), StatusCode::SEE_OTHER, "{form}");
+        }
+        let page = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+        assert!(
+            page.contains(
+                r#"<span id="due-1" data-due data-overdue><time datetime="2001-01-02">2 Jan 2001</time>, overdue</span>"#
+            ),
+            "{page}"
+        );
+        assert!(
+            page.contains(r#"<time datetime="2099-10-01">1 Oct 2099</time>"#),
+            "{page}"
+        );
+        assert_eq!(page.matches("<time").count(), 2, "Milk has no date: {page}");
+        // A dated todo's checkbox is described by its date (and "overdue").
+        assert!(
+            page.contains(
+                r#"id="done-1" name="done" autocomplete="off" aria-describedby="due-1">"#
+            ),
+            "{page}"
+        );
+        assert!(
+            page.contains(r#"id="done-3" name="done" autocomplete="off">"#),
+            "Milk's isn't: {page}"
+        );
+
+        // Done, it's no longer overdue.
+        app.clone()
+            .oneshot(post("/todos/1/done", "done=on", true)?)
+            .await?;
+        let page = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+        assert!(
+            page.contains(
+                r#"<span id="due-1" data-due><time datetime="2001-01-02">2 Jan 2001</time></span>"#
+            ),
+            "{page}"
+        );
+
+        // A date that doesn't exist is refused, the due field marked, and the
+        // draft kept.
+        for htmx in [false, true] {
+            let res = app
+                .clone()
+                .oneshot(post("/todos", "title=Eggs&due=2026-02-30", htmx)?)
+                .await?;
+            assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            let body = body_string(res).await?;
+            assert!(body.contains("Pick a date that exists."), "{body}");
+            assert!(
+                body.contains(
+                    r#"value="2026-02-30" autofocus aria-invalid="true" aria-describedby="due-error""#
+                ),
+                "{body}"
+            );
+            assert!(body.contains(r#"value="Eggs""#), "{body}");
+            // Only the due field is marked: the title input's own attributes
+            // carry no aria-invalid.
+            let title_input = body
+                .split(r#"<input id="title""#)
+                .nth(1)
+                .and_then(|rest| rest.split('>').next())
+                .ok_or("no title input")?;
+            assert!(!title_input.contains("aria-invalid"), "{title_input}");
+            // The refused field takes the focus, not the title.
+            assert!(!title_input.contains("autofocus"), "{title_input}");
+        }
+        assert_eq!(titles(&app).await?.len(), 3);
         Ok(())
     }
 }
