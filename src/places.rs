@@ -1,19 +1,21 @@
 // Places at /places: named places todos can be at ("Home", "Tesco Kendal"),
-// each with an optional address (which a later change geocodes). The page
-// adds them and lists them with their todos; each has an edit page, which
-// also deletes it (its todos keep going, placeless). A todo's place is set
-// on the todo's own edit page.
+// each with an optional address, located on saving (`geocode`): one match
+// is stored, several are offered to pick from ("Which one?"), none leaves
+// the place off the map. The page adds them and lists them with their
+// todos; each has an edit page, which also deletes it (its todos keep going,
+// placeless). A todo's place is set on the todo's own edit page.
 use std::collections::HashMap;
 
-use axum::Form;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::{Extension, Form};
 use maud::{Markup, html};
 use serde::Deserialize;
 use sherwood::{SiteContent, page};
 use sqlx::SqlitePool;
 
+use crate::geocode::{self, Found, Geocoder};
 use crate::todos::{self, Refusal, TextProblem, Todo};
 
 #[derive(sqlx::FromRow)]
@@ -21,6 +23,9 @@ pub struct Place {
     pub id: i64,
     pub name: String,
     pub address: Option<String>,
+    // Where it is, once located.
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
 }
 
 // A place's form as submitted; an empty address is none.
@@ -33,13 +38,15 @@ pub struct Draft {
 
 // Every place, by name.
 pub async fn all(pool: &SqlitePool) -> Result<Vec<Place>, sqlx::Error> {
-    sqlx::query_as("SELECT id, name, address FROM places ORDER BY name COLLATE NOCASE, id")
-        .fetch_all(pool)
-        .await
+    sqlx::query_as(
+        "SELECT id, name, address, lat, lon FROM places ORDER BY name COLLATE NOCASE, id",
+    )
+    .fetch_all(pool)
+    .await
 }
 
 pub async fn find(pool: &SqlitePool, id: i64) -> Result<Option<Place>, sqlx::Error> {
-    sqlx::query_as("SELECT id, name, address FROM places WHERE id = ?")
+    sqlx::query_as("SELECT id, name, address, lat, lon FROM places WHERE id = ?")
         .bind(id)
         .fetch_optional(pool)
         .await
@@ -101,12 +108,14 @@ pub async fn add(
             return places_page(&pool, &content, status, &draft, Some(refusal)).await;
         }
     };
-    let added = sqlx::query("INSERT INTO places (name, address) VALUES (?, ?)")
-        .bind(name)
-        .bind(address)
-        .execute(&pool)
-        .await;
+    let added: Result<i64, _> =
+        sqlx::query_scalar("INSERT INTO places (name, address) VALUES (?, ?) RETURNING id")
+            .bind(&name)
+            .bind(&address)
+            .fetch_one(&pool)
+            .await;
     match added {
+        Ok(id) if address.is_some() => Redirect::to(&locate_url(id)).into_response(),
         Ok(_) => Redirect::to("/places").into_response(),
         Err(err) if is_duplicate(&err) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
@@ -149,20 +158,177 @@ pub async fn save(
             return edit_page(&content, id, &draft, Some(refusal), status);
         }
     };
-    let saved = sqlx::query("UPDATE places SET name = ?, address = ? WHERE id = ?")
-        .bind(name)
-        .bind(address)
-        .bind(id)
-        .execute(&pool)
-        .await;
+    // A new address forgets the old point (the right-hand sides read the
+    // row as it was); RETURNING says whether it's still located.
+    let saved: Result<Option<Option<f64>>, _> = sqlx::query_scalar(
+        "UPDATE places SET name = ?1, address = ?2,
+             lat = CASE WHEN address IS ?2 THEN lat END,
+             lon = CASE WHEN address IS ?2 THEN lon END
+         WHERE id = ?3 RETURNING lat",
+    )
+    .bind(&name)
+    .bind(&address)
+    .bind(id)
+    .fetch_optional(&pool)
+    .await;
     match saved {
-        Ok(done) if done.rows_affected() > 0 => Redirect::to("/places").into_response(),
-        Ok(_) => gone(&content),
+        // An address not yet located (new, or not found before): try.
+        Ok(Some(None)) if address.is_some() => Redirect::to(&locate_url(id)).into_response(),
+        Ok(Some(_)) => Redirect::to("/places").into_response(),
+        Ok(None) => gone(&content),
         Err(err) if is_duplicate(&err) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
             edit_page(&content, id, &draft, Some(DUPLICATE), status)
         }
         Err(err) => unavailable(&content, &err),
+    }
+}
+
+fn locate_url(id: i64) -> String {
+    format!("/places/{id}/locate")
+}
+
+// GET /places/{id}/locate, where saving a place with an address not yet
+// located redirects (so a reload, without JS, searches again rather than
+// re-posting the form): one match is stored, several are offered ("Which
+// one?"), none (or a geocoder that failed or is off) leaves it off the map,
+// said on the list. A place already located, or without an address, goes
+// straight back: the stored point is the cache.
+pub async fn locate(
+    State(pool): State<SqlitePool>,
+    Extension(geocoder): Extension<Option<Geocoder>>,
+    content: SiteContent,
+    Path(id): Path<i64>,
+) -> Response {
+    let place = match find(&pool, id).await {
+        Ok(Some(place)) => place,
+        Ok(None) => return gone(&content),
+        Err(err) => return unavailable(&content, &err),
+    };
+    let (Some(geocoder), Some(address), None) = (geocoder, place.address.as_deref(), place.lat)
+    else {
+        return Redirect::to("/places").into_response();
+    };
+    let found = match geocoder.search(address).await {
+        Ok(found) => found,
+        Err(err) => {
+            // Without the URL, which holds the address.
+            tracing::warn!("geocoding place {id}: {}", err.without_url());
+            Vec::new()
+        }
+    };
+    match found.as_slice() {
+        [one] => match set_point(&pool, id, Some((one.lat, one.lon))).await {
+            Ok(_) => Redirect::to("/places").into_response(),
+            Err(err) => unavailable(&content, &err),
+        },
+        [] => Redirect::to("/places").into_response(),
+        several => which_one(&content, id, &place.name, address, several),
+    }
+}
+
+// False if the place is gone.
+async fn set_point(
+    pool: &SqlitePool,
+    id: i64,
+    point: Option<(f64, f64)>,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query("UPDATE places SET lat = ?, lon = ? WHERE id = ?")
+        .bind(point.map(|(lat, _)| lat))
+        .bind(point.map(|(_, lon)| lon))
+        .bind(id)
+        .execute(pool)
+        .await
+        .map(|done| done.rows_affected() > 0)
+}
+
+// "Which one?": the matches as radio buttons, each carrying its point and a
+// link to see it on OpenStreetMap (a new tab, so the choice stays open:
+// matches can differ only by postcode), and "None of these". The place is
+// already saved, so leaving is harmless.
+fn which_one(
+    content: &SiteContent,
+    id: i64,
+    name: &str,
+    address: &str,
+    found: &[Found],
+) -> Response {
+    let body = html! {
+        h1 { "Which one?" }
+        form method="post" action=(locate_url(id)) {
+            fieldset id="which" {
+                legend { "Several places match “" (address) "”. Which is " (name) "?" }
+                @for (n, found) in found.iter().enumerate() {
+                    @let radio = format!("pick-{n}");
+                    div {
+                        input type="radio" id=(radio) name="pick"
+                            value=(format!("{},{}", found.lat, found.lon)) required;
+                        label for=(radio) { (found.name) }
+                        a href=(osm(found.lat, found.lon)) target="_blank" rel="noopener"
+                            aria-label=(format!("Map of {}, in a new tab", found.name)) {
+                            "Map" span aria-hidden="true" { " ↗" }
+                        }
+                    }
+                }
+                div {
+                    input type="radio" id="pick-none" name="pick" value="";
+                    label for="pick-none" { "None of these (leave it off the map)" }
+                }
+            }
+            button { "Save" }
+        }
+        (credit())
+    };
+    Html(page("Which one?", &body, content)).into_response()
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Pick {
+    // `lat,lon` from the list, or empty for none of these.
+    pick: String,
+}
+
+// POST /places/{id}/locate — the match picked (or none), then back to the
+// list.
+pub async fn pick(
+    State(pool): State<SqlitePool>,
+    content: SiteContent,
+    Path(id): Path<i64>,
+    Form(pick): Form<Pick>,
+) -> Response {
+    let point = if pick.pick.is_empty() {
+        None
+    } else {
+        let point = pick.pick.split_once(',');
+        let Some(point) = point.and_then(|(lat, lon)| geocode::point(lat, lon)) else {
+            let status = StatusCode::UNPROCESSABLE_ENTITY;
+            return message(&content, status, "That isn't a point on the map.");
+        };
+        Some(point)
+    };
+    match set_point(&pool, id, point).await {
+        Ok(true) => Redirect::to("/places").into_response(),
+        Ok(false) => gone(&content),
+        Err(err) => unavailable(&content, &err),
+    }
+}
+
+// A point on OpenStreetMap's own map, marked.
+fn osm(lat: f64, lon: f64) -> String {
+    format!("https://www.openstreetmap.org/?mlat={lat}&mlon={lon}#map=17/{lat}/{lon}")
+}
+
+// The geocoded data's credit, as its licence asks wherever it's shown.
+fn credit() -> Markup {
+    html! {
+        p data-credit {
+            small {
+                "Addresses located with Nominatim. Data © "
+                a href="https://www.openstreetmap.org/copyright" { "OpenStreetMap contributors" }
+                ", ODbL."
+            }
+        }
     }
 }
 
@@ -215,6 +381,16 @@ async fn places_page(
                         a href=(format!("/places/{}/edit", place.id)) { (place.name) }
                         @if let Some(address) = &place.address {
                             " " span data-address { (address) }
+                            @match (place.lat, place.lon) {
+                                (Some(lat), Some(lon)) => {
+                                    " "
+                                    a href=(osm(lat, lon))
+                                        aria-label=(format!("Map of {}", place.name)) { "Map" }
+                                },
+                                _ => {
+                                    " " span data-unlocated { "· Not found on the map; edit it to try again." }
+                                },
+                            }
                         }
                         @if let Some(todos) = at.get(&place.id) {
                             ul {
@@ -231,6 +407,7 @@ async fn places_page(
                     }
                 }
             }
+            (credit())
         }
     };
     (status, Html(page("Places", &body, content))).into_response()
