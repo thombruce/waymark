@@ -465,11 +465,18 @@ fn item(todo: &Todo, content: &SiteContent) -> Markup {
     let checkbox = format!("done-{}", todo.id);
     html! {
         li id=(format!("todo-{}", todo.id)) data-id=(todo.id) {
+            // hx-sync: a second tick while the first is in flight replaces it
+            // (safe, as done is set, not toggled), rather than queueing on
+            // a form the first answer swaps out, which htmx then drops.
             form method="post" action=(action("done"))
-                hx-post=(action("done")) hx-trigger="change"
+                hx-post=(action("done")) hx-trigger="change" hx-sync="this:replace"
                 hx-target="closest li" hx-swap="outerHTML" {
-                input type="checkbox" id=(checkbox) name="done" checked[todo.done];
-                noscript { button { "Save" } }
+                // autocomplete=off: Firefox restores checkbox states on reload
+                // by position, which puts ticks on the wrong rows if the list
+                // changed elsewhere.
+                input type="checkbox" id=(checkbox) name="done" checked[todo.done]
+                    autocomplete="off";
+                noscript { button aria-label=(format!("Save: {}", todo.title)) { "Save" } }
             }
             label for=(checkbox) { (todo.title) }
             span data-handle hidden aria-hidden="true" title="Drag to reorder" {
@@ -504,7 +511,9 @@ fn item(todo: &Todo, content: &SiteContent) -> Markup {
 fn icon(content: &SiteContent, name: &str) -> Markup {
     let href = format!("{}#{name}", content.asset_href("icons.svg"));
     html! {
-        svg aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"
+        // viewBox and a 1em size: drawn sensibly even without the stylesheet.
+        svg aria-hidden="true" viewBox="0 0 24 24" width="1em" height="1em"
+            fill="none" stroke="currentColor" stroke-width="2"
             stroke-linecap="round" stroke-linejoin="round" {
             use href=(href) {}
         }

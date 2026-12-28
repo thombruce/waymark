@@ -210,7 +210,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn toggling_and_deleting_answer_with_the_item() -> TestResult {
+    async fn ticking_and_deleting_answer_with_the_item() -> TestResult {
         let app = test_app().await?;
         app.clone()
             .oneshot(post("/todos", "title=Milk", false)?)
@@ -228,7 +228,9 @@ mod tests {
             "{body}"
         );
         assert!(
-            body.contains(r#"<input type="checkbox" id="done-1" name="done" checked>"#),
+            body.contains(
+                r#"<input type="checkbox" id="done-1" name="done" checked autocomplete="off">"#
+            ),
             "{body}"
         );
         assert!(
@@ -240,7 +242,10 @@ mod tests {
             .oneshot(post("/todos/1/done", "done=on", true)?)
             .await?;
         let page = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
-        assert!(page.contains(r#"name="done" checked>"#), "{page}");
+        assert!(
+            page.contains(r#"name="done" checked autocomplete"#),
+            "{page}"
+        );
         // Unticked, by plain form (no field sent), redirects back.
         let res = app
             .clone()
@@ -248,7 +253,10 @@ mod tests {
             .await?;
         assert_eq!(res.status(), StatusCode::SEE_OTHER);
         let page = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
-        assert!(page.contains(r#"id="done-1" name="done">"#), "{page}");
+        assert!(
+            page.contains(r#"id="done-1" name="done" autocomplete"#),
+            "{page}"
+        );
 
         // Deleting answers htmx with the list, focus back in the form (the
         // button pressed is gone).
@@ -261,7 +269,7 @@ mod tests {
         assert!(body.starts_with(r#"<section id="todos">"#), "{body}");
         assert!(body.contains("autofocus"), "{body}");
         assert!(titles(&app).await?.is_empty());
-        // A todo that's gone leaves the list when toggled.
+        // A todo that's gone leaves the list when ticked.
         let res = app
             .clone()
             .oneshot(post("/todos/1/done", "done=on", true)?)
