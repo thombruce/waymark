@@ -1,0 +1,62 @@
+/* Waymark's own styles, linked after Drizzle's (Site::stylesheet). */
+
+/* The theme: Drizzle's variables, set in its tokens layer so dark mode can
+   still swap them (outside a layer, these would beat dark mode too). */
+@layer tokens {
+  :root {
+    --color-link: #0f766e;
+    --color-link-hover: #115e59;
+    --color-link-visited: #115e59;
+  }
+}
+
+/* Dark mode's values, which Drizzle swaps in. */
+:root {
+  --dark-color-link: #2dd4bf;
+  --dark-color-link-hover: #5eead4;
+  --dark-color-link-visited: #5eead4;
+}
+
+/* Room between the add form and the list. */
+#todos > form {
+  margin-bottom: var(--gutter-md);
+}
+
+/* A todo: checkbox, title, then its handle and actions, on one line. */
+#todos li {
+  display: flex;
+  align-items: center;
+  gap: var(--gutter-xs);
+}
+
+#todos li > label {
+  flex: 1;
+  margin: 0;
+  font-weight: var(--font-weight-normal);
+  cursor: pointer;
+}
+
+/* Done: crossed out and quiet. */
+#todos li:has(input[type="checkbox"]:checked) > label {
+  text-decoration: line-through;
+  color: var(--color-muted);
+}
+
+/* The drag handle (shown by todos.js): an icon, sized as Drizzle sizes
+   icons in buttons. Not while [hidden]: a display here would override it. */
+[data-handle]:not([hidden]) {
+  display: inline-flex;
+  color: var(--color-muted);
+  cursor: grab;
+}
+
+[data-handle] > svg {
+  width: var(--icon-size);
+  height: var(--icon-size);
+}
+
+/* Without JS, each row's Save button: compact beside the checkbox. */
+#todos li noscript button {
+  padding: 0 var(--gutter-sm);
+  font-size: var(--font-size-sm);
+}

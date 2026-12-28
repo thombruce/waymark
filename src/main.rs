@@ -17,7 +17,8 @@ mod terminal;
 mod todos;
 
 static CONTENT: Dir = include_dir!("$CARGO_MANIFEST_DIR/content");
-// Scripts served under /assets/: the drag-to-reorder script and SortableJS.
+// Served under /assets/: the stylesheet, the icon sprite, the drag-to-reorder
+// script and SortableJS.
 static ASSETS: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets");
 
 // ponytail: one list, no accounts. Anyone who can reach the server can edit
@@ -26,7 +27,7 @@ fn site(pool: SqlitePool) -> Site<SqlitePool> {
     Site::with_state(&CONTENT, pool)
         .route("/todos", get(todos::show).post(todos::add))
         .route("/todos/order", post(todos::order))
-        .route("/todos/{id}/toggle", post(todos::toggle))
+        .route("/todos/{id}/done", post(todos::done))
         .route("/todos/{id}/delete", post(todos::delete))
         .route("/todos/{id}/up", post(todos::move_up))
         .route("/todos/{id}/down", post(todos::move_down))
@@ -57,6 +58,7 @@ fn site(pool: SqlitePool) -> Site<SqlitePool> {
             |ctx, input| terminal::move_by(ctx.state, input, todos::Direction::Down),
         )
         .assets(&ASSETS)
+        .stylesheet("waymark.css")
         .htmx()
 }
 
@@ -133,14 +135,10 @@ mod tests {
         Ok(body
             .split(r#"<li id="todo-"#)
             .skip(1)
-            .filter_map(|li| li.split("<span>").nth(1))
-            .filter_map(|rest| rest.split("</span>").next())
-            .map(|title| {
-                title
-                    .trim_start_matches("<s>")
-                    .trim_end_matches("</s>")
-                    .to_owned()
-            })
+            .filter_map(|li| li.split(r#"<label for="done-"#).nth(1))
+            .filter_map(|rest| rest.split_once('>'))
+            .filter_map(|(_, rest)| rest.split("</label>").next())
+            .map(str::to_owned)
             .collect())
     }
 
@@ -212,31 +210,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn toggling_and_deleting_answer_with_the_item() -> TestResult {
+    async fn ticking_and_deleting_answer_with_the_item() -> TestResult {
         let app = test_app().await?;
         app.clone()
             .oneshot(post("/todos", "title=Milk", false)?)
             .await?;
 
+        // Ticking sends done=on (htmx on change); htmx gets the item, its
+        // checkbox ticked and labelled by the title.
         let res = app
             .clone()
-            .oneshot(post("/todos/1/toggle", "", true)?)
+            .oneshot(post("/todos/1/done", "done=on", true)?)
             .await?;
         let body = body_string(res).await?;
         assert!(
             body.starts_with(r#"<li id="todo-1" data-id="1">"#),
             "{body}"
         );
-        assert!(body.contains("<s>Milk</s>"), "{body}");
-        assert!(body.contains(r#"aria-pressed="true""#), "{body}");
-        // And back, by plain form.
+        assert!(
+            body.contains(
+                r#"<input type="checkbox" id="done-1" name="done" checked autocomplete="off">"#
+            ),
+            "{body}"
+        );
+        assert!(
+            body.contains(r#"<label for="done-1">Milk</label>"#),
+            "{body}"
+        );
+        // The same post again leaves it ticked: set, not toggled.
+        app.clone()
+            .oneshot(post("/todos/1/done", "done=on", true)?)
+            .await?;
+        let page = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+        assert!(
+            page.contains(r#"name="done" checked autocomplete"#),
+            "{page}"
+        );
+        // Unticked, by plain form (no field sent), redirects back.
         let res = app
             .clone()
-            .oneshot(post("/todos/1/toggle", "", false)?)
+            .oneshot(post("/todos/1/done", "", false)?)
             .await?;
         assert_eq!(res.status(), StatusCode::SEE_OTHER);
         let page = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
-        assert!(page.contains(r#"aria-pressed="false""#), "{page}");
+        assert!(
+            page.contains(r#"id="done-1" name="done" autocomplete"#),
+            "{page}"
+        );
 
         // Deleting answers htmx with the list, focus back in the form (the
         // button pressed is gone).
@@ -249,10 +269,10 @@ mod tests {
         assert!(body.starts_with(r#"<section id="todos">"#), "{body}");
         assert!(body.contains("autofocus"), "{body}");
         assert!(titles(&app).await?.is_empty());
-        // A todo that's gone leaves the list when toggled.
+        // A todo that's gone leaves the list when ticked.
         let res = app
             .clone()
-            .oneshot(post("/todos/1/toggle", "", true)?)
+            .oneshot(post("/todos/1/done", "done=on", true)?)
             .await?;
         assert_eq!(body_string(res).await?, "");
         Ok(())
@@ -298,7 +318,7 @@ mod tests {
         // An item's failure is an item: valid inside the list.
         let res = app
             .clone()
-            .oneshot(post("/todos/1/toggle", "", true)?)
+            .oneshot(post("/todos/1/done", "done=on", true)?)
             .await?;
         assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
         let body = body_string(res).await?;
@@ -364,6 +384,16 @@ mod tests {
         );
         // The handle needs the script, so it starts hidden.
         assert!(body.contains("<span data-handle hidden"), "{body}");
+        // Icons come from the sprite, fingerprinted; the stylesheet follows
+        // Drizzle's.
+        assert!(
+            body.contains(r#"<use href="/assets/icons.svg?v="#),
+            "{body}"
+        );
+        assert!(
+            body.contains(r#"<link rel="stylesheet" href="/assets/waymark.css?v="#),
+            "{body}"
+        );
         for uri in [script, library] {
             let res = app.clone().oneshot(get(&uri)?).await?;
             assert_eq!(res.status(), StatusCode::OK, "{uri}");

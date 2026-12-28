@@ -6,7 +6,7 @@ Todos that know where and when, built on [Sherwood](https://github.com/thombruce
 cargo run    # http://localhost:3000, ssh -p 2222 localhost
 ```
 
-The list is at `/todos`: add, tick off, move up and down (or drag), delete. Every action is a plain form, so it works without JavaScript; with it, htmx swaps only what changed.
+The list is at `/todos`, a checklist: add, tick off, move up and down (or drag), delete. Icons are [Lucide](https://lucide.dev)'s (ISC). Every action is a plain form, so it works without JavaScript; with it, htmx swaps only what changed.
 
 Over SSH (`ssh -p 2222 localhost`), `t` opens the same list, each todo with its number (`#17`): `a` adds, and `d`, `x`, `k` and `j` tick off (or un-tick), delete, or move up and down the todo whose number you type. Numbers are ids, never reused, so a screen left open never acts on a different todo than the one shown (one that's gone is refused); `r` refreshes it.
 

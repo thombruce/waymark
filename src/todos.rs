@@ -63,19 +63,31 @@ pub async fn add(
     }
 }
 
-// POST /todos/{id}/toggle — done, or not done again.
-pub async fn toggle(
+// The done checkbox as submitted: present (`done=on`) when ticked.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Done {
+    done: Option<String>,
+}
+
+// POST /todos/{id}/done — ticked or not, as the checkbox says. Set, not
+// toggled, so a repeated post can't flip it back.
+pub async fn done(
     State(pool): State<SqlitePool>,
     hx: Htmx,
     content: SiteContent,
     Path(id): Path<i64>,
+    Form(form): Form<Done>,
 ) -> Response {
-    match toggle_done(&pool, id).await {
+    match set_done(&pool, id, form.done.is_some()).await {
         Err(err) => unavailable(&hx, &content, "marking a todo", &err, Scope::Item),
         // A todo that's gone (deleted elsewhere) leaves the list.
-        Ok(todo) if hx.fragment() => {
-            Html(todo.map(|t| item(&t)).unwrap_or_default().into_string()).into_response()
-        }
+        Ok(todo) if hx.fragment() => Html(
+            todo.map(|t| item(&t, &content))
+                .unwrap_or_default()
+                .into_string(),
+        )
+        .into_response(),
         Ok(_) => Redirect::to("/todos").into_response(),
     }
 }
@@ -211,7 +223,16 @@ pub async fn insert(pool: &SqlitePool, title: &str) -> Result<(), sqlx::Error> {
     .map(|_| ())
 }
 
-// Done, or not done again; None if it's gone.
+// Ticked or not; None if it's gone.
+pub async fn set_done(pool: &SqlitePool, id: i64, done: bool) -> Result<Option<Todo>, sqlx::Error> {
+    sqlx::query_as("UPDATE todos SET done = ? WHERE id = ? RETURNING id, title, done")
+        .bind(done)
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+}
+
+// Done, or not done again; None if it's gone. (The terminal's `d`.)
 pub async fn toggle_done(pool: &SqlitePool, id: i64) -> Result<Option<Todo>, sqlx::Error> {
     sqlx::query_as("UPDATE todos SET done = NOT done WHERE id = ? RETURNING id, title, done")
         .bind(id)
@@ -426,46 +447,75 @@ fn list(
                 // Draggable with JS (assets/todos.js, which loads SortableJS
                 // from this URL); the ↑/↓ buttons work without.
                 ul data-sortable=(content.asset_href("vendor/sortable.esm.js")) {
-                    @for todo in todos { (item(todo)) }
+                    @for todo in todos { (item(todo, content)) }
                 }
             }
         }
     }
 }
 
-// One todo: what marking it done swaps. Each button is its own form, so it
-// works without JS; htmx swaps the item (done) or the list (moves, delete).
-// Buttons have ids so htmx keeps focus on the one pressed across the swap.
-fn item(todo: &Todo) -> Markup {
+// One todo, a checklist row: what ticking it swaps. The checkbox is first,
+// in its own form (Drizzle's checklist shape), and htmx posts it on change;
+// without JS a Save button does. The title is its label, so it names the
+// checkbox and ticking it ticks the box. Each other action is a button in
+// its own form, so it works without JS; htmx swaps the list (moves,
+// delete). Controls have ids so htmx keeps focus on the one used.
+fn item(todo: &Todo, content: &SiteContent) -> Markup {
     let action = |verb: &str| format!("/todos/{}/{verb}", todo.id);
+    let checkbox = format!("done-{}", todo.id);
     html! {
         li id=(format!("todo-{}", todo.id)) data-id=(todo.id) {
-            span data-handle hidden aria-hidden="true" title="Drag to reorder" { "⠿" }
-            " "
-            form method="post" action=(action("toggle"))
-                hx-post=(action("toggle")) hx-target="closest li" hx-swap="outerHTML" {
-                button id=(format!("toggle-{}", todo.id)) aria-pressed=(todo.done)
-                    aria-label=(format!("Done: {}", todo.title)) {
-                    @if todo.done { "☑" } @else { "☐" }
-                }
+            // hx-sync: a second tick while the first is in flight replaces it
+            // (safe, as done is set, not toggled), rather than queueing on
+            // a form the first answer swaps out, which htmx then drops.
+            form method="post" action=(action("done"))
+                hx-post=(action("done")) hx-trigger="change" hx-sync="this:replace"
+                hx-target="closest li" hx-swap="outerHTML" {
+                // autocomplete=off: Firefox restores checkbox states on reload
+                // by position, which puts ticks on the wrong rows if the list
+                // changed elsewhere.
+                input type="checkbox" id=(checkbox) name="done" checked[todo.done]
+                    autocomplete="off";
+                noscript { button aria-label=(format!("Save: {}", todo.title)) { "Save" } }
             }
-            " "
-            span { @if todo.done { s { (todo.title) } } @else { (todo.title) } }
-            " "
+            label for=(checkbox) { (todo.title) }
+            span data-handle hidden aria-hidden="true" title="Drag to reorder" {
+                (icon(content, "grip-vertical"))
+            }
             form method="post" action=(action("up"))
                 hx-post=(action("up")) hx-target="#todos" hx-swap="outerHTML" {
                 button id=(format!("up-{}", todo.id))
-                    aria-label=(format!("Move up: {}", todo.title)) { "↑" }
+                    aria-label=(format!("Move up: {}", todo.title)) {
+                    (icon(content, "chevron-up"))
+                }
             }
             form method="post" action=(action("down"))
                 hx-post=(action("down")) hx-target="#todos" hx-swap="outerHTML" {
                 button id=(format!("down-{}", todo.id))
-                    aria-label=(format!("Move down: {}", todo.title)) { "↓" }
+                    aria-label=(format!("Move down: {}", todo.title)) {
+                    (icon(content, "chevron-down"))
+                }
             }
             form method="post" action=(action("delete"))
                 hx-post=(action("delete")) hx-target="#todos" hx-swap="outerHTML" {
-                button aria-label=(format!("Delete: {}", todo.title)) { "Delete" }
+                button aria-label=(format!("Delete: {}", todo.title)) {
+                    (icon(content, "trash-2"))
+                }
             }
+        }
+    }
+}
+
+// A Lucide icon from the sprite (assets/icons.svg), drawn in the text
+// colour. Decoration: the button around it carries the name.
+fn icon(content: &SiteContent, name: &str) -> Markup {
+    let href = format!("{}#{name}", content.asset_href("icons.svg"));
+    html! {
+        // viewBox and a 1em size: drawn sensibly even without the stylesheet.
+        svg aria-hidden="true" viewBox="0 0 24 24" width="1em" height="1em"
+            fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round" {
+            use href=(href) {}
         }
     }
 }
