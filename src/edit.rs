@@ -1,7 +1,6 @@
-// Editing a todo: its title and due date, on a page of its own
+// Editing a todo: its title, due date and place, on a page of its own
 // (/todos/{id}/edit), reached from the pencil on its row. A plain form that
-// saves and returns to the list (boosted with htmx, reloaded without); the
-// place for more fields (where) as they come.
+// saves and returns to the list (boosted with htmx, reloaded without).
 use axum::Form;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -10,6 +9,7 @@ use maud::{Markup, html};
 use sherwood::{SiteContent, page};
 use sqlx::SqlitePool;
 
+use crate::places::{self, Place};
 use crate::todos::{self, Draft, Refusal};
 
 // GET /todos/{id}/edit
@@ -18,15 +18,18 @@ pub async fn form(
     content: SiteContent,
     Path(id): Path<i64>,
 ) -> Response {
-    match todos::find(&pool, id).await {
-        Ok(Some(todo)) => {
+    let read =
+        async { Ok::<_, sqlx::Error>((todos::find(&pool, id).await?, places::all(&pool).await?)) };
+    match read.await {
+        Ok((Some(todo), places)) => {
             let draft = Draft {
                 title: todo.title,
                 due: todo.due.unwrap_or_default(),
+                place: todo.place_id.map(|id| id.to_string()).unwrap_or_default(),
             };
-            edit_page(&content, id, &draft, None, StatusCode::OK)
+            edit_page(&content, id, &draft, &places, None, StatusCode::OK)
         }
-        Ok(None) => gone(&content),
+        Ok((None, _)) => gone(&content),
         Err(err) => unavailable(&content, &err),
     }
 }
@@ -40,14 +43,32 @@ pub async fn save(
     Path(id): Path<i64>,
     Form(draft): Form<Draft>,
 ) -> Response {
-    let (title, due) = match todos::check(&draft) {
+    let places = match places::all(&pool).await {
+        Ok(places) => places,
+        Err(err) => return unavailable(&content, &err),
+    };
+    // A place from the list, or none.
+    let place = match draft.place.trim() {
+        "" => Ok(None),
+        id => id
+            .parse::<i64>()
+            .ok()
+            .filter(|id| places.iter().any(|place| place.id == *id))
+            .map(Some)
+            .ok_or(Refusal {
+                field: "place",
+                message: "Pick a place from the list.",
+            }),
+    };
+    let checked = todos::check(&draft).and_then(|(title, due)| Ok((title, due, place?)));
+    let (title, due, place) = match checked {
         Ok(checked) => checked,
         Err(refusal) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
-            return edit_page(&content, id, &draft, Some(refusal), status);
+            return edit_page(&content, id, &draft, &places, Some(refusal), status);
         }
     };
-    match todos::update(&pool, id, &title, due).await {
+    match todos::update(&pool, id, &title, due, place).await {
         Ok(true) => Redirect::to("/todos").into_response(),
         Ok(false) => gone(&content),
         Err(err) => unavailable(&content, &err),
@@ -58,13 +79,27 @@ fn edit_page(
     content: &SiteContent,
     id: i64,
     draft: &Draft,
+    places: &[Place],
     problem: Option<Refusal>,
     status: StatusCode,
 ) -> Response {
+    let place_refused = problem.filter(|p| p.field == "place");
     let body = html! {
         h1 { "Edit todo" }
         form method="post" action=(format!("/todos/{id}/edit")) {
             (todos::fields("Todo", draft, problem, true))
+            label for="place" { "Place (optional)" }
+            select id="place" name="place"
+                autofocus[place_refused.is_some()]
+                aria-invalid=[place_refused.map(|_| "true")]
+                aria-describedby=[place_refused.map(|_| "place-error")] {
+                option value="" { "No place" }
+                @for place in places {
+                    @let value = place.id.to_string();
+                    option value=(value) selected[draft.place.trim() == value] { (place.name) }
+                }
+            }
+            p { a href="/places" { "Add or change places" } }
             button { "Save" }
             " "
             a href="/todos" { "Cancel" }

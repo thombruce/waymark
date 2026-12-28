@@ -6,7 +6,7 @@ Todos that know where and when, built on [Sherwood](https://github.com/thombruce
 cargo run    # http://localhost:3000, ssh -p 2222 localhost
 ```
 
-The list is at `/todos`, a checklist: add (with a due date, if you like), tick off, edit (the pencil), move up and down (or drag), delete. Overdue todos say so. The calendar at `/calendar` shows a month of them by due date (a grid on a wide screen, an agenda on a phone). Icons are [Lucide](https://lucide.dev)'s (ISC). Every action is a plain form, so it works without JavaScript; with it, htmx swaps only what changed.
+The list is at `/todos`, a checklist: add (with a due date, if you like), tick off, edit (the pencil), move up and down (or drag), delete. Overdue todos say so. Todos can be at named places (`/places`: Home, Tesco Kendal), picked on a todo's edit page. The calendar at `/calendar` shows a month of them by due date (a grid on a wide screen, an agenda on a phone). Icons are [Lucide](https://lucide.dev)'s (ISC). Every action is a plain form, so it works without JavaScript; with it, htmx swaps only what changed.
 
 Over SSH (`ssh -p 2222 localhost`), `t` opens the same list, each todo with its number (`#17`): `a` adds, and `d`, `w`, `x`, `k` and `j` tick off (or un-tick), set or clear the date of, delete, or move up and down the todo whose number you type (`w 17 2026-12-30`). Numbers are ids, never reused, so a screen left open never acts on a different todo than the one shown (one that's gone is refused); `r` refreshes it.
 

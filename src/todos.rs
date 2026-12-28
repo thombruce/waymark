@@ -25,6 +25,21 @@ pub struct Todo {
     pub done: bool,
     // When it's due: an ISO date, or None.
     pub due: Option<String>,
+    // Where: a place's id and name, or None.
+    pub place_id: Option<i64>,
+    pub place: Option<String>,
+}
+
+// The query reading `Todo`s, with their place's name; the rest of the
+// statement (WHERE, ORDER BY) appended.
+macro_rules! select_todos {
+    ($rest:literal) => {
+        concat!(
+            "SELECT t.id, t.title, t.done, t.due, t.place_id, p.name AS place
+             FROM todos t LEFT JOIN places p ON p.id = t.place_id ",
+            $rest
+        )
+    };
 }
 
 // The add form as submitted. A missing field defaults to empty, so it fails
@@ -35,6 +50,9 @@ pub struct Todo {
 pub struct Draft {
     pub title: String,
     pub due: String,
+    // The edit page's place, a place's id or empty for none (the add form
+    // doesn't send it).
+    pub place: String,
 }
 
 // A refused add or edit: which field, and why.
@@ -298,7 +316,7 @@ pub async fn insert(pool: &SqlitePool, title: &str, due: Option<Date>) -> Result
 
 // One todo, if it exists.
 pub async fn find(pool: &SqlitePool, id: i64) -> Result<Option<Todo>, sqlx::Error> {
-    sqlx::query_as("SELECT id, title, done, due FROM todos WHERE id = ?")
+    sqlx::query_as(select_todos!("WHERE t.id = ?"))
         .bind(id)
         .fetch_optional(pool)
         .await
@@ -310,10 +328,12 @@ pub async fn update(
     id: i64,
     title: &str,
     due: Option<Date>,
+    place: Option<i64>,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query("UPDATE todos SET title = ?, due = ? WHERE id = ?")
+    sqlx::query("UPDATE todos SET title = ?, due = ?, place_id = ? WHERE id = ?")
         .bind(title)
         .bind(due.map(|due| due.to_string()))
+        .bind(place)
         .bind(id)
         .execute(pool)
         .await
@@ -332,20 +352,23 @@ pub async fn set_due(pool: &SqlitePool, id: i64, due: Option<Date>) -> Result<bo
 }
 
 // Ticked or not; None if it's gone.
+// (Read back rather than RETURNING, which can't join the place's name.)
 pub async fn set_done(pool: &SqlitePool, id: i64, done: bool) -> Result<Option<Todo>, sqlx::Error> {
-    sqlx::query_as("UPDATE todos SET done = ? WHERE id = ? RETURNING id, title, done, due")
+    sqlx::query("UPDATE todos SET done = ? WHERE id = ?")
         .bind(done)
         .bind(id)
-        .fetch_optional(pool)
-        .await
+        .execute(pool)
+        .await?;
+    find(pool, id).await
 }
 
 // Done, or not done again; None if it's gone. (The terminal's `d`.)
-pub async fn toggle_done(pool: &SqlitePool, id: i64) -> Result<Option<Todo>, sqlx::Error> {
-    sqlx::query_as("UPDATE todos SET done = NOT done WHERE id = ? RETURNING id, title, done, due")
+pub async fn toggle_done(pool: &SqlitePool, id: i64) -> Result<bool, sqlx::Error> {
+    sqlx::query("UPDATE todos SET done = NOT done WHERE id = ?")
         .bind(id)
-        .fetch_optional(pool)
+        .execute(pool)
         .await
+        .map(|done| done.rows_affected() > 0)
 }
 
 pub async fn remove(pool: &SqlitePool, id: i64) -> Result<(), sqlx::Error> {
@@ -399,21 +422,38 @@ pub async fn swap_with_neighbour(
     Ok(true)
 }
 
-// The title with its whitespace tidied (runs of spaces, tabs or newlines,
-// say from a paste, become one space), or what's wrong with it.
-pub fn validate(title: &str) -> Result<String, &'static str> {
-    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
-    if title.is_empty() {
-        Err("Add a title.")
-    } else if title.chars().any(char::is_control) {
+// What's wrong with a line of text (a title, a place's name or address).
+#[derive(Debug, PartialEq, Eq)]
+pub enum TextProblem {
+    Empty,
+    Control,
+    TooLong,
+}
+
+// A line of text with its whitespace tidied (runs of spaces, tabs or
+// newlines, say from a paste, become one space), or what's wrong with it.
+pub fn clean(text: &str) -> Result<String, TextProblem> {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        Err(TextProblem::Empty)
+    } else if text.chars().any(char::is_control) {
         // An escape or the like: harmless on the web (maud escapes) and in
         // the terminal (ratatui drops them), but never what was meant.
-        Err("Leave out special characters.")
-    } else if title.chars().count() > MAX_TITLE {
-        Err("Keep it to 200 characters.")
+        Err(TextProblem::Control)
+    } else if text.chars().count() > MAX_TITLE {
+        Err(TextProblem::TooLong)
     } else {
-        Ok(title)
+        Ok(text)
     }
+}
+
+// A todo's title, cleaned, or what's wrong with it.
+pub fn validate(title: &str) -> Result<String, &'static str> {
+    clean(title).map_err(|problem| match problem {
+        TextProblem::Empty => "Add a title.",
+        TextProblem::Control => "Leave out special characters.",
+        TextProblem::TooLong => "Keep it to 200 characters.",
+    })
 }
 
 // The todos due from `first` to `last` (inclusive), in due order. Dates are
@@ -423,10 +463,9 @@ pub async fn due_between(
     first: Date,
     last: Date,
 ) -> Result<Vec<Todo>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT id, title, done, due FROM todos WHERE due BETWEEN ? AND ?
-         ORDER BY due, position, id",
-    )
+    sqlx::query_as(select_todos!(
+        "WHERE t.due BETWEEN ? AND ? ORDER BY t.due, t.position, t.id"
+    ))
     .bind(first.to_string())
     .bind(last.to_string())
     .fetch_all(pool)
@@ -434,7 +473,7 @@ pub async fn due_between(
 }
 
 pub async fn todos(pool: &SqlitePool) -> Result<Vec<Todo>, sqlx::Error> {
-    sqlx::query_as("SELECT id, title, done, due FROM todos ORDER BY position, id")
+    sqlx::query_as(select_todos!("ORDER BY t.position, t.id"))
         .fetch_all(pool)
         .await
 }
@@ -622,10 +661,13 @@ fn item(todo: &Todo, content: &SiteContent, today: Date) -> Markup {
                 // changed elsewhere.
                 input type="checkbox" id=(checkbox) name="done" checked[todo.done]
                     autocomplete="off"
-                    aria-describedby=[todo.due.as_ref().map(|_| format!("due-{}", todo.id))];
+                    aria-describedby=[described_by(todo)];
                 noscript { button aria-label=(format!("Save: {}", todo.title)) { "Save" } }
             }
             label for=(checkbox) { (todo.title) }
+            @if let Some(place) = &todo.place {
+                span id=(format!("place-{}", todo.id)) data-place { "at " (place) }
+            }
             @if let Some(due) = &todo.due {
                 (due_date(todo.id, due, todo.done, today))
             }
@@ -658,6 +700,19 @@ fn item(todo: &Todo, content: &SiteContent, today: Date) -> Markup {
             }
         }
     }
+}
+
+// What describes a todo's checkbox beside its title: its place and date,
+// when it has them, so a screen reader hears them with it.
+fn described_by(todo: &Todo) -> Option<String> {
+    let ids: Vec<String> = [
+        todo.place.as_ref().map(|_| format!("place-{}", todo.id)),
+        todo.due.as_ref().map(|_| format!("due-{}", todo.id)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!ids.is_empty()).then(|| ids.join(" "))
 }
 
 // When a todo is due, short ("30 Dec"); one not done by then says so, in

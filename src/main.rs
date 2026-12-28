@@ -16,6 +16,7 @@ use sqlx::sqlite::SqliteConnectOptions;
 mod calendar;
 mod dates;
 mod edit;
+mod places;
 mod terminal;
 mod todos;
 
@@ -30,6 +31,9 @@ fn site(pool: SqlitePool) -> Site<SqlitePool> {
     Site::with_state(&CONTENT, pool)
         .route("/todos", get(todos::show).post(todos::add))
         .route("/calendar", get(calendar::show))
+        .route("/places", get(places::show).post(places::add))
+        .route("/places/{id}/edit", get(places::edit).post(places::save))
+        .route("/places/{id}/delete", post(places::delete))
         .route("/todos/order", post(todos::order))
         .route("/todos/{id}/edit", get(edit::form).post(edit::save))
         .route("/todos/{id}/done", post(todos::done))
@@ -38,6 +42,7 @@ fn site(pool: SqlitePool) -> Site<SqlitePool> {
         .route("/todos/{id}/down", post(todos::move_down))
         .nav("/todos", "Todos", 2)
         .nav("/calendar", "Calendar", 3)
+        .nav("/places", "Places", 4)
         .screen("/calendar", |ctx| calendar::text(ctx.state))
         // Over SSH: the list as a screen, its writes as keys.
         .screen("/todos", |ctx| terminal::text(ctx.state))
@@ -678,6 +683,112 @@ mod tests {
             );
             assert!(!page.contains("This month</a>"), "{uri}");
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn todos_can_be_at_named_places() -> TestResult {
+        let app = test_app().await?;
+        let page = body_string(app.clone().oneshot(get("/places")?).await?).await?;
+        assert!(page.contains("No places yet."), "{page}");
+
+        // Adding: a name, an optional address; a blank name is refused.
+        let res = app
+            .clone()
+            .oneshot(post(
+                "/places",
+                "name=Tesco+Kendal&address=Sandes+Ave%2C+Kendal",
+                false,
+            )?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        app.clone()
+            .oneshot(post("/places", "name=Home&address=", false)?)
+            .await?;
+        let res = app
+            .clone()
+            .oneshot(post("/places", "name=+&address=", false)?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let page = body_string(res).await?;
+        assert!(page.contains("Add a name."), "{page}");
+        assert!(page.contains(r#"id="name" name="name" value=" " required autocomplete="off" autofocus aria-invalid="true""#), "{page}");
+
+        // A todo's edit page offers them; picking one shows on its row and
+        // describes its checkbox.
+        app.clone()
+            .oneshot(post("/todos", "title=Milk&due=2099-10-01", false)?)
+            .await?;
+        let form = body_string(app.clone().oneshot(get("/todos/1/edit")?).await?).await?;
+        assert!(
+            form.contains(r#"<option value="">No place</option>"#),
+            "{form}"
+        );
+        assert!(
+            form.contains(r#"<option value="1">Tesco Kendal</option>"#),
+            "{form}"
+        );
+        let res = app
+            .clone()
+            .oneshot(post(
+                "/todos/1/edit",
+                "title=Milk&due=2099-10-01&place=1",
+                false,
+            )?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+        assert!(
+            list.contains(r#"<span id="place-1" data-place>at Tesco Kendal</span>"#),
+            "{list}"
+        );
+        assert!(
+            list.contains(r#"aria-describedby="place-1 due-1""#),
+            "{list}"
+        );
+        let form = body_string(app.clone().oneshot(get("/todos/1/edit")?).await?).await?;
+        assert!(
+            form.contains(r#"<option value="1" selected>Tesco Kendal</option>"#),
+            "{form}"
+        );
+
+        // A place that isn't in the list is refused.
+        let res = app
+            .clone()
+            .oneshot(post("/todos/1/edit", "title=Milk&due=&place=99", false)?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let form = body_string(res).await?;
+        assert!(form.contains("Pick a place from the list."), "{form}");
+        assert!(
+            form.contains(r#"<select id="place" name="place" autofocus aria-invalid="true""#),
+            "{form}"
+        );
+
+        // The places page lists each with its address and todos.
+        let page = body_string(app.clone().oneshot(get("/places")?).await?).await?;
+        assert!(page.contains(r#"<a href="/places/1/edit">Tesco Kendal</a> <span data-address>Sandes Ave, Kendal</span><ul><li><a href="/todos/1/edit">Milk</a>"#), "{page}");
+        assert!(
+            page.contains(r#"<a href="/places/2/edit">Home</a></li>"#),
+            "{page}"
+        );
+
+        // Renaming shows everywhere; deleting leaves the todo, placeless.
+        app.clone()
+            .oneshot(post("/places/1/edit", "name=Tesco&address=", false)?)
+            .await?;
+        let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+        assert!(list.contains(">at Tesco</span>"), "{list}");
+        let res = app
+            .clone()
+            .oneshot(post("/places/1/delete", "", false)?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+        assert!(!list.contains("data-place"), "{list}");
+        assert_eq!(titles(&app).await?, ["Milk"]);
+        let res = app.clone().oneshot(get("/places/1/edit")?).await?;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
         Ok(())
     }
 }
