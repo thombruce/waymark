@@ -416,6 +416,23 @@ pub fn validate(title: &str) -> Result<String, &'static str> {
     }
 }
 
+// The todos due from `first` to `last` (inclusive), in due order. Dates are
+// stored zero-padded ISO, so text order is date order.
+pub async fn due_between(
+    pool: &SqlitePool,
+    first: Date,
+    last: Date,
+) -> Result<Vec<Todo>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT id, title, done, due FROM todos WHERE due BETWEEN ? AND ?
+         ORDER BY due, position, id",
+    )
+    .bind(first.to_string())
+    .bind(last.to_string())
+    .fetch_all(pool)
+    .await
+}
+
 pub async fn todos(pool: &SqlitePool) -> Result<Vec<Todo>, sqlx::Error> {
     sqlx::query_as("SELECT id, title, done, due FROM todos ORDER BY position, id")
         .fetch_all(pool)

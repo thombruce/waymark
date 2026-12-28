@@ -13,6 +13,7 @@ use sherwood::{Action, Site};
 use sqlx::SqlitePool;
 use sqlx::sqlite::SqliteConnectOptions;
 
+mod calendar;
 mod dates;
 mod edit;
 mod terminal;
@@ -28,6 +29,7 @@ static ASSETS: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets");
 fn site(pool: SqlitePool) -> Site<SqlitePool> {
     Site::with_state(&CONTENT, pool)
         .route("/todos", get(todos::show).post(todos::add))
+        .route("/calendar", get(calendar::show))
         .route("/todos/order", post(todos::order))
         .route("/todos/{id}/edit", get(edit::form).post(edit::save))
         .route("/todos/{id}/done", post(todos::done))
@@ -35,6 +37,8 @@ fn site(pool: SqlitePool) -> Site<SqlitePool> {
         .route("/todos/{id}/up", post(todos::move_up))
         .route("/todos/{id}/down", post(todos::move_down))
         .nav("/todos", "Todos", 2)
+        .nav("/calendar", "Calendar", 3)
+        .screen("/calendar", |ctx| calendar::text(ctx.state))
         // Over SSH: the list as a screen, its writes as keys.
         .screen("/todos", |ctx| terminal::text(ctx.state))
         .action(
@@ -572,6 +576,91 @@ mod tests {
             .oneshot(post("/todos/9/edit", "title=Ghost", false)?)
             .await?;
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_calendar_shows_a_month_of_due_todos() -> TestResult {
+        let app = test_app().await?;
+        for form in [
+            "title=Plant+bulbs&due=2099-10-05",
+            "title=Clean+gutters&due=2099-10-20",
+            "title=Rake+leaves&due=2099-11-01",
+            "title=No+date&due=",
+        ] {
+            app.clone().oneshot(post("/todos", form, false)?).await?;
+        }
+        app.clone()
+            .oneshot(post("/todos/1/done", "done=on", false)?)
+            .await?;
+        let res = app.clone().oneshot(get("/calendar?month=2099-10")?).await?;
+        assert_eq!(res.status(), StatusCode::OK);
+        let page = body_string(res).await?;
+        assert!(
+            page.contains("<title>October 2099 · Waymark</title>"),
+            "{page}"
+        );
+        assert!(page.contains("<caption>October 2099</caption>"), "{page}");
+        // A month of five weeks, Monday first; October 2099 starts on a
+        // Thursday, so three blank cells come first.
+        assert!(
+            page.contains(r#"<th scope="col">Mon</th><th scope="col">Tue</th>"#),
+            "{page}"
+        );
+        assert!(
+            page.contains(
+                r#"<tbody><tr><td></td><td></td><td></td><td><time datetime="2099-10-01">1</time>"#
+            ),
+            "{page}"
+        );
+        // Each todo in its day, linking to its edit page; done ones marked.
+        assert!(
+            page.contains(r#"<time datetime="2099-10-05">5</time><ul><li><a href="/todos/1/edit" title="Plant bulbs" data-done>Plant bulbs</a>"#),
+            "{page}"
+        );
+        assert!(
+            page.contains(r#"<a href="/todos/2/edit" title="Clean gutters">Clean gutters</a>"#),
+            "{page}"
+        );
+        assert!(
+            !page.contains("Rake leaves"),
+            "November's isn't here: {page}"
+        );
+        assert!(!page.contains("No date"), "{page}");
+        // The agenda: the days with todos.
+        assert!(
+            page.contains(r#"<time datetime="2099-10-20">Tue 20 Oct 2099</time>"#),
+            "{page}"
+        );
+        // Month links either way, and back to this month.
+        assert!(
+            page.contains(r#"href="/calendar?month=2099-09" rel="prev">← September"#),
+            "{page}"
+        );
+        assert!(
+            page.contains(r#"href="/calendar?month=2099-11" rel="next">November →"#),
+            "{page}"
+        );
+        assert!(
+            page.contains(r#"<a href="/calendar">This month</a>"#),
+            "{page}"
+        );
+        assert!(
+            !page.contains(r#"aria-current="date""#),
+            "today isn't in 2099: {page}"
+        );
+
+        // This month: today is marked, once in the grid; a nonsense month is
+        // this month too.
+        for uri in ["/calendar", "/calendar?month=soon"] {
+            let page = body_string(app.clone().oneshot(get(uri)?).await?).await?;
+            assert_eq!(
+                page.matches(r#"<td aria-current="date">"#).count(),
+                1,
+                "{uri}"
+            );
+            assert!(!page.contains("This month</a>"), "{uri}");
+        }
         Ok(())
     }
 }
