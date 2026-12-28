@@ -89,6 +89,6 @@
 }
 
 /* The edit page: room between Save and Cancel. */
-main form > button + a {
+form[action$="/edit"] > button + a {
   margin-left: var(--gutter-sm);
 }

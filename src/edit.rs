@@ -70,7 +70,12 @@ fn edit_page(
             a href="/todos" { "Cancel" }
         }
     };
-    (status, Html(page("Edit todo", &body, content))).into_response()
+    // "Edit: Milk", so tabs and history entries tell todos apart.
+    let title = match draft.title.trim() {
+        "" => "Edit todo".to_owned(),
+        title => format!("Edit: {title}"),
+    };
+    (status, Html(page(&title, &body, content))).into_response()
 }
 
 // A todo deleted meanwhile (elsewhere, or over SSH).
@@ -83,7 +88,7 @@ fn unavailable(content: &SiteContent, err: &sqlx::Error) -> Response {
     message(
         content,
         StatusCode::INTERNAL_SERVER_ERROR,
-        "Waymark can't reach its database right now.",
+        todos::UNAVAILABLE,
     )
 }
 

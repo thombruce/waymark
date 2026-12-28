@@ -320,6 +320,17 @@ pub async fn update(
         .map(|done| done.rows_affected() > 0)
 }
 
+// Just its due date (the terminal's `w`), so it can't undo a title edited
+// meanwhile; false if it's gone.
+pub async fn set_due(pool: &SqlitePool, id: i64, due: Option<Date>) -> Result<bool, sqlx::Error> {
+    sqlx::query("UPDATE todos SET due = ? WHERE id = ?")
+        .bind(due.map(|due| due.to_string()))
+        .bind(id)
+        .execute(pool)
+        .await
+        .map(|done| done.rows_affected() > 0)
+}
+
 // Ticked or not; None if it's gone.
 pub async fn set_done(pool: &SqlitePool, id: i64, done: bool) -> Result<Option<Todo>, sqlx::Error> {
     sqlx::query_as("UPDATE todos SET done = ? WHERE id = ? RETURNING id, title, done, due")
@@ -465,7 +476,7 @@ async fn list_fragment(
     }
 }
 
-const UNAVAILABLE: &str = "Waymark can't reach its database right now.";
+pub const UNAVAILABLE: &str = "Waymark can't reach its database right now.";
 
 // What a failed request was swapping: one item, or the list.
 #[derive(Clone, Copy)]

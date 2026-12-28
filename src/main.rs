@@ -510,6 +510,10 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         let form = body_string(res).await?;
         assert!(
+            form.contains("<title>Edit: Milk · Waymark</title>"),
+            "{form}"
+        );
+        assert!(
             form.contains(r#"<form method="post" action="/todos/1/edit">"#),
             "{form}"
         );
