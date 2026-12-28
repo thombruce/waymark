@@ -1077,6 +1077,35 @@ mod tests {
             page.contains(r#"<a id="day-today" href="/map">Today</a>"#),
             "{page}"
         );
+
+        // A past day: its own todo, overdue now; the slider starts there.
+        let res = app
+            .clone()
+            .oneshot(get(&format!("/map?day={overdue}"))?)
+            .await?;
+        let page = body_string(res).await?;
+        assert!(page.contains(r#"<span data-when="overdue">"#), "{page}");
+        assert!(
+            page.contains(">Bread</a>") && !page.contains("Milk"),
+            "{page}"
+        );
+        assert!(page.contains(r#"max="2" value="0""#), "{page}");
+        // Today is marked on today's page, and never missing.
+        let page = body_string(app.clone().oneshot(get("/map?day=nonsense")?).await?).await?;
+        assert!(
+            page.contains(r#"<a id="day-today" href="/map" aria-current="date">Today</a>"#),
+            "{page}"
+        );
+
+        // A failed read answers in #map-day, so a step's swap shows it.
+        pool.close().await;
+        let res = app.oneshot(get("/map")?).await?;
+        assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let page = body_string(res).await?;
+        assert!(
+            page.contains(r#"<div id="map-day"><p role="alert">"#),
+            "{page}"
+        );
         Ok(())
     }
 }

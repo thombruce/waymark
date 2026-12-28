@@ -50,11 +50,12 @@ impl When {
     }
 }
 
-// Whether a todo due `due` shows on `day`, and how: due that day, overdue
-// (shown on today), or undated (always).
+// Whether a todo due `due` shows on `day`, and how: on its day (overdue if
+// that's past), overdue also on today, or undated (always).
 fn shows(due: Option<&str>, day: Date, today: Date) -> Option<When> {
     match due.and_then(dates::parse) {
         None => Some(When::Any),
+        Some(due) if due == day && due < today => Some(When::Overdue),
         Some(due) if due == day => Some(When::Due),
         Some(due) if day == today && due < today => Some(When::Overdue),
         Some(_) => None,
@@ -96,7 +97,12 @@ pub async fn show(
         }
         Err(err) => {
             tracing::error!("reading the map: {err}");
-            let body = html! { h1 { "Map" } p role="alert" { (todos::UNAVAILABLE) } };
+            // In #map-day, so a step that fails (htmx swaps just that) shows
+            // it in place of the list.
+            let body = html! {
+                h1 { "Map" }
+                div id="map-day" { p role="alert" { (todos::UNAVAILABLE) } }
+            };
             let page = page("Map", &body, &content);
             (StatusCode::INTERNAL_SERVER_ERROR, Html(page)).into_response()
         }
@@ -211,18 +217,23 @@ fn map(content: &SiteContent, stops: &[Stop], day: Date, today: Date) -> Markup 
         div id="map-day" data-day=(day) data-from=(span.from) data-last=(span.last)
             data-offset=(span.offset) {
             // Ids, so htmx gives the link used its focus back after the swap.
-            nav aria-label="Days" hx-select=(swap) hx-target=(swap) hx-swap="outerHTML"
-                hx-replace-url="true" {
+            // `show:none`: boosted links otherwise scroll the list to the
+            // top, the map off screen.
+            nav aria-label="Days" hx-select=(swap) hx-target=(swap)
+                hx-swap="outerHTML show:none" hx-replace-url="true" {
                 ul {
-                    @if let Some(previous) = day.previous_day() {
+                    // No days before year 1 (dates start there).
+                    @if let Some(previous) = day.previous_day().filter(|date| date.year() >= 1) {
                         li {
                             a id="day-previous" href=(link(previous)) rel="prev" {
                                 span aria-hidden="true" { "← " } (calendar::day_name(previous, today))
                             }
                         }
                     }
-                    @if day != today {
-                        li { a id="day-today" href="/map" { "Today" } }
+                    // Always there, so focus has somewhere to stay.
+                    li {
+                        a id="day-today" href="/map"
+                            aria-current=[(day == today).then_some("date")] { "Today" }
                     }
                     @if let Some(next) = day.next_day() {
                         li {
@@ -330,6 +341,9 @@ mod tests {
         // Overdue: on today only.
         assert_eq!(shows(Some("2026-12-20"), today, today), Some(When::Overdue));
         assert_eq!(shows(Some("2026-12-20"), tomorrow, today), None);
+        // On its own day, past: overdue too.
+        let past = parse("2026-12-20").ok_or("date")?;
+        assert_eq!(shows(Some("2026-12-20"), past, today), Some(When::Overdue));
         Ok(())
     }
 

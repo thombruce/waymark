@@ -70,19 +70,24 @@ function style(when) {
 }
 
 // Bring the controls and pins in line with the day's list; `announce` after
-// a step, so the status line says what changed.
+// a step, so the status line says what changed. A control being used keeps
+// its value: an answer to an earlier step mustn't pull it back.
 async function update(announce) {
   const day = document.getElementById("map-day");
-  if (!day) return;
+  const heading = document.getElementById("map-heading")?.textContent;
+  // A failed step swaps in only its message: nothing to follow.
+  if (!day || !heading) return;
   const date = document.getElementById("day");
   const slider = document.getElementById("day-slider");
-  const heading = document.getElementById("map-heading").textContent;
   const places = day.querySelectorAll("li[data-lat]");
-  date.value = day.dataset.day;
+  if (date !== document.activeElement) date.value = day.dataset.day;
   slider.max = day.dataset.last;
-  slider.value = day.dataset.offset;
-  slider.setAttribute("aria-valuetext", heading);
-  slider.hidden = false;
+  if (slider !== document.activeElement) {
+    slider.value = day.dataset.offset;
+    slider.setAttribute("aria-valuetext", heading);
+  }
+  // Nothing to scrub through: one day.
+  slider.hidden = day.dataset.last === "0";
   if (announce) {
     const count = places.length === 1 ? "1 place" : `${places.length} places`;
     document.getElementById("map-status").textContent = `${heading}: ${count}`;
@@ -92,21 +97,35 @@ async function update(announce) {
   if (!shown) return;
   shown.pins.clearLayers();
   for (const place of places) {
-    const popup = place.cloneNode(true);
+    // The place's name and todos, without the list item around them.
+    const popup = document.createElement("div");
+    popup.append(...[...place.children].map((child) => child.cloneNode(true)));
     L.circleMarker([Number(place.dataset.lat), Number(place.dataset.lon)], style(place.dataset.when))
       .bindPopup(popup)
       .addTo(shown.pins);
   }
 }
 
-// A step of the slider: the day that many days after the span's first, then
-// the form, which htmx sends (replacing any step still on its way).
-function step() {
+// Submit the form once input settles for `ms`: a drag or typed date sends
+// one request (and one announcement), not one per step or keystroke.
+let pending;
+function submitSoon(ms) {
+  clearTimeout(pending);
+  pending = setTimeout(() => document.getElementById("day-form")?.requestSubmit(), ms);
+}
+
+// A step of the slider: the day that many days after the span's first, at
+// once in the date field and the slider's spoken value, then the form, which
+// htmx sends (replacing any step still on its way).
+function step(event) {
   const day = document.getElementById("map-day");
+  if (!day?.dataset.from) return;
   const date = new Date(`${day.dataset.from}T00:00:00Z`);
-  date.setUTCDate(date.getUTCDate() + Number(this.value));
-  document.getElementById("day").value = date.toISOString().slice(0, 10);
-  document.getElementById("day-form").requestSubmit();
+  date.setUTCDate(date.getUTCDate() + Number(event.target.value));
+  const iso = date.toISOString().slice(0, 10);
+  document.getElementById("day").value = iso;
+  event.target.setAttribute("aria-valuetext", iso);
+  submitSoon(150);
 }
 
 // The page, or the day's list swapped in.
@@ -117,12 +136,11 @@ htmx.onLoad((elt) => {
 
 function setUp() {
   const slider = document.getElementById("day-slider");
-  if (slider.dataset.ready) return;
+  if (!slider || slider.dataset.ready) return;
   slider.dataset.ready = "true";
   slider.addEventListener("input", step);
-  document.getElementById("day").addEventListener("change", () =>
-    document.getElementById("day-form").requestSubmit(),
-  );
+  // Chrome fires change for each part of a date typed: wait for a pause.
+  document.getElementById("day").addEventListener("change", () => submitSoon(600));
   update(false);
 }
 

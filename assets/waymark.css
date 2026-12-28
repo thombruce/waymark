@@ -199,11 +199,10 @@ form[action$="/edit"] > button + a {
   }
 }
 
-
 /* The map: Leaflet fills a box of fixed height, broken out of the reading
    column (Drizzle's .wide); its slider spans the form. */
 #map {
-  height: 26rem;
+  height: min(26rem, 60vh);
   margin-block: var(--gutter-md);
   border-radius: var(--radius);
 }
