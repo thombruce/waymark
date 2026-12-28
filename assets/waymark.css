@@ -199,3 +199,28 @@ form[action$="/edit"] > button + a {
   }
 }
 
+
+/* The map: Leaflet fills a box of fixed height, broken out of the reading
+   column (Drizzle's .wide); its slider spans the form. */
+#map {
+  height: 26rem;
+  margin-block: var(--gutter-md);
+  border-radius: var(--radius);
+}
+
+#day-slider:not([hidden]) {
+  display: block;
+  width: 100%;
+  margin-block: var(--gutter-sm);
+}
+
+/* The day's places: each one's todos with when, quiet; overdue in Drizzle's
+   error text colour (the text says "overdue" too). */
+#map-places span[data-when] {
+  font-size: var(--font-size-sm);
+  color: var(--color-muted);
+}
+
+#map-places span[data-when="overdue"] {
+  color: var(--color-error-text);
+}

@@ -78,7 +78,7 @@ fn month_name(first: Date) -> String {
 }
 
 // "Tue 30 Dec", for the agenda.
-fn day_name(date: Date, today: Date) -> String {
+pub fn day_name(date: Date, today: Date) -> String {
     let weekday: String = date.weekday().to_string().chars().take(3).collect();
     format!("{weekday} {}", dates::label(date, today))
 }
