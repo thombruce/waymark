@@ -35,7 +35,7 @@ pub async fn form(
         SubForm::Focused
     };
     match read(&pool, id).await {
-        Ok(Some((todo, subs, places))) => {
+        Ok(Some((todo, subs, places, titles))) => {
             let draft = Draft {
                 title: todo.title.clone(),
                 due: todo.due.clone().unwrap_or_default(),
@@ -45,6 +45,7 @@ pub async fn form(
                 todo: &todo,
                 subs: &subs,
                 places: &places,
+                titles: &titles,
                 adding,
             };
             edit_page(&content, shown, &draft, None, StatusCode::OK)
@@ -64,7 +65,7 @@ pub async fn refused_subtask(
     message: &'static str,
 ) -> Response {
     match read(pool, id).await {
-        Ok(Some((todo, subs, places))) => {
+        Ok(Some((todo, subs, places, titles))) => {
             let draft = Draft {
                 title: todo.title.clone(),
                 due: todo.due.clone().unwrap_or_default(),
@@ -74,6 +75,7 @@ pub async fn refused_subtask(
                 todo: &todo,
                 subs: &subs,
                 places: &places,
+                titles: &titles,
                 adding: SubForm::Refused { title, message },
             };
             edit_page(
@@ -98,7 +100,7 @@ pub async fn save(
     Path(id): Path<i64>,
     Form(draft): Form<Draft>,
 ) -> Response {
-    let (todo, subs, places) = match read(&pool, id).await {
+    let (todo, subs, places, titles) = match read(&pool, id).await {
         Ok(Some(read)) => read,
         Ok(None) => return gone(&content),
         Err(err) => return unavailable(&content, &err),
@@ -107,6 +109,7 @@ pub async fn save(
         todo: &todo,
         subs: &subs,
         places: &places,
+        titles: &titles,
         adding: SubForm::Idle,
     };
     // A place from the list, or none.
@@ -158,16 +161,18 @@ fn back_to(todo: &Todo) -> String {
         .map_or_else(|| "/todos".to_owned(), |p| format!("/todos?open={p}"))
 }
 
-// The todo, its sub-tasks and the places to pick from; None if it's gone.
+// The todo, its sub-tasks, the places to pick from and the titles to
+// suggest; None if it's gone.
 async fn read(
     pool: &SqlitePool,
     id: i64,
-) -> Result<Option<(Todo, Vec<Todo>, Vec<Place>)>, sqlx::Error> {
+) -> Result<Option<(Todo, Vec<Todo>, Vec<Place>, Vec<String>)>, sqlx::Error> {
     let Some(todo) = todos::find(pool, id).await? else {
         return Ok(None);
     };
     let subs = todos::subtasks(pool, id).await?;
-    Ok(Some((todo, subs, places::all(pool).await?)))
+    let places = places::all(pool).await?;
+    Ok(Some((todo, subs, places, todos::suggestions(pool).await?)))
 }
 
 // What the page shows besides the draft.
@@ -176,6 +181,8 @@ struct Shown<'a> {
     todo: &'a Todo,
     subs: &'a [Todo],
     places: &'a [Place],
+    // Titles to suggest (`todos::suggestions`).
+    titles: &'a [String],
     adding: SubForm<'a>,
 }
 
@@ -201,6 +208,7 @@ fn edit_page(
         todo,
         subs,
         places,
+        titles,
         adding,
     } = shown;
     let (sub_title, sub_problem) = match adding {
@@ -213,6 +221,7 @@ fn edit_page(
     let parent = todo.parent_id.zip(todo.parent.as_deref());
     let body = html! {
         h1 { "Edit todo" }
+        (todos::suggestions_list(titles, false))
         @if let Some((parent_id, parent)) = parent {
             p {
                 "A sub-task of "
@@ -267,7 +276,8 @@ fn edit_page(
                         div id="subtask-error" role="alert" { (message) }
                     }
                     label for="subtask" { "New sub-task" }
-                    input id="subtask" name="title" value=(sub_title) required maxlength="200"
+                    input id="subtask" name="title" value=(sub_title) required list="suggestions"
+                        maxlength="200"
                         autocomplete="off"
                         autofocus[!matches!(adding, SubForm::Idle)]
                         aria-invalid=[sub_problem.map(|_| "true")]

@@ -596,6 +596,31 @@ pub async fn due_between(
     .await
 }
 
+// Titles to suggest as one's typed (`<datalist>`): every title kept (done
+// or not; a deleted todo's goes with it), once each ignoring case, as last
+// written, the most recent first.
+// ponytail: the latest 100; ranking by how often (for staples), and picking
+// one copying its place and sub-tasks (templates), later.
+pub async fn suggestions(pool: &SqlitePool) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT title FROM todos
+         WHERE id IN (SELECT MAX(id) FROM todos GROUP BY title COLLATE NOCASE)
+         ORDER BY id DESC LIMIT 100",
+    )
+    .fetch_all(pool)
+    .await
+}
+
+// The suggestions, for the title fields that name it (`list="suggestions"`);
+// `oob` in a row's answer, which htmx then swaps in for the page's by id.
+pub fn suggestions_list(titles: &[String], oob: bool) -> Markup {
+    html! {
+        datalist id="suggestions" hx-swap-oob=[oob.then_some("true")] {
+            @for title in titles { option value=(title) {} }
+        }
+    }
+}
+
 // Every todo, sub-tasks included, in list order: each todo, then its
 // sub-tasks. (Positions rank siblings, so a sub-task sorts by its parent's
 // first, then its own.)
@@ -633,15 +658,22 @@ async fn item_fragment(
         Open::Refused { .. } => StatusCode::UNPROCESSABLE_ENTITY,
         _ => StatusCode::OK,
     };
-    let read = async { Ok::<_, sqlx::Error>((find(pool, id).await?, subtasks(pool, id).await?)) };
+    let read = async {
+        let todo = find(pool, id).await?;
+        Ok::<_, sqlx::Error>((todo, subtasks(pool, id).await?, suggestions(pool).await?))
+    };
     match read.await {
-        Ok((Some(todo), subs)) => {
+        Ok((Some(todo), subs, titles)) => {
             let subs: Vec<&Todo> = subs.iter().collect();
-            let markup = item(&todo, &subs, open, content, dates::today());
+            let markup = html! {
+                (item(&todo, &subs, open, content, dates::today()))
+                // Out of band: a sub-task just added is suggested next time.
+                (suggestions_list(&titles, true))
+            };
             (status, Html(markup.into_string())).into_response()
         }
         // Gone (deleted elsewhere): the list as it is.
-        Ok((None, _)) => {
+        Ok((None, _, _)) => {
             let draft = Draft::default();
             list_fragment(pool, content, StatusCode::OK, &draft, None, false).await
         }
@@ -726,14 +758,14 @@ async fn list_page(
     focus: bool,
     open: Option<(i64, Open<'_>)>,
 ) -> Response {
-    match todos(pool).await {
-        Ok(todos) => {
+    match read_list(pool).await {
+        Ok((todos, titles)) => {
             let body = html! {
                 h1 { "Todos" }
                 // Where a failed write's message goes, outside the list so
                 // the list and a typed draft survive it.
                 div id="todo-status" role="alert" {}
-                (list(&todos, content, draft, problem, focus, open))
+                (list(&todos, &titles, content, draft, problem, focus, open))
                 script type="module" src=(content.asset_href("todos.js")) {}
             };
             (status, Html(page("Todos", &body, content))).into_response()
@@ -750,6 +782,11 @@ async fn list_page(
     }
 }
 
+// The list and the titles to suggest.
+async fn read_list(pool: &SqlitePool) -> Result<(Vec<Todo>, Vec<String>), sqlx::Error> {
+    Ok((todos(pool).await?, suggestions(pool).await?))
+}
+
 // The list section alone, for htmx to swap in place of the old one.
 async fn list_fragment(
     pool: &SqlitePool,
@@ -761,11 +798,11 @@ async fn list_fragment(
 ) -> Response {
     // Retargeted, as a request about a row (a sub-task that's gone, say)
     // can fall back to the whole list: it replaces the list, never the row.
-    match todos(pool).await {
-        Ok(todos) => (
+    match read_list(pool).await {
+        Ok((todos, titles)) => (
             status,
             [("hx-retarget", "#todos"), ("hx-reswap", "outerHTML")],
-            Html(list(&todos, content, draft, problem, focus, None).into_string()),
+            Html(list(&todos, &titles, content, draft, problem, focus, None).into_string()),
         )
             .into_response(),
         Err(err) => {
@@ -809,6 +846,7 @@ fn fragment_error() -> Response {
 // otherwise htmx keeps focus on the button pressed, by its id.
 fn list(
     todos: &[Todo],
+    titles: &[String],
     content: &SiteContent,
     draft: &Draft,
     problem: Option<Refusal>,
@@ -829,6 +867,8 @@ fn list(
     };
     html! {
         section id="todos" {
+            // In the section, so each swap of it brings the latest.
+            (suggestions_list(titles, false))
             form method="post" action="/todos"
                 hx-post="/todos" hx-target="#todos" hx-swap="outerHTML" {
                 (fields("New todo", draft, problem, focus))
@@ -864,7 +904,7 @@ pub fn fields(title_label: &str, draft: &Draft, problem: Option<Refusal>, focus:
             }
         }
         label for="title" { (title_label) }
-        input id="title" name="title" value=(draft.title) required
+        input id="title" name="title" value=(draft.title) required list="suggestions"
             autofocus[focused("title")]
             maxlength=(MAX_TITLE) autocomplete="off"
             aria-invalid=[refused("title").map(|_| "true")]
@@ -1004,7 +1044,8 @@ fn subtask_list(
                     div id=(error) role="alert" { (problem) }
                 }
                 label for=(input) { "Add to " (todo.title) }
-                input id=(input) name="title" value=(draft) required maxlength=(MAX_TITLE)
+                input id=(input) name="title" value=(draft) required list="suggestions"
+                    maxlength=(MAX_TITLE)
                     autocomplete="off"
                     autofocus[matches!(open, Open::Focused | Open::Refused { .. })]
                     aria-invalid=[problem.map(|_| "true")]
