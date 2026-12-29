@@ -84,6 +84,7 @@ fn saved_draft(todo: &Todo) -> Draft {
             .unwrap_or_default(),
         repeat_every: repeat.map_or_else(|| "1".to_owned(), |r| r.every.to_string()),
         repeat_unit: repeat.map_or("week", |r| r.unit.column()).to_owned(),
+        tags: todo.tags().join(" "),
     }
 }
 
@@ -160,11 +161,15 @@ pub async fn save(
         Err(err) => return unavailable(&content, &err),
     };
     let at = pick(&draft.place, &loaded);
+    let tags = crate::tags::parse_list(&draft.tags).map_err(|message| Refusal {
+        field: "tags",
+        message,
+    });
     let checked = todos::check(&draft).and_then(|(title, due)| {
         let repeat = repeat_rule(&draft, due, &loaded.todo)?;
-        Ok((title, due, at?, repeat))
+        Ok((title, due, at?, repeat, tags?))
     });
-    let (title, due, at, repeat) = match checked {
+    let (title, due, at, repeat, tags) = match checked {
         Ok(checked) => checked,
         Err(refusal) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
@@ -178,7 +183,7 @@ pub async fn save(
             );
         }
     };
-    match todos::update(&pool, id, &title, due, at, repeat).await {
+    match todos::update(&pool, id, &title, due, at, repeat, &tags).await {
         Ok(true) => Redirect::to(&back_to(&loaded.todo)).into_response(),
         Ok(false) => gone(&content),
         // The place or kind was deleted after the check above: the foreign
@@ -292,6 +297,7 @@ fn edit_page(
             (todos::fields("Todo", draft, problem, matches!(adding, SubForm::Idle)))
             (where_picker(todo, places, kinds, draft, problem))
             p { a href="/places" { "Add or change places" } }
+            (tags_field(draft, problem))
             // A todo repeats (its sub-tasks come again with it).
             @if parent.is_none() { (repeat_fields(draft, problem, history)) }
             button { "Save" }
@@ -450,6 +456,19 @@ fn repeat_fields(draft: &Draft, problem: Option<Refusal>, history: &[String]) ->
                 }
             }
         }
+    }
+}
+
+// Its tags: words, `+` optional ("ski-trip budget"); new ones are made.
+fn tags_field(draft: &Draft, problem: Option<Refusal>) -> Markup {
+    let refused = problem.filter(|p| p.field == "tags");
+    html! {
+        label for="tags" { "Tags (optional)" }
+        input id="tags" name="tags" value=(draft.tags) autocomplete="off"
+            placeholder="ski-trip budget"
+            autofocus[refused.is_some()]
+            aria-invalid=[refused.map(|_| "true")]
+            aria-describedby=[refused.map(|_| "tags-error")];
     }
 }
 

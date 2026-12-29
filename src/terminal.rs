@@ -63,6 +63,10 @@ fn line(todo: &Todo, subs: &[&Todo], today: Date) -> Line<'static> {
         line.push_str(" · ↻ ");
         line.push_str(&rule.label());
     }
+    for tag in todo.tags() {
+        line.push_str(" +");
+        line.push_str(tag);
+    }
     if !subs.is_empty() {
         let done = subs.iter().filter(|sub| sub.done).count();
         line.push_str(" · ");
@@ -80,10 +84,11 @@ fn line(todo: &Todo, subs: &[&Todo], today: Date) -> Line<'static> {
 
 // `a`: the input is the new todo's title.
 pub async fn add(pool: SqlitePool, input: String) -> Result<Outcome, sqlx::Error> {
-    match todos::validate(&input) {
-        Ok(title) => todos::insert(&pool, &title, None)
+    // `+tag` words are its tags, as on the web.
+    match crate::tags::title_and_tags(&input) {
+        Ok((title, tags)) => todos::insert_tagged(&pool, &title, None, &tags)
             .await
-            .map(|()| Outcome::Done),
+            .map(|_| Outcome::Done),
         Err(problem) => Ok(Outcome::Rejected(problem.to_owned())),
     }
 }
@@ -93,8 +98,8 @@ pub async fn subtask(pool: SqlitePool, input: String) -> Result<Outcome, sqlx::E
     let input = input.trim();
     let input = input.strip_prefix('#').map_or(input, str::trim_start);
     let (number, title) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
-    let title = match todos::validate(title) {
-        Ok(title) => title,
+    let (title, tags) = match crate::tags::title_and_tags(title) {
+        Ok(checked) => checked,
         Err(_) if number.parse::<i64>().is_err() => {
             return Ok(Outcome::Rejected(
                 "Type a todo's #number, then the sub-task (17 Milk).".to_owned(),
@@ -103,7 +108,13 @@ pub async fn subtask(pool: SqlitePool, input: String) -> Result<Outcome, sqlx::E
         Err(problem) => return Ok(Outcome::Rejected(problem.to_owned())),
     };
     match pick(&pool, number).await? {
-        Ok(id) if todos::insert_subtask(&pool, id, &title).await? => Ok(Outcome::Done),
+        Ok(id)
+            if todos::insert_subtask_tagged(&pool, id, &title, &tags)
+                .await?
+                .is_some() =>
+        {
+            Ok(Outcome::Done)
+        }
         Ok(id) => Ok(Outcome::Rejected(format!(
             "#{id} is a sub-task: add to its todo instead."
         ))),

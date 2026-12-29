@@ -52,6 +52,9 @@ pub struct Todo {
     pub repeat_unit: Option<String>,
     pub repeat_from: Option<String>,
     pub series_id: Option<i64>,
+    // Its own tags, space-separated (`Todo::tags`). (A sub-task has its
+    // todo's too, which the tag queries count.)
+    pub tags: Option<String>,
 }
 
 // Where a todo is: a place, a kind of place (any place of it), or neither.
@@ -63,6 +66,18 @@ pub enum Where {
 }
 
 impl Todo {
+    // Its own tags, by name.
+    pub fn tags(&self) -> Vec<&str> {
+        let mut tags: Vec<&str> = self
+            .tags
+            .as_deref()
+            .unwrap_or("")
+            .split_whitespace()
+            .collect();
+        tags.sort_by_key(|tag| tag.to_lowercase());
+        tags
+    }
+
     // Its rule, if it repeats.
     pub fn repeat(&self) -> Option<Repeat> {
         Repeat::from_columns(
@@ -110,7 +125,9 @@ macro_rules! select_todos {
                     CASE WHEN t.place_id IS NULL AND t.kind_id IS NULL THEN pt.place_id
                         ELSE t.place_id END AS effective_place_id,
                     pp.name AS parent_place, pk.name AS parent_kind,
-                    t.repeat_every, t.repeat_unit, t.repeat_from, t.series_id
+                    t.repeat_every, t.repeat_unit, t.repeat_from, t.series_id,
+                    (SELECT group_concat(g.name, ' ') FROM todo_tags tt JOIN tags g ON g.id = tt.tag_id
+                     WHERE tt.todo_id = t.id) AS tags
              FROM todos t LEFT JOIN places p ON p.id = t.place_id
                  LEFT JOIN kinds k ON k.id = t.kind_id
                  LEFT JOIN todos pt ON pt.id = t.parent_id
@@ -172,6 +189,8 @@ pub struct Draft {
     pub repeat_from: String,
     pub repeat_every: String,
     pub repeat_unit: String,
+    // The edit page's tags, "ski-trip budget".
+    pub tags: String,
 }
 
 // A refused add or edit: which field, and why.
@@ -226,7 +245,22 @@ pub async fn add(
     content: SiteContent,
     Form(draft): Form<Draft>,
 ) -> Response {
-    let (title, due) = match check(&draft) {
+    // `+tag` words are its tags; the rest is the title.
+    let checked = crate::tags::title_and_tags(&draft.title)
+        .map_err(|message| Refusal {
+            field: "title",
+            message,
+        })
+        .and_then(|(title, tags)| {
+            let stripped = Draft {
+                title,
+                due: draft.due.clone(),
+                ..Draft::default()
+            };
+            let (title, due) = check(&stripped)?;
+            Ok((title, due, tags))
+        });
+    let (title, due, tags) = match checked {
         Ok(checked) => checked,
         Err(refusal) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
@@ -237,7 +271,7 @@ pub async fn add(
             };
         }
     };
-    if let Err(err) = insert(&pool, &title, due).await {
+    if let Err(err) = insert_tagged(&pool, &title, due, &tags).await {
         return unavailable(&hx, &content, "adding a todo", &err);
     }
     if hx.fragment() {
@@ -482,35 +516,66 @@ async fn reorder(
 // The list's writes, shared by the web handlers and the terminal.
 
 // Add to the end of the list, due when given.
-pub async fn insert(pool: &SqlitePool, title: &str, due: Option<Date>) -> Result<(), sqlx::Error> {
-    sqlx::query(
+#[cfg(test)]
+pub async fn insert(pool: &SqlitePool, title: &str, due: Option<Date>) -> Result<i64, sqlx::Error> {
+    insert_tagged(pool, title, due, &[]).await
+}
+
+// Add to the end of the list with these tags, together.
+pub async fn insert_tagged(
+    pool: &SqlitePool,
+    title: &str,
+    due: Option<Date>,
+    tags: &[String],
+) -> Result<i64, sqlx::Error> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let id: i64 = sqlx::query_scalar(
         "INSERT INTO todos (title, due, position)
-         VALUES (?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM todos))",
+         VALUES (?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM todos)) RETURNING id",
     )
     .bind(title)
     .bind(due.map(|due| due.to_string()))
-    .execute(pool)
-    .await
-    .map(|_| ())
+    .fetch_one(&mut *tx)
+    .await?;
+    crate::tags::add(&mut tx, id, tags).await?;
+    tx.commit().await?;
+    Ok(id)
 }
 
-// Add a sub-task to the end of a parent's; false if the parent is gone or is
+// Add a sub-task to the end of a parent's; None if the parent is gone or is
 // itself a sub-task (one level only).
+#[cfg(test)]
 pub async fn insert_subtask(
     pool: &SqlitePool,
     parent: i64,
     title: &str,
-) -> Result<bool, sqlx::Error> {
-    sqlx::query(
+) -> Result<Option<i64>, sqlx::Error> {
+    insert_subtask_tagged(pool, parent, title, &[]).await
+}
+
+// A sub-task with these tags, together; None if there's no such todo to
+// add to.
+pub async fn insert_subtask_tagged(
+    pool: &SqlitePool,
+    parent: i64,
+    title: &str,
+    tags: &[String],
+) -> Result<Option<i64>, sqlx::Error> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let id: Option<i64> = sqlx::query_scalar(
         "INSERT INTO todos (title, parent_id, position)
          SELECT ?, id, (SELECT COALESCE(MAX(position), 0) + 1 FROM todos)
-         FROM todos WHERE id = ? AND parent_id IS NULL",
+         FROM todos WHERE id = ? AND parent_id IS NULL RETURNING id",
     )
     .bind(title)
     .bind(parent)
-    .execute(pool)
-    .await
-    .map(|done| done.rows_affected() > 0)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(id) = id {
+        crate::tags::add(&mut tx, id, tags).await?;
+    }
+    tx.commit().await?;
+    Ok(id)
 }
 
 // A todo's sub-tasks, in order.
@@ -545,13 +610,16 @@ pub async fn update(
     due: Option<Date>,
     at: Where,
     repeat: Option<Repeat>,
+    tags: &[String],
 ) -> Result<bool, sqlx::Error> {
     let (place, kind) = match at {
         Where::Nowhere => (None, None),
         Where::Place(place) => (Some(place), None),
         Where::Kind(kind) => (None, Some(kind)),
     };
-    sqlx::query(
+    // The todo and its tags together.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let saved = sqlx::query(
         "UPDATE todos SET title = ?, due = ?, place_id = ?, kind_id = ?,
              repeat_every = ?, repeat_unit = ?, repeat_from = ? WHERE id = ?",
     )
@@ -563,9 +631,14 @@ pub async fn update(
     .bind(repeat.map(|r| r.unit.column()))
     .bind(repeat.map(|r| r.from.column()))
     .bind(id)
-    .execute(pool)
-    .await
-    .map(|done| done.rows_affected() > 0)
+    .execute(&mut *tx)
+    .await?;
+    if saved.rows_affected() == 0 {
+        return Ok(false);
+    }
+    crate::tags::set(&mut tx, id, tags).await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 // Just its due date (the terminal's `w`), so it can't undo a title edited
@@ -713,6 +786,14 @@ async fn roll(tx: &mut SqliteConnection, id: i64, today: Date) -> Result<(), sql
     sqlx::query(
         "INSERT INTO todos (title, place_id, kind_id, parent_id, position)
          SELECT title, place_id, kind_id, ?, position FROM todos WHERE parent_id = ?",
+    )
+    .bind(copy)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    // Its tags too (its sub-tasks', ponytail: not yet).
+    sqlx::query(
+        "INSERT INTO todo_tags (todo_id, tag_id) SELECT ?, tag_id FROM todo_tags WHERE todo_id = ?",
     )
     .bind(copy)
     .bind(id)
@@ -909,6 +990,21 @@ pub async fn at_place(pool: &SqlitePool, place: i64) -> Result<Vec<Todo>, sqlx::
     .await
 }
 
+// A tag's todos, current, in list order: those with it, and sub-tasks of
+// those (which have their todo's tags too).
+pub async fn tagged(pool: &SqlitePool, tag: i64) -> Result<Vec<Todo>, sqlx::Error> {
+    sqlx::query_as(select_todos!(
+        "WHERE (EXISTS (SELECT 1 FROM todo_tags WHERE todo_id = t.id AND tag_id = ?1)
+            OR EXISTS (SELECT 1 FROM todo_tags WHERE todo_id = pt.id AND tag_id = ?1))
+         AND ",
+        current!(),
+        " ORDER BY COALESCE(pt.position, t.position), t.parent_id IS NOT NULL, t.position, t.id"
+    ))
+    .bind(tag)
+    .fetch_all(pool)
+    .await
+}
+
 // Every todo, sub-tasks included, in list order: each todo, then its
 // sub-tasks. (Positions rank siblings, so a sub-task sorts by its parent's
 // first, then its own.)
@@ -997,8 +1093,8 @@ pub async fn add_subtask(
     Path(id): Path<i64>,
     Form(draft): Form<SubDraft>,
 ) -> Response {
-    let title = match validate(&draft.title) {
-        Ok(title) => title,
+    let (title, tags) = match crate::tags::title_and_tags(&draft.title) {
+        Ok(checked) => checked,
         Err(message) if hx.fragment() => {
             let open = Open::Refused {
                 title: &draft.title,
@@ -1022,20 +1118,20 @@ pub async fn add_subtask(
             return list_page(&pool, &content, status, &empty, None, false, open).await;
         }
     };
-    match insert_subtask(&pool, id, &title).await {
+    match insert_subtask_tagged(&pool, id, &title, &tags).await {
         Err(err) => unavailable(&hx, &content, "adding a sub-task", &err),
         // Gone, or itself a sub-task: nothing to add to; the list as it is.
-        Ok(false) if hx.fragment() => {
+        Ok(None) if hx.fragment() => {
             let draft = Draft::default();
             list_fragment(&pool, &content, StatusCode::OK, &draft, None, false).await
         }
-        Ok(false) => Redirect::to("/todos").into_response(),
-        Ok(true) if hx.fragment() => item_fragment(&pool, &content, id, Open::Focused).await,
+        Ok(None) => Redirect::to("/todos").into_response(),
+        Ok(Some(_)) if hx.fragment() => item_fragment(&pool, &content, id, Open::Focused).await,
         // Back to the edit page, the cursor in the field for the next.
-        Ok(true) if draft.back == "edit" => {
+        Ok(Some(_)) if draft.back == "edit" => {
             Redirect::to(&format!("/todos/{id}/edit?adding=1")).into_response()
         }
-        Ok(true) => back_to(Some(id)),
+        Ok(Some(_)) => back_to(Some(id)),
     }
 }
 
@@ -1285,6 +1381,15 @@ fn item(
             @if let Some(rule) = todo.repeat() {
                 span id=(format!("repeat-{}", todo.id)) data-repeat { "↻ " (rule.label()) }
             }
+            @let tags = todo.tags();
+            @if !tags.is_empty() {
+                span data-tags {
+                    @for (n, tag) in tags.iter().enumerate() {
+                        @if n > 0 { " " }
+                        a href=(format!("/tags/{tag}")) { "+" (tag) }
+                    }
+                }
+            }
             a href=(format!("/todos/{}/edit", todo.id))
                 aria-label=(format!("Edit: {}", todo.title)) {
                 (icon(content, "pencil"))
@@ -1432,7 +1537,8 @@ mod tests {
     {
         let pool = crate::connect("sqlite::memory:").await?;
         super::insert(&pool, "Milk", None).await?;
-        let Err(err) = super::update(&pool, 1, "Milk", None, super::Where::Place(99), None).await
+        let Err(err) =
+            super::update(&pool, 1, "Milk", None, super::Where::Place(99), None, &[]).await
         else {
             return Err("a missing place was accepted".into());
         };
