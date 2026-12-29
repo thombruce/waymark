@@ -148,8 +148,10 @@ main > form {
   white-space: nowrap;
 }
 
-/* Places: each one's address quiet beside its name. */
-#places [data-address] {
+/* Places: each one's address quiet beside its name; likewise each kind's
+   places. */
+#places [data-address],
+#kinds [data-kind-places] {
   font-size: var(--font-size-sm);
   color: var(--color-muted);
 }

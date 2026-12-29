@@ -27,22 +27,43 @@ pub struct Todo {
     pub done: bool,
     // When it's due: an ISO date, or None.
     pub due: Option<String>,
-    // Where: a place's id and name, or None.
+    // Where: a place's id and name, or a kind of place's (any supermarket),
+    // or neither (never both).
     pub place_id: Option<i64>,
     pub place: Option<String>,
+    pub kind_id: Option<i64>,
+    pub kind: Option<String>,
     // A sub-task's parent: its id and title.
     pub parent_id: Option<i64>,
     pub parent: Option<String>,
     // When it's due counting its parent's (a sub-task without a date of its
     // own has its parent's): what the calendar goes by.
     pub effective_due: Option<String>,
-    // Where, likewise (what the places page goes by), and the parent's
-    // place's name (what "Same as" means on a sub-task's edit page).
+    // Where, likewise: its own place if it has a place or kind, else its
+    // parent's (what the places page goes by); and the parent's place's or
+    // kind's name (what "Same as" means on a sub-task's edit page).
     pub effective_place_id: Option<i64>,
     pub parent_place: Option<String>,
+    pub parent_kind: Option<String>,
+}
+
+// Where a todo is: a place, a kind of place (any place of it), or neither.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Where {
+    Nowhere,
+    Place(i64),
+    Kind(i64),
 }
 
 impl Todo {
+    // Where it says it is ("at Tesco", "at any supermarket"), its own.
+    pub fn at(&self) -> Option<String> {
+        self.place
+            .as_ref()
+            .map(|place| format!("at {place}"))
+            .or_else(|| self.kind.as_ref().map(|kind| format!("at any {kind}")))
+    }
+
     // Its title, and a sub-task's parent's, for views that show it away
     // from its parent: "Milk (Pick up groceries)".
     pub fn label(&self) -> String {
@@ -60,11 +81,15 @@ macro_rules! select_todos {
         concat!(
             "SELECT t.id, t.title, t.done, t.due, t.place_id, p.name AS place,
                     t.parent_id, pt.title AS parent, COALESCE(t.due, pt.due) AS effective_due,
-                    COALESCE(t.place_id, pt.place_id) AS effective_place_id,
-                    pp.name AS parent_place
+                    t.kind_id, k.name AS kind,
+                    CASE WHEN t.place_id IS NULL AND t.kind_id IS NULL THEN pt.place_id
+                        ELSE t.place_id END AS effective_place_id,
+                    pp.name AS parent_place, pk.name AS parent_kind
              FROM todos t LEFT JOIN places p ON p.id = t.place_id
+                 LEFT JOIN kinds k ON k.id = t.kind_id
                  LEFT JOIN todos pt ON pt.id = t.parent_id
-                 LEFT JOIN places pp ON pp.id = pt.place_id ",
+                 LEFT JOIN places pp ON pp.id = pt.place_id
+                 LEFT JOIN kinds pk ON pk.id = pt.kind_id ",
             $rest
         )
     };
@@ -443,12 +468,18 @@ pub async fn update(
     id: i64,
     title: &str,
     due: Option<Date>,
-    place: Option<i64>,
+    at: Where,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query("UPDATE todos SET title = ?, due = ?, place_id = ? WHERE id = ?")
+    let (place, kind) = match at {
+        Where::Nowhere => (None, None),
+        Where::Place(place) => (Some(place), None),
+        Where::Kind(kind) => (None, Some(kind)),
+    };
+    sqlx::query("UPDATE todos SET title = ?, due = ?, place_id = ?, kind_id = ? WHERE id = ?")
         .bind(title)
         .bind(due.map(|due| due.to_string()))
         .bind(place)
+        .bind(kind)
         .bind(id)
         .execute(pool)
         .await
@@ -962,8 +993,8 @@ fn item(todo: &Todo, subs: &[&Todo], open: Open<'_>, content: &SiteContent, toda
                 noscript { button aria-label=(format!("Save: {}", todo.title)) { "Save" } }
             }
             label for=(checkbox) { (todo.title) }
-            @if let Some(place) = &todo.place {
-                span id=(format!("place-{}", todo.id)) data-place { "at " (place) }
+            @if let Some(at) = todo.at() {
+                span id=(format!("place-{}", todo.id)) data-place { (at) }
             }
             @if let Some(due) = &todo.due {
                 (due_date(todo.id, due, todo.done, today))
@@ -1063,7 +1094,7 @@ fn subtask_list(
 // when it has them, so a screen reader hears them with it.
 fn described_by(todo: &Todo) -> Option<String> {
     let ids: Vec<String> = [
-        todo.place.as_ref().map(|_| format!("place-{}", todo.id)),
+        todo.at().map(|_| format!("place-{}", todo.id)),
         todo.due.as_ref().map(|_| format!("due-{}", todo.id)),
     ]
     .into_iter()
@@ -1114,7 +1145,7 @@ mod tests {
     {
         let pool = crate::connect("sqlite::memory:").await?;
         super::insert(&pool, "Milk", None).await?;
-        let Err(err) = super::update(&pool, 1, "Milk", None, Some(99)).await else {
+        let Err(err) = super::update(&pool, 1, "Milk", None, super::Where::Place(99)).await else {
             return Err("a missing place was accepted".into());
         };
         assert!(super::is_foreign_key_violation(&err), "{err}");

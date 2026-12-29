@@ -12,8 +12,9 @@ use serde::Deserialize;
 use sherwood::{SiteContent, page};
 use sqlx::SqlitePool;
 
+use crate::kinds::{self, Kind};
 use crate::places::{self, Place};
-use crate::todos::{self, Draft, Refusal, Todo};
+use crate::todos::{self, Draft, Refusal, Todo, Where};
 
 // `?adding=1`: back from adding a sub-task, so the cursor goes to the next.
 #[derive(Default, Deserialize)]
@@ -35,20 +36,9 @@ pub async fn form(
         SubForm::Focused
     };
     match read(&pool, id).await {
-        Ok(Some((todo, subs, places, titles))) => {
-            let draft = Draft {
-                title: todo.title.clone(),
-                due: todo.due.clone().unwrap_or_default(),
-                place: todo.place_id.map(|id| id.to_string()).unwrap_or_default(),
-            };
-            let shown = Shown {
-                todo: &todo,
-                subs: &subs,
-                places: &places,
-                titles: &titles,
-                adding,
-            };
-            edit_page(&content, shown, &draft, None, StatusCode::OK)
+        Ok(Some(loaded)) => {
+            let draft = saved_draft(&loaded.todo);
+            edit_page(&content, &loaded, adding, &draft, None, StatusCode::OK)
         }
         Ok(None) => gone(&content),
         Err(err) => unavailable(&content, &err),
@@ -65,29 +55,48 @@ pub async fn refused_subtask(
     message: &'static str,
 ) -> Response {
     match read(pool, id).await {
-        Ok(Some((todo, subs, places, titles))) => {
-            let draft = Draft {
-                title: todo.title.clone(),
-                due: todo.due.clone().unwrap_or_default(),
-                place: todo.place_id.map(|id| id.to_string()).unwrap_or_default(),
-            };
-            let shown = Shown {
-                todo: &todo,
-                subs: &subs,
-                places: &places,
-                titles: &titles,
-                adding: SubForm::Refused { title, message },
-            };
-            edit_page(
-                content,
-                shown,
-                &draft,
-                None,
-                StatusCode::UNPROCESSABLE_ENTITY,
-            )
+        Ok(Some(loaded)) => {
+            let draft = saved_draft(&loaded.todo);
+            let adding = SubForm::Refused { title, message };
+            let status = StatusCode::UNPROCESSABLE_ENTITY;
+            edit_page(content, &loaded, adding, &draft, None, status)
         }
         Ok(None) => gone(content),
         Err(err) => unavailable(content, &err),
+    }
+}
+
+// The form as the todo is saved.
+fn saved_draft(todo: &Todo) -> Draft {
+    let at = match (todo.place_id, todo.kind_id) {
+        (Some(place), _) => format!("place:{place}"),
+        (None, Some(kind)) => format!("kind:{kind}"),
+        (None, None) => String::new(),
+    };
+    Draft {
+        title: todo.title.clone(),
+        due: todo.due.clone().unwrap_or_default(),
+        place: at,
+    }
+}
+
+// The picker's value: `place:3`, `kind:2`, or empty for neither; one that
+// isn't in the lists is refused.
+fn pick(value: &str, loaded: &Loaded) -> Result<Where, Refusal> {
+    let refused = Refusal {
+        field: "place",
+        message: "Pick a place from the list.",
+    };
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(Where::Nowhere);
+    }
+    let (tag, id) = value.split_once(':').ok_or(refused)?;
+    let id: i64 = id.parse().map_err(|_| refused)?;
+    match tag {
+        "place" if loaded.places.iter().any(|place| place.id == id) => Ok(Where::Place(id)),
+        "kind" if loaded.kinds.iter().any(|kind| kind.id == id) => Ok(Where::Kind(id)),
+        _ => Err(refused),
     }
 }
 
@@ -100,57 +109,52 @@ pub async fn save(
     Path(id): Path<i64>,
     Form(draft): Form<Draft>,
 ) -> Response {
-    let (todo, subs, places, titles) = match read(&pool, id).await {
-        Ok(Some(read)) => read,
+    let loaded = match read(&pool, id).await {
+        Ok(Some(loaded)) => loaded,
         Ok(None) => return gone(&content),
         Err(err) => return unavailable(&content, &err),
     };
-    let shown = Shown {
-        todo: &todo,
-        subs: &subs,
-        places: &places,
-        titles: &titles,
-        adding: SubForm::Idle,
-    };
-    // A place from the list, or none.
-    let place = match draft.place.trim() {
-        "" => Ok(None),
-        id => id
-            .parse::<i64>()
-            .ok()
-            .filter(|id| places.iter().any(|place| place.id == *id))
-            .map(Some)
-            .ok_or(Refusal {
-                field: "place",
-                message: "Pick a place from the list.",
-            }),
-    };
-    let checked = todos::check(&draft).and_then(|(title, due)| Ok((title, due, place?)));
-    let (title, due, place) = match checked {
+    let at = pick(&draft.place, &loaded);
+    let checked = todos::check(&draft).and_then(|(title, due)| Ok((title, due, at?)));
+    let (title, due, at) = match checked {
         Ok(checked) => checked,
         Err(refusal) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
-            return edit_page(&content, shown, &draft, Some(refusal), status);
+            return edit_page(
+                &content,
+                &loaded,
+                SubForm::Idle,
+                &draft,
+                Some(refusal),
+                status,
+            );
         }
     };
-    match todos::update(&pool, id, &title, due, place).await {
-        Ok(true) => Redirect::to(&back_to(&todo)).into_response(),
+    match todos::update(&pool, id, &title, due, at).await {
+        Ok(true) => Redirect::to(&back_to(&loaded.todo)).into_response(),
         Ok(false) => gone(&content),
-        // The place was deleted after the check above: the foreign key
-        // refuses it, so say so as for any place not in the list.
-        Err(err) if todos::is_foreign_key_violation(&err) => {
-            let places = places::all(&pool).await.unwrap_or_default();
-            let shown = Shown {
-                places: &places,
-                ..shown
-            };
-            let refusal = Refusal {
-                field: "place",
-                message: "Pick a place from the list.",
-            };
-            let status = StatusCode::UNPROCESSABLE_ENTITY;
-            edit_page(&content, shown, &draft, Some(refusal), status)
-        }
+        // The place or kind was deleted after the check above: the foreign
+        // key refuses it, so say so as for any not in the lists (now read
+        // again).
+        Err(err) if todos::is_foreign_key_violation(&err) => match read(&pool, id).await {
+            Ok(Some(loaded)) => {
+                let refusal = Refusal {
+                    field: "place",
+                    message: "Pick a place from the list.",
+                };
+                let status = StatusCode::UNPROCESSABLE_ENTITY;
+                edit_page(
+                    &content,
+                    &loaded,
+                    SubForm::Idle,
+                    &draft,
+                    Some(refusal),
+                    status,
+                )
+            }
+            Ok(None) => gone(&content),
+            Err(err) => unavailable(&content, &err),
+        },
         Err(err) => unavailable(&content, &err),
     }
 }
@@ -161,29 +165,28 @@ fn back_to(todo: &Todo) -> String {
         .map_or_else(|| "/todos".to_owned(), |p| format!("/todos?open={p}"))
 }
 
-// The todo, its sub-tasks, the places to pick from and the titles to
-// suggest; None if it's gone.
-async fn read(
-    pool: &SqlitePool,
-    id: i64,
-) -> Result<Option<(Todo, Vec<Todo>, Vec<Place>, Vec<String>)>, sqlx::Error> {
+// What the page shows: the todo, its sub-tasks, the places and kinds to
+// pick from, and the titles to suggest (`todos::suggestions`).
+struct Loaded {
+    todo: Todo,
+    subs: Vec<Todo>,
+    places: Vec<Place>,
+    kinds: Vec<Kind>,
+    titles: Vec<String>,
+}
+
+// None if it's gone.
+async fn read(pool: &SqlitePool, id: i64) -> Result<Option<Loaded>, sqlx::Error> {
     let Some(todo) = todos::find(pool, id).await? else {
         return Ok(None);
     };
-    let subs = todos::subtasks(pool, id).await?;
-    let places = places::all(pool).await?;
-    Ok(Some((todo, subs, places, todos::suggestions(pool).await?)))
-}
-
-// What the page shows besides the draft.
-#[derive(Clone, Copy)]
-struct Shown<'a> {
-    todo: &'a Todo,
-    subs: &'a [Todo],
-    places: &'a [Place],
-    // Titles to suggest (`todos::suggestions`).
-    titles: &'a [String],
-    adding: SubForm<'a>,
+    Ok(Some(Loaded {
+        todo,
+        subs: todos::subtasks(pool, id).await?,
+        places: places::all(pool).await?,
+        kinds: kinds::all(pool).await?,
+        titles: todos::suggestions(pool).await?,
+    }))
 }
 
 // The sub-task form: as is, focused (after adding one), or refused.
@@ -199,25 +202,25 @@ enum SubForm<'a> {
 
 fn edit_page(
     content: &SiteContent,
-    shown: Shown<'_>,
+    loaded: &Loaded,
+    adding: SubForm<'_>,
     draft: &Draft,
     problem: Option<Refusal>,
     status: StatusCode,
 ) -> Response {
-    let Shown {
+    let Loaded {
         todo,
         subs,
         places,
+        kinds,
         titles,
-        adding,
-    } = shown;
+    } = loaded;
     let (sub_title, sub_problem) = match adding {
         SubForm::Refused { title, message } => (title, Some(message)),
         _ => ("", None),
     };
     let id = todo.id;
     let back = back_to(todo);
-    let place_refused = problem.filter(|p| p.field == "place");
     let parent = todo.parent_id.zip(todo.parent.as_deref());
     let body = html! {
         h1 { "Edit todo" }
@@ -232,25 +235,7 @@ fn edit_page(
         form method="post" action=(format!("/todos/{id}/edit")) {
             // The cursor in the title, unless it's adding sub-tasks.
             (todos::fields("Todo", draft, problem, matches!(adding, SubForm::Idle)))
-            label for="place" { "Place (optional)" }
-            select id="place" name="place"
-                autofocus[place_refused.is_some()]
-                aria-invalid=[place_refused.map(|_| "true")]
-                aria-describedby=[place_refused.map(|_| "place-error")] {
-                option value="" {
-                    @match parent {
-                        Some((_, parent)) => {
-                            "Same as " (parent) " ("
-                            (todo.parent_place.as_deref().unwrap_or("no place")) ")"
-                        },
-                        None => "No place",
-                    }
-                }
-                @for place in places {
-                    @let value = place.id.to_string();
-                    option value=(value) selected[draft.place.trim() == value] { (place.name) }
-                }
-            }
+            (where_picker(todo, places, kinds, draft, problem))
             p { a href="/places" { "Add or change places" } }
             button { "Save" }
             " "
@@ -293,6 +278,57 @@ fn edit_page(
         title => format!("Edit: {title}"),
     };
     (status, Html(page(&title, &body, content))).into_response()
+}
+
+// The "Where" picker: no place (for a sub-task, "Same as" its parent's),
+// a place, or a kind of place (any place of it).
+fn where_picker(
+    todo: &Todo,
+    places: &[Place],
+    kinds: &[Kind],
+    draft: &Draft,
+    problem: Option<Refusal>,
+) -> Markup {
+    let place_refused = problem.filter(|p| p.field == "place");
+    let parent = todo.parent.as_deref();
+    // A sub-task's "same as": its parent's place, kind, or neither.
+    let parent_at = todo
+        .parent_place
+        .clone()
+        .or_else(|| todo.parent_kind.as_ref().map(|kind| format!("any {kind}")))
+        .unwrap_or_else(|| "no place".to_owned());
+    let chosen = draft.place.trim();
+    html! {
+            // A place, or a kind of place (any place of it), or neither.
+            label for="place" { "Where (optional)" }
+            select id="place" name="place"
+                autofocus[place_refused.is_some()]
+                aria-invalid=[place_refused.map(|_| "true")]
+                aria-describedby=[place_refused.map(|_| "place-error")] {
+                option value="" {
+                    @match parent {
+                        Some(parent) => { "Same as " (parent) " (" (parent_at) ")" },
+                        None => "No place",
+                    }
+                }
+                @if !places.is_empty() {
+                    optgroup label="Places" {
+                        @for place in places {
+                            @let value = format!("place:{}", place.id);
+                            option value=(value) selected[chosen == value] { (place.name) }
+                        }
+                    }
+                }
+                @if !kinds.is_empty() {
+                    optgroup label="Kinds of place" {
+                        @for kind in kinds {
+                            @let value = format!("kind:{}", kind.id);
+                            option value=(value) selected[chosen == value] { "any " (kind.name) }
+                        }
+                    }
+                }
+            }
+    }
 }
 
 // A todo deleted meanwhile (elsewhere, or over SSH).

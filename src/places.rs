@@ -16,6 +16,7 @@ use sherwood::{SiteContent, page};
 use sqlx::SqlitePool;
 
 use crate::geocode::{self, Found, Geocoder};
+use crate::kinds::{self, Kind};
 use crate::todos::{self, Refusal, TextProblem, Todo};
 
 #[derive(sqlx::FromRow)]
@@ -34,6 +35,28 @@ pub struct Place {
 pub struct Draft {
     name: String,
     address: String,
+    // The edit page's: the kinds ticked, and a new one's name (empty for
+    // none). Read from the form's pairs, as `kinds` repeats.
+    #[serde(skip)]
+    kinds: Vec<i64>,
+    #[serde(skip)]
+    new_kind: String,
+}
+
+impl Draft {
+    fn from_pairs(pairs: Vec<(String, String)>) -> Self {
+        let mut draft = Self::default();
+        for (key, value) in pairs {
+            match key.as_str() {
+                "name" => draft.name = value,
+                "address" => draft.address = value,
+                "kinds" => draft.kinds.extend(value.trim().parse::<i64>().ok()),
+                "new_kind" => draft.new_kind = value,
+                _ => {}
+            }
+        }
+        draft
+    }
 }
 
 // Every place, by name.
@@ -131,15 +154,22 @@ pub async fn edit(
     content: SiteContent,
     Path(id): Path<i64>,
 ) -> Response {
-    match find(&pool, id).await {
-        Ok(Some(place)) => {
+    let read = async {
+        let place = find(&pool, id).await?;
+        let kinds = (kinds::all(&pool).await?, kinds::of_place(&pool, id).await?);
+        Ok::<_, sqlx::Error>((place, kinds))
+    };
+    match read.await {
+        Ok((Some(place), (all_kinds, its_kinds))) => {
             let draft = Draft {
                 name: place.name,
                 address: place.address.unwrap_or_default(),
+                kinds: its_kinds,
+                new_kind: String::new(),
             };
-            edit_page(&content, id, &draft, None, StatusCode::OK)
+            edit_page(&content, id, &draft, &all_kinds, None, StatusCode::OK)
         }
-        Ok(None) => gone(&content),
+        Ok((None, _)) => gone(&content),
         Err(err) => unavailable(&content, &err),
     }
 }
@@ -149,17 +179,32 @@ pub async fn save(
     State(pool): State<SqlitePool>,
     content: SiteContent,
     Path(id): Path<i64>,
-    Form(draft): Form<Draft>,
+    Form(pairs): Form<Vec<(String, String)>>,
 ) -> Response {
-    let (name, address) = match check(&draft) {
+    let draft = Draft::from_pairs(pairs);
+    let all_kinds = match kinds::all(&pool).await {
+        Ok(all_kinds) => all_kinds,
+        Err(err) => return unavailable(&content, &err),
+    };
+    // A new kind's name, if one's given.
+    let new_kind = match draft.new_kind.trim() {
+        "" => Ok(None),
+        name => kinds::check(name, "new_kind").map(Some),
+    };
+    let (name, address, new_kind) = match check(&draft).and_then(|(n, a)| Ok((n, a, new_kind?))) {
         Ok(checked) => checked,
         Err(refusal) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
-            return edit_page(&content, id, &draft, Some(refusal), status);
+            return edit_page(&content, id, &draft, &all_kinds, Some(refusal), status);
         }
     };
     // A new address forgets the old point (the right-hand sides read the
     // row as it was); RETURNING says whether it's still located.
+    // The place and its kinds together, or neither.
+    let mut tx = match pool.begin_with("BEGIN IMMEDIATE").await {
+        Ok(tx) => tx,
+        Err(err) => return unavailable(&content, &err),
+    };
     let saved: Result<Option<Option<f64>>, _> = sqlx::query_scalar(
         "UPDATE places SET name = ?1, address = ?2,
              lat = CASE WHEN address IS ?2 THEN lat END,
@@ -169,18 +214,29 @@ pub async fn save(
     .bind(&name)
     .bind(&address)
     .bind(id)
-    .fetch_optional(&pool)
+    .fetch_optional(&mut *tx)
     .await;
-    match saved {
-        // An address not yet located (new, or not found before): try.
-        Ok(Some(None)) if address.is_some() => Redirect::to(&locate_url(id)).into_response(),
-        Ok(Some(_)) => Redirect::to("/places").into_response(),
-        Ok(None) => gone(&content),
+    let located = match saved {
+        Ok(Some(lat)) => lat.is_some(),
+        Ok(None) => return gone(&content),
         Err(err) if is_duplicate(&err) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
-            edit_page(&content, id, &draft, Some(DUPLICATE), status)
+            return edit_page(&content, id, &draft, &all_kinds, Some(DUPLICATE), status);
         }
-        Err(err) => unavailable(&content, &err),
+        Err(err) => return unavailable(&content, &err),
+    };
+    let kinds = kinds::set_for_place(&mut tx, id, &draft.kinds, new_kind.as_deref()).await;
+    if let Err(err) = match kinds {
+        Ok(()) => tx.commit().await,
+        Err(err) => Err(err),
+    } {
+        return unavailable(&content, &err);
+    }
+    // An address not yet located (new, or not found before): try.
+    if address.is_some() && !located {
+        Redirect::to(&locate_url(id)).into_response()
+    } else {
+        Redirect::to("/places").into_response()
     }
 }
 
@@ -355,8 +411,12 @@ async fn places_page(
     draft: &Draft,
     problem: Option<Refusal>,
 ) -> Response {
-    let read = async { Ok::<_, sqlx::Error>((all(pool).await?, todos::todos(pool).await?)) };
-    let (places, todos) = match read.await {
+    let read = async {
+        let places = all(pool).await?;
+        let todos = todos::todos(pool).await?;
+        Ok::<_, sqlx::Error>((places, todos, kinds::with_places(pool).await?))
+    };
+    let (places, todos, kinds) = match read.await {
         Ok(read) => read,
         Err(err) => return unavailable(content, &err),
     };
@@ -408,6 +468,7 @@ async fn places_page(
                     }
                 }
             }
+            (kinds::section(&kinds))
             (credit())
         }
     };
@@ -418,14 +479,38 @@ fn edit_page(
     content: &SiteContent,
     id: i64,
     draft: &Draft,
+    all_kinds: &[Kind],
     problem: Option<Refusal>,
     status: StatusCode,
 ) -> Response {
     let action = |verb: &str| format!("/places/{id}/{verb}");
+    let new_refused = problem.filter(|p| p.field == "new_kind");
     let body = html! {
         h1 { "Edit place" }
         form method="post" action=(action("edit")) {
-            (fields("Name", draft, problem, true))
+            (fields("Name", draft, problem, new_refused.is_none()))
+            // What kinds of place it is ("supermarket"), so todos at a kind
+            // count here.
+            fieldset {
+                legend { "Kinds (optional)" }
+                @for kind in all_kinds {
+                    @let input = format!("kind-{}", kind.id);
+                    div {
+                        input type="checkbox" id=(input) name="kinds" value=(kind.id)
+                            checked[draft.kinds.contains(&kind.id)];
+                        label for=(input) { (kind.name) }
+                    }
+                }
+                @if let Some(problem) = new_refused {
+                    div id="new_kind-error" role="alert" { ul { li { (problem.message) } } }
+                }
+                label for="new_kind" { "New kind" }
+                input id="new_kind" name="new_kind" value=(draft.new_kind) autocomplete="off"
+                    placeholder="supermarket"
+                    autofocus[new_refused.is_some()]
+                    aria-invalid=[new_refused.map(|_| "true")]
+                    aria-describedby=[new_refused.map(|_| "new_kind-error")];
+            }
             button { "Save" }
             " "
             a href="/places" { "Cancel" }
@@ -449,7 +534,8 @@ fn fields(name_label: &str, draft: &Draft, problem: Option<Refusal>, focus: bool
     let refused = |field: &str| problem.filter(|p| p.field == field).map(|p| p.field);
     let focused = |field: &str| focus && problem.map_or("name", |p| p.field) == field;
     html! {
-        @if let Some(problem) = problem {
+        // A new kind's is shown at its own field, in the kinds fieldset.
+        @if let Some(problem) = problem.filter(|p| p.field != "new_kind") {
             div id=(format!("{}-error", problem.field)) role="alert" {
                 ul { li { (problem.message) } }
             }

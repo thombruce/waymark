@@ -20,6 +20,7 @@ mod calendar;
 mod dates;
 mod edit;
 mod geocode;
+mod kinds;
 mod map;
 mod places;
 mod terminal;
@@ -46,6 +47,8 @@ fn site(pool: SqlitePool, geocoder: Option<geocode::Geocoder>) -> Site<SqlitePoo
             get(places::locate).post(places::pick),
         )
         .route("/places/{id}/delete", post(places::delete))
+        .route("/kinds/{id}/edit", get(kinds::edit).post(kinds::save))
+        .route("/kinds/{id}/delete", post(kinds::delete))
         .route("/todos/order", post(todos::order))
         .route("/todos/{id}/edit", get(edit::form).post(edit::save))
         .route("/todos/{id}/subtasks", post(todos::add_subtask))
@@ -793,14 +796,14 @@ mod tests {
             "{form}"
         );
         assert!(
-            form.contains(r#"<option value="1">Tesco Kendal</option>"#),
+            form.contains(r#"<optgroup label="Places"><option value="place:2">Home</option><option value="place:1">Tesco Kendal</option></optgroup>"#),
             "{form}"
         );
         let res = app
             .clone()
             .oneshot(post(
                 "/todos/1/edit",
-                "title=Milk&due=2099-10-01&place=1",
+                "title=Milk&due=2099-10-01&place=place%3A1",
                 false,
             )?)
             .await?;
@@ -816,14 +819,18 @@ mod tests {
         );
         let form = body_string(app.clone().oneshot(get("/todos/1/edit")?).await?).await?;
         assert!(
-            form.contains(r#"<option value="1" selected>Tesco Kendal</option>"#),
+            form.contains(r#"<option value="place:1" selected>Tesco Kendal</option>"#),
             "{form}"
         );
 
         // A place that isn't in the list is refused.
         let res = app
             .clone()
-            .oneshot(post("/todos/1/edit", "title=Milk&due=&place=99", false)?)
+            .oneshot(post(
+                "/todos/1/edit",
+                "title=Milk&due=&place=place%3A99",
+                false,
+            )?)
             .await?;
         assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let form = body_string(res).await?;
@@ -1608,6 +1615,309 @@ mod tests {
             page.contains(r#"id="subtask" name="title" value="" required list="suggestions""#),
             "{page}"
         );
+        Ok(())
+    }
+
+    // Places Tesco (1) and Co-op (2), Tesco a supermarket (kind 1).
+    async fn kinded() -> Result<Router, BoxError> {
+        let app = test_app().await?;
+        for name in ["Tesco", "Co-op"] {
+            app.clone()
+                .oneshot(post("/places", &format!("name={name}&address="), false)?)
+                .await?;
+        }
+        let res = app
+            .clone()
+            .oneshot(post(
+                "/places/1/edit",
+                "name=Tesco&address=&new_kind=supermarket",
+                false,
+            )?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        Ok(app)
+    }
+
+    #[tokio::test]
+    async fn places_have_kinds() -> TestResult {
+        let app = kinded().await?;
+        // Ticked and new together; a new one named like an existing one,
+        // ignoring case, is that one.
+        app.clone()
+            .oneshot(post(
+                "/places/2/edit",
+                "name=Co-op&address=&kinds=1&new_kind=bakery",
+                false,
+            )?)
+            .await?;
+        app.clone()
+            .oneshot(post(
+                "/places/1/edit",
+                "name=Tesco&address=&kinds=1&new_kind=SUPERMARKET",
+                false,
+            )?)
+            .await?;
+        let page = body_string(app.clone().oneshot(get("/places")?).await?).await?;
+        assert!(page.contains(r#"<ul id="kinds"><li><a href="/kinds/2/edit">bakery</a> <span data-kind-places>Co-op</span></li><li><a href="/kinds/1/edit">supermarket</a> <span data-kind-places>Co-op, Tesco</span></li></ul>"#), "{page}");
+        let form = body_string(app.clone().oneshot(get("/places/2/edit")?).await?).await?;
+        assert!(form.contains(r#"<input type="checkbox" id="kind-1" name="kinds" value="1" checked><label for="kind-1">supermarket</label>"#), "{form}");
+        assert!(
+            form.contains(r#"<input type="checkbox" id="kind-2" name="kinds" value="2" checked>"#),
+            "{form}"
+        );
+
+        // Unticked, it's no longer one; unknown ids are ignored.
+        app.clone()
+            .oneshot(post(
+                "/places/1/edit",
+                "name=Tesco&address=&kinds=99",
+                false,
+            )?)
+            .await?;
+        let page = body_string(app.clone().oneshot(get("/places")?).await?).await?;
+        assert!(
+            page.contains("supermarket</a> <span data-kind-places>Co-op</span>"),
+            "{page}"
+        );
+
+        // A new kind's name is checked like any.
+        let res = app
+            .clone()
+            .oneshot(post(
+                "/places/1/edit",
+                "name=Tesco&address=&new_kind=%1B",
+                false,
+            )?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let form = body_string(res).await?;
+        assert!(
+            form.contains(r#"<div id="new_kind-error" role="alert">"#),
+            "{form}"
+        );
+        // At its field, in the fieldset, not above the name.
+        let (legend, error) = (form.find("<legend>"), form.find("new_kind-error\" role"));
+        assert!(legend.is_some() && legend < error, "{form}");
+        assert!(
+            form.contains(r#"autofocus aria-invalid="true" aria-describedby="new_kind-error""#),
+            "{form}"
+        );
+
+        // Renaming: to another kind's name is refused.
+        let res = app
+            .clone()
+            .oneshot(post("/kinds/2/edit", "name=Supermarket", false)?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            body_string(res)
+                .await?
+                .contains("You already have a kind with that name.")
+        );
+        app.clone()
+            .oneshot(post("/kinds/2/edit", "name=baker", false)?)
+            .await?;
+        // Deleting: places stop being it.
+        app.clone()
+            .oneshot(post("/kinds/1/delete", "", false)?)
+            .await?;
+        let page = body_string(app.clone().oneshot(get("/places")?).await?).await?;
+        assert!(page.contains(r#"<ul id="kinds"><li><a href="/kinds/2/edit">baker</a> <span data-kind-places>Co-op</span></li></ul>"#), "{page}");
+        let res = app.oneshot(get("/kinds/1/edit")?).await?;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn todos_can_be_at_a_kind_of_place() -> TestResult {
+        let app = kinded().await?;
+        app.clone()
+            .oneshot(post("/todos", "title=Milk&due=", false)?)
+            .await?;
+        // The picker offers places and kinds.
+        let form = body_string(app.clone().oneshot(get("/todos/1/edit")?).await?).await?;
+        assert!(form.contains(r#"<optgroup label="Kinds of place"><option value="kind:1">any supermarket</option></optgroup>"#), "{form}");
+        // At a kind: the row says so, and its checkbox is described by it.
+        let res = app
+            .clone()
+            .oneshot(post(
+                "/todos/1/edit",
+                "title=Milk&due=&place=kind%3A1",
+                false,
+            )?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+        assert!(
+            list.contains(r#"<span id="place-1" data-place>at any supermarket</span>"#),
+            "{list}"
+        );
+        assert!(list.contains(r#"aria-describedby="place-1""#), "{list}");
+        let form = body_string(app.clone().oneshot(get("/todos/1/edit")?).await?).await?;
+        assert!(
+            form.contains(r#"<option value="kind:1" selected>any supermarket</option>"#),
+            "{form}"
+        );
+        // A kind or place not in the lists, or nonsense, is refused.
+        for at in ["kind%3A99", "kind%3Ax", "shop%3A1", "1"] {
+            let form = format!("title=Milk&due=&place={at}");
+            let res = app
+                .clone()
+                .oneshot(post("/todos/1/edit", &form, false)?)
+                .await?;
+            assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{at}");
+        }
+        // A place instead: the kind goes (one or the other, never both).
+        app.clone()
+            .oneshot(post(
+                "/todos/1/edit",
+                "title=Milk&due=&place=place%3A2",
+                false,
+            )?)
+            .await?;
+        let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+        assert!(list.contains(">at Co-op</span>"), "{list}");
+
+        app.clone()
+            .oneshot(post(
+                "/todos/1/edit",
+                "title=Groceries&due=&place=kind%3A1",
+                false,
+            )?)
+            .await?;
+
+        // Deleting the kind leaves the todo without one.
+        app.clone()
+            .oneshot(post("/kinds/1/delete", "", false)?)
+            .await?;
+        let list = body_string(app.oneshot(get("/todos")?).await?).await?;
+        assert!(!list.contains("at any supermarket"), "{list}");
+        assert!(
+            list.contains(r#"<label for="done-1">Groceries</label><a href="/todos/1/edit""#),
+            "{list}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sub_tasks_take_their_parents_kind() -> TestResult {
+        let app = kinded().await?;
+        app.clone()
+            .oneshot(post("/todos", "title=Groceries&due=", false)?)
+            .await?;
+        // A sub-task takes its parent's kind, unless it has a place or kind
+        // of its own.
+        app.clone()
+            .oneshot(post(
+                "/todos/1/edit",
+                "title=Groceries&due=&place=kind%3A1",
+                false,
+            )?)
+            .await?;
+        app.clone()
+            .oneshot(post("/todos/1/subtasks", "title=Bread", false)?)
+            .await?;
+        let form = body_string(app.clone().oneshot(get("/todos/2/edit")?).await?).await?;
+        assert!(
+            form.contains(r#"<option value="">Same as Groceries (any supermarket)</option>"#),
+            "{form}"
+        );
+        app.clone()
+            .oneshot(post(
+                "/todos/2/edit",
+                "title=Bread&due=&place=place%3A2",
+                false,
+            )?)
+            .await?;
+        let page = body_string(app.clone().oneshot(get("/places")?).await?).await?;
+        assert!(page.contains(">Bread (Groceries)</a>"), "{page}");
+
+        // Its own kind overrides its parent's place: not listed at Tesco.
+        app.clone()
+            .oneshot(post(
+                "/todos/1/edit",
+                "title=Groceries&due=&place=place%3A1",
+                false,
+            )?)
+            .await?;
+        app.clone()
+            .oneshot(post(
+                "/todos/2/edit",
+                "title=Bread&due=&place=kind%3A1",
+                false,
+            )?)
+            .await?;
+        let page = body_string(app.clone().oneshot(get("/places")?).await?).await?;
+        assert!(
+            page.contains(">Groceries</a>") && !page.contains("Bread"),
+            "{page}"
+        );
+        app.clone()
+            .oneshot(post(
+                "/todos/1/edit",
+                "title=Groceries&due=&place=kind%3A1",
+                false,
+            )?)
+            .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn kinds_hold_through_a_refusal_and_never_join_a_place() -> TestResult {
+        let pool = connect("sqlite::memory:").await?;
+        let app = app_on(pool.clone()).await?;
+        for name in ["Tesco", "Co-op"] {
+            app.clone()
+                .oneshot(post("/places", &format!("name={name}&address="), false)?)
+                .await?;
+        }
+        app.clone()
+            .oneshot(post(
+                "/places/1/edit",
+                "name=Tesco&address=&new_kind=supermarket",
+                false,
+            )?)
+            .await?;
+        // A refused save (the name taken) keeps what was ticked and typed.
+        let res = app
+            .clone()
+            .oneshot(post(
+                "/places/2/edit",
+                "name=Tesco&address=&kinds=1&new_kind=bakery",
+                false,
+            )?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let form = body_string(res).await?;
+        assert!(
+            form.contains(r#"name="kinds" value="1" checked>"#),
+            "{form}"
+        );
+        assert!(form.contains(r#"name="new_kind" value="bakery""#), "{form}");
+
+        // The database refuses a todo at both a place and a kind.
+        crate::todos::insert(&pool, "Milk", None).await?;
+        let both = sqlx::query("UPDATE todos SET place_id = 1, kind_id = 1 WHERE id = 1")
+            .execute(&pool)
+            .await;
+        assert!(both.is_err(), "{both:?}");
+
+        // On the map, a sub-task with a kind of its own isn't pinned at its
+        // parent's place.
+        sqlx::query("UPDATE places SET lat = 54.3, lon = -2.7 WHERE id = 1")
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE todos SET title = 'Groceries', place_id = 1 WHERE id = 1")
+            .execute(&pool)
+            .await?;
+        crate::todos::insert_subtask(&pool, 1, "Bread").await?;
+        crate::todos::insert_subtask(&pool, 1, "Cake").await?;
+        sqlx::query("UPDATE todos SET kind_id = 1 WHERE id = 3")
+            .execute(&pool)
+            .await?;
+        let page = body_string(app.oneshot(get("/map")?).await?).await?;
+        assert!(page.contains(">Bread (Groceries)</a>"), "{page}");
+        assert!(!page.contains("Cake"), "{page}");
         Ok(())
     }
 }
