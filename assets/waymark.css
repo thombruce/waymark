@@ -49,8 +49,13 @@ main > form {
   color: var(--color-muted);
 }
 
-/* Sub-tasks: under the row, indented to its title, "2 of 5 done" quiet. */
+/* Sub-tasks: a <details> after the title. Where ::details-content works,
+   the details box goes (display: contents), so its summary, "2 of 5 done",
+   sits in the row beside the title and its contents take a line of their
+   own below the row's controls (order: 1). Elsewhere the whole details
+   drops below the row instead. */
 #todos li > details {
+  order: 1;
   flex-basis: 100%;
   margin: 0 0 var(--gutter-xs) var(--gutter-lg);
 }
@@ -58,7 +63,62 @@ main > form {
 #todos li > details > summary {
   font-size: var(--font-size-sm);
   color: var(--color-muted);
+  white-space: nowrap;
   cursor: pointer;
+}
+
+@supports selector(::details-content) {
+  #todos li > details {
+    display: contents;
+  }
+
+  /* Drizzle's details box, on the contents: drawn only when open, as the
+     closed contents keep their box (hidden, not removed). */
+  #todos li > details::details-content {
+    order: 1;
+  }
+
+  #todos li > details[open]::details-content {
+    flex-basis: 100%;
+    margin: 0 0 var(--gutter-xs) var(--gutter-lg);
+    padding: var(--gutter-sm) var(--gutter-md);
+    background: var(--color-surface);
+    border: var(--border-width-thin) var(--border-style) var(--color-border);
+    border-radius: var(--radius);
+  }
+
+  #todos li > details > summary {
+    padding: 0;
+  }
+}
+
+/* Phones: a row's details (its sub-task count, place, date) take a second
+   line under the title (a zero-height break before them, order 1), so the
+   first keeps the checkbox, title and controls; the open sub-tasks follow
+   (order 2). Indented to the title. */
+@media (width < 36rem) {
+  #todos li:has(> details, > [data-place], > [data-due])::before {
+    content: "";
+    order: 1;
+    flex-basis: 100%;
+  }
+
+  #todos li > details > summary,
+  #todos li > [data-place],
+  #todos li > [data-due] {
+    order: 1;
+  }
+
+  #todos li > label + details > summary,
+  #todos li > label + [data-place],
+  #todos li > label + [data-due] {
+    margin-left: var(--gutter-lg);
+  }
+
+  #todos li > details,
+  #todos li > details::details-content {
+    order: 2;
+  }
 }
 
 #todos li > details > form {

@@ -848,9 +848,9 @@ pub fn fields(title_label: &str, draft: &Draft, problem: Option<Refusal>, focus:
 // its own form, so it works without JS; htmx swaps the list (moves,
 // delete). Controls have ids so htmx keeps focus on the one used.
 //
-// A todo with sub-tasks ends in a <details>: "2 of 5 done", then the
-// sub-tasks (rows like this, minus the drag handle for now) and a form to
-// add one. A sub-task's actions answer with its parent's item, so they
+// A todo with sub-tasks has a <details> after its title: "2 of 5 done" in
+// the row, then, below it, the sub-tasks (rows like this, minus the drag
+// handle for now) and a form to add one. A sub-task's actions answer with its parent's item, so they
 // target that.
 fn item(todo: &Todo, subs: &[&Todo], open: Open<'_>, content: &SiteContent, today: Date) -> Markup {
     let action = |verb: &str| format!("/todos/{}/{verb}", todo.id);
@@ -883,6 +883,11 @@ fn item(todo: &Todo, subs: &[&Todo], open: Open<'_>, content: &SiteContent, toda
                 noscript { button aria-label=(format!("Save: {}", todo.title)) { "Save" } }
             }
             label for=(checkbox) { (todo.title) }
+            // Right after the title: its summary ("2 of 5 done") sits in the
+            // row, its contents drop below (waymark.css).
+            @if !subs.is_empty() || !matches!(open, Open::No) {
+                (subtask_list(todo, subs, open, content, today))
+            }
             @if let Some(place) = &todo.place {
                 span id=(format!("place-{}", todo.id)) data-place { "at " (place) }
             }
@@ -918,9 +923,6 @@ fn item(todo: &Todo, subs: &[&Todo], open: Open<'_>, content: &SiteContent, toda
                 button id=(format!("delete-{}", todo.id)) aria-label=(delete_label) {
                     (icon(content, "trash-2"))
                 }
-            }
-            @if !subs.is_empty() || !matches!(open, Open::No) {
-                (subtask_list(todo, subs, open, content, today))
             }
         }
     }
