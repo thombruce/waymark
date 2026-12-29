@@ -200,6 +200,11 @@ pub async fn save(
     };
     // A new address forgets the old point (the right-hand sides read the
     // row as it was); RETURNING says whether it's still located.
+    // The place and its kinds together, or neither.
+    let mut tx = match pool.begin_with("BEGIN IMMEDIATE").await {
+        Ok(tx) => tx,
+        Err(err) => return unavailable(&content, &err),
+    };
     let saved: Result<Option<Option<f64>>, _> = sqlx::query_scalar(
         "UPDATE places SET name = ?1, address = ?2,
              lat = CASE WHEN address IS ?2 THEN lat END,
@@ -209,7 +214,7 @@ pub async fn save(
     .bind(&name)
     .bind(&address)
     .bind(id)
-    .fetch_optional(&pool)
+    .fetch_optional(&mut *tx)
     .await;
     let located = match saved {
         Ok(Some(lat)) => lat.is_some(),
@@ -220,7 +225,11 @@ pub async fn save(
         }
         Err(err) => return unavailable(&content, &err),
     };
-    if let Err(err) = kinds::set_for_place(&pool, id, &draft.kinds, new_kind.as_deref()).await {
+    let kinds = kinds::set_for_place(&mut tx, id, &draft.kinds, new_kind.as_deref()).await;
+    if let Err(err) = match kinds {
+        Ok(()) => tx.commit().await,
+        Err(err) => Err(err),
+    } {
         return unavailable(&content, &err);
     }
     // An address not yet located (new, or not found before): try.
@@ -492,6 +501,9 @@ fn edit_page(
                         label for=(input) { (kind.name) }
                     }
                 }
+                @if let Some(problem) = new_refused {
+                    div id="new_kind-error" role="alert" { ul { li { (problem.message) } } }
+                }
                 label for="new_kind" { "New kind" }
                 input id="new_kind" name="new_kind" value=(draft.new_kind) autocomplete="off"
                     placeholder="supermarket"
@@ -522,7 +534,8 @@ fn fields(name_label: &str, draft: &Draft, problem: Option<Refusal>, focus: bool
     let refused = |field: &str| problem.filter(|p| p.field == field).map(|p| p.field);
     let focused = |field: &str| focus && problem.map_or("name", |p| p.field) == field;
     html! {
-        @if let Some(problem) = problem {
+        // A new kind's is shown at its own field, in the kinds fieldset.
+        @if let Some(problem) = problem.filter(|p| p.field != "new_kind") {
             div id=(format!("{}-error", problem.field)) role="alert" {
                 ul { li { (problem.message) } }
             }

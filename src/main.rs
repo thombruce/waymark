@@ -1695,6 +1695,9 @@ mod tests {
             form.contains(r#"<div id="new_kind-error" role="alert">"#),
             "{form}"
         );
+        // At its field, in the fieldset, not above the name.
+        let (legend, error) = (form.find("<legend>"), form.find("new_kind-error\" role"));
+        assert!(legend.is_some() && legend < error, "{form}");
         assert!(
             form.contains(r#"autofocus aria-invalid="true" aria-describedby="new_kind-error""#),
             "{form}"
@@ -1856,6 +1859,65 @@ mod tests {
                 false,
             )?)
             .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn kinds_hold_through_a_refusal_and_never_join_a_place() -> TestResult {
+        let pool = connect("sqlite::memory:").await?;
+        let app = app_on(pool.clone()).await?;
+        for name in ["Tesco", "Co-op"] {
+            app.clone()
+                .oneshot(post("/places", &format!("name={name}&address="), false)?)
+                .await?;
+        }
+        app.clone()
+            .oneshot(post(
+                "/places/1/edit",
+                "name=Tesco&address=&new_kind=supermarket",
+                false,
+            )?)
+            .await?;
+        // A refused save (the name taken) keeps what was ticked and typed.
+        let res = app
+            .clone()
+            .oneshot(post(
+                "/places/2/edit",
+                "name=Tesco&address=&kinds=1&new_kind=bakery",
+                false,
+            )?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let form = body_string(res).await?;
+        assert!(
+            form.contains(r#"name="kinds" value="1" checked>"#),
+            "{form}"
+        );
+        assert!(form.contains(r#"name="new_kind" value="bakery""#), "{form}");
+
+        // The database refuses a todo at both a place and a kind.
+        crate::todos::insert(&pool, "Milk", None).await?;
+        let both = sqlx::query("UPDATE todos SET place_id = 1, kind_id = 1 WHERE id = 1")
+            .execute(&pool)
+            .await;
+        assert!(both.is_err(), "{both:?}");
+
+        // On the map, a sub-task with a kind of its own isn't pinned at its
+        // parent's place.
+        sqlx::query("UPDATE places SET lat = 54.3, lon = -2.7 WHERE id = 1")
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE todos SET title = 'Groceries', place_id = 1 WHERE id = 1")
+            .execute(&pool)
+            .await?;
+        crate::todos::insert_subtask(&pool, 1, "Bread").await?;
+        crate::todos::insert_subtask(&pool, 1, "Cake").await?;
+        sqlx::query("UPDATE todos SET kind_id = 1 WHERE id = 3")
+            .execute(&pool)
+            .await?;
+        let page = body_string(app.oneshot(get("/map")?).await?).await?;
+        assert!(page.contains(">Bread (Groceries)</a>"), "{page}");
+        assert!(!page.contains("Cake"), "{page}");
         Ok(())
     }
 }

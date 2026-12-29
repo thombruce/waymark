@@ -16,6 +16,7 @@ CREATE TABLE place_kinds (
     PRIMARY KEY (place_id, kind_id)
 );
 
--- At a kind: a todo has a place or a kind (the app keeps it to one), or
+-- At a kind: a todo has a place or a kind, never both (the CHECK), or
 -- neither. A kind deleted leaves its todos without one.
-ALTER TABLE todos ADD COLUMN kind_id INTEGER REFERENCES kinds(id) ON DELETE SET NULL;
+ALTER TABLE todos ADD COLUMN kind_id INTEGER REFERENCES kinds(id) ON DELETE SET NULL
+    CHECK (kind_id IS NULL OR place_id IS NULL);

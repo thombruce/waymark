@@ -9,7 +9,7 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use maud::{Markup, html};
 use serde::Deserialize;
 use sherwood::{SiteContent, page};
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 
 use crate::todos::{self, Refusal, TextProblem};
 
@@ -58,14 +58,14 @@ pub async fn with_places(pool: &SqlitePool) -> Result<Vec<(Kind, Vec<String>)>, 
 }
 
 // Make a place exactly these kinds (unknown ids ignored), plus a new one by
-// name, created unless a kind already has that name (ignoring case).
+// name, created unless a kind already has that name (ignoring case). On the
+// caller's transaction, so it saves with the rest of the place or not at all.
 pub async fn set_for_place(
-    pool: &SqlitePool,
+    tx: &mut SqliteConnection,
     place: i64,
     kinds: &[i64],
     new: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query("DELETE FROM place_kinds WHERE place_id = ?")
         .bind(place)
         .execute(&mut *tx)
@@ -93,7 +93,7 @@ pub async fn set_for_place(
         .execute(&mut *tx)
         .await?;
     }
-    tx.commit().await
+    Ok(())
 }
 
 // A kind's name, cleaned, or why not. `field` is the input it came from.
@@ -200,7 +200,7 @@ pub async fn save(
 }
 
 // POST /kinds/{id}/delete — places stop being it; its todos stay, without
-// a place (ON DELETE CASCADE and SET NULL).
+// a kind (ON DELETE CASCADE and SET NULL).
 pub async fn delete(
     State(pool): State<SqlitePool>,
     content: SiteContent,
@@ -241,7 +241,7 @@ fn edit_page(
         form method="post" action=(action("delete")) {
             button aria-describedby="delete-note" { "Delete this kind" }
             " "
-            span id="delete-note" { "Places stop being it; its todos stay, without a place." }
+            span id="delete-note" { "Places stop being it; its todos stay, without a kind." }
         }
     };
     let title = match name.trim() {
