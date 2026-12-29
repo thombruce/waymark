@@ -59,6 +59,10 @@ fn line(todo: &Todo, subs: &[&Todo], today: Date) -> Line<'static> {
             line.push_str(", overdue");
         }
     }
+    if let Some(rule) = todo.repeat() {
+        line.push_str(" · ↻ ");
+        line.push_str(&rule.label());
+    }
     if !subs.is_empty() {
         let done = subs.iter().filter(|sub| sub.done).count();
         line.push_str(" · ");
@@ -382,6 +386,34 @@ mod tests {
             .execute(&pool)
             .await?;
         assert_eq!(lines(&pool).await?, ["#1 ☐ Milk · at any supermarket"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_terminal_ticks_repeating_todos_into_their_next() -> TestResult {
+        let pool = crate::connect("sqlite::memory:").await?;
+        crate::todos::insert(&pool, "Water the plants", None).await?;
+        sqlx::query(
+            "UPDATE todos SET repeat_every = 1, repeat_unit = 'week', repeat_from = 'done'",
+        )
+        .execute(&pool)
+        .await?;
+        assert_eq!(
+            lines(&pool).await?,
+            ["#1 ☐ Water the plants · ↻ a week after done"]
+        );
+        assert!(matches!(
+            done(pool.clone(), "1".to_owned()).await?,
+            Outcome::Done
+        ));
+        let lines = lines(&pool).await?;
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines
+                .first()
+                .is_some_and(|l| l.starts_with("#2 ☐ Water the plants · ")),
+            "{lines:?}"
+        );
         Ok(())
     }
 
