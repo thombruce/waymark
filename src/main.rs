@@ -595,7 +595,7 @@ mod tests {
             "{form}"
         );
         assert!(
-            form.contains(r#"value="Milk" required autofocus"#),
+            form.contains(r#"value="Milk" required list="suggestions" autofocus"#),
             "{form}"
         );
         assert!(form.contains(r#"type="date" value="2099-10-01""#), "{form}");
@@ -1560,6 +1560,54 @@ mod tests {
             "{page}"
         );
         assert_eq!(titles(&app).await?, ["Post", "Groceries", "Bread", "Milk"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn titles_already_used_are_suggested() -> TestResult {
+        let app = groceries().await?;
+        // Every title still kept, done or open, is suggested (a deleted
+        // one goes with its todo); "MILK" is Milk's latest spelling.
+        app.clone()
+            .oneshot(post("/todos/4/delete", "", false)?)
+            .await?;
+        app.clone()
+            .oneshot(post("/todos/1/subtasks", "title=MILK", false)?)
+            .await?;
+        let list = body_string(app.clone().oneshot(get("/todos?open=1")?).await?).await?;
+        assert!(list.contains(r#"<section id="todos"><datalist id="suggestions"><option value="MILK"></option><option value="Bread"></option><option value="Pick up groceries"></option></datalist>"#), "{list}");
+        // The add fields name it: the new todo's, and a todo's sub-tasks'.
+        assert!(
+            list.contains(r#"id="title" name="title" value="" required list="suggestions""#),
+            "{list}"
+        );
+        assert!(
+            list.contains(r#"id="subtask-1" name="title" value="" required list="suggestions""#),
+            "{list}"
+        );
+        // A row's answer brings it too, out of band, so a sub-task just
+        // added is suggested at once.
+        let res = app
+            .clone()
+            .oneshot(post("/todos/1/subtasks", "title=Oat+milk", true)?)
+            .await?;
+        let item = body_string(res).await?;
+        assert!(
+            item.contains(
+                r#"<datalist id="suggestions" hx-swap-oob="true"><option value="Oat milk">"#
+            ),
+            "{item}"
+        );
+        // As does the edit page, which has it too.
+        let page = body_string(app.oneshot(get("/todos/1/edit")?).await?).await?;
+        assert!(
+            page.contains(r#"<datalist id="suggestions"><option value="Oat milk"></option><option value="MILK">"#),
+            "{page}"
+        );
+        assert!(
+            page.contains(r#"id="subtask" name="title" value="" required list="suggestions""#),
+            "{page}"
+        );
         Ok(())
     }
 }
