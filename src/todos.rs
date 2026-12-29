@@ -1008,7 +1008,8 @@ pub async fn tagged(pool: &SqlitePool, tag: i64) -> Result<Vec<Todo>, sqlx::Erro
 // A saved view's todos, current, in list order: with any of its tags (or
 // their todo's), or every todo if it has none; due as its filter says (by
 // their own date or their todo's: today or before, by `week_end`, or
-// undated); done ones too unless it hides them.
+// undated); done ones too unless it hides them (and, by date, only those
+// done today).
 pub async fn in_view(
     pool: &SqlitePool,
     view: i64,
@@ -1027,6 +1028,9 @@ pub async fn in_view(
              WHEN 'undated' THEN COALESCE(t.due, pt.due) IS NULL
              ELSE 1 END
          AND (?5 = 'sink' OR NOT t.done)
+         -- By date, done ones only if done today: today's progress, not
+         -- every dated todo ever ticked.
+         AND (?2 NOT IN ('soon', 'week') OR NOT t.done OR t.done_on = ?3)
          AND ",
         current!(),
         " ORDER BY COALESCE(pt.position, t.position), t.parent_id IS NOT NULL, t.position, t.id"

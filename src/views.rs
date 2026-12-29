@@ -1,3 +1,7 @@
+// ponytail: nothing deletes tags yet. When something does, it must deal
+// with views using them first (refuse, or say so): `view_tags` cascades, so
+// a view whose tags all go would quietly show everything.
+//
 // Saved views at /views: a name, a filter (tags, any of, a todo's todo's
 // counting; when it's due) and how done todos show (last, or hidden). Each
 // view's page is a checklist of its todos (`checklist`): ticked there, not
@@ -306,7 +310,17 @@ pub async fn tick(
 ) -> Response {
     let view = match find(&pool, id).await {
         Ok(Some(view)) => view,
-        Ok(None) => return gone(&content),
+        Ok(None) => {
+            let back = ("/views", "Back to views");
+            return checklist::gone(&hx, &content, "That view is gone.", back);
+        }
+        Err(err) => return checklist::failed(&hx, &content, &err),
+    };
+    // Its todos before the tick, in order: if the tick takes one away (done
+    // ones hidden), the cursor goes to the next still there (else the one
+    // before), not to nowhere.
+    let before = match todos_of(&pool, &view).await {
+        Ok(todos) => todos.iter().map(|todo| todo.id).collect::<Vec<_>>(),
         Err(err) => return checklist::failed(&hx, &content, &err),
     };
     if let Err(err) = checklist::apply(&pool, &form).await {
@@ -317,10 +331,31 @@ pub async fn tick(
     }
     match todos_of(&pool, &view).await {
         Ok(todos) => {
-            Html(checklist::contents(&content, &tick_url(id), &todos).into_string()).into_response()
+            let focus = form
+                .todo()
+                .and_then(|ticked| next_focus(&before, &todos, ticked));
+            let list = checklist::contents(&content, &tick_url(id), &todos, focus);
+            Html(list.into_string()).into_response()
         }
         Err(err) => checklist::failed(&hx, &content, &err),
     }
+}
+
+// Where the cursor goes after `ticked` is ticked: nowhere new if it's still
+// listed (its checkbox keeps it); else the next listed after it, else the
+// one before.
+fn next_focus(before: &[i64], after: &[todos::Todo], ticked: i64) -> Option<i64> {
+    let listed = |id: &i64| after.iter().any(|todo| todo.id == *id);
+    if listed(&ticked) {
+        return None;
+    }
+    let at = before.iter().position(|id| *id == ticked)?;
+    let (earlier, later) = before.split_at(at);
+    later
+        .iter()
+        .find(|id| listed(id))
+        .or_else(|| earlier.iter().rev().find(|id| listed(id)))
+        .copied()
 }
 
 // GET /views/{id}/edit
@@ -357,6 +392,12 @@ pub async fn save(
     Path(id): Path<i64>,
     Form(draft): Form<Draft>,
 ) -> Response {
+    // A view that's gone says so, whatever the draft.
+    match find(&pool, id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return gone(&content),
+        Err(err) => return unavailable(&content, &err),
+    }
     let checked = match check(&pool, &draft).await {
         Ok(Ok(checked)) => checked,
         Ok(Err(refusal)) => {

@@ -2759,4 +2759,86 @@ mod tests {
         assert_eq!(titles(&app).await?.len(), 6);
         Ok(())
     }
+
+    #[tokio::test]
+    async fn views_by_date_keep_today_and_lose_the_gone() -> TestResult {
+        let (app, pool) = trip().await?;
+        // Week boundary: due in 7 days in, in 8 out.
+        for (title, days) in [("Seven", 7), ("Eight", 8)] {
+            let form = format!("title={title}&due={}", days_on(days)?);
+            app.clone().oneshot(post("/todos", &form, false)?).await?;
+        }
+        // A sub-task tagged under an untagged todo: in a tag's view.
+        app.clone()
+            .oneshot(post(
+                "/todos/3/subtasks",
+                "title=Receipt+%2Bski-trip",
+                false,
+            )?)
+            .await?;
+        // Done before today (yesterday's Bills, ticked yesterday): off a
+        // view by date; done today (Poles) stays, last.
+        sqlx::query("UPDATE todos SET done = 1, done_on = ? WHERE id = 3")
+            .bind(days_on(-1)?)
+            .execute(&pool)
+            .await?;
+        app.clone()
+            .oneshot(post("/views", "name=Week&tags=&due=week&done=sink", false)?)
+            .await?;
+        let page = body_string(app.clone().oneshot(get("/views/1")?).await?).await?;
+        // (Receipt, open under done Bills, has its overdue date: in, on its own.)
+        assert_eq!(
+            here_labels(&page),
+            ["Gloves", "Snacks", "Receipt (Bills)", "Seven", "Poles"]
+        );
+        app.clone()
+            .oneshot(post(
+                "/views",
+                "name=Trip&tags=ski-trip&due=any&done=hide",
+                false,
+            )?)
+            .await?;
+        let page = body_string(app.clone().oneshot(get("/views/2")?).await?).await?;
+        assert!(
+            here_labels(&page).contains(&"Receipt (Bills)".to_owned()),
+            "{page}"
+        );
+
+        // Hiding done ones, a tick takes the row away: the cursor goes to the
+        // next row's checkbox.
+        let res = app
+            .clone()
+            .oneshot(post("/views/2/tick", "todo=1&done=on", true)?)
+            .await?;
+        let list = body_string(res).await?;
+        assert!(
+            list.contains(
+                r#"id="here-done-6" name="done" data-todo="6" autocomplete="off" autofocus"#
+            ),
+            "{list}"
+        );
+
+        // Deleted elsewhere: a tick says so in the status line; an edit too,
+        // whatever the draft.
+        app.clone()
+            .oneshot(post("/views/2/delete", "", false)?)
+            .await?;
+        let res = app
+            .clone()
+            .oneshot(post("/views/2/tick", "todo=2&done=on", true)?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        let retarget = res.headers().get("hx-retarget").map(HeaderValue::as_bytes);
+        assert_eq!(retarget, Some(&b"#here-status"[..]));
+        assert!(body_string(res).await?.starts_with("That view is gone."));
+        let res = app
+            .oneshot(post(
+                "/views/2/edit",
+                "name=&tags=&due=any&done=hide",
+                false,
+            )?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        Ok(())
+    }
 }
