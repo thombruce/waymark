@@ -48,6 +48,7 @@ fn site(pool: SqlitePool, geocoder: Option<geocode::Geocoder>) -> Site<SqlitePoo
         .route("/places/{id}/delete", post(places::delete))
         .route("/todos/order", post(todos::order))
         .route("/todos/{id}/edit", get(edit::form).post(edit::save))
+        .route("/todos/{id}/subtasks", post(todos::add_subtask))
         .route("/todos/{id}/done", post(todos::done))
         .route("/todos/{id}/delete", post(todos::delete))
         .route("/todos/{id}/up", post(todos::move_up))
@@ -64,6 +65,11 @@ fn site(pool: SqlitePool, geocoder: Option<geocode::Geocoder>) -> Site<SqlitePoo
             "/todos",
             Action::new('a', "add", "New todo"),
             |ctx, input| terminal::add(ctx.state, input),
+        )
+        .action(
+            "/todos",
+            Action::new('s', "sub-task", "Number and title"),
+            |ctx, input| terminal::subtask(ctx.state, input),
         )
         .action(
             "/todos",
@@ -128,7 +134,7 @@ mod tests {
     use axum::Router;
     use axum::body::Body;
     use axum::http::header::{CONTENT_TYPE, LOCATION};
-    use axum::http::{Request, StatusCode};
+    use axum::http::{HeaderValue, Request, StatusCode};
     use axum::response::Response;
     use tower::ServiceExt; // for `oneshot`
 
@@ -986,9 +992,7 @@ mod tests {
             .await?;
         let res = app.clone().oneshot(get("/places/1/locate")?).await?;
         assert_eq!(
-            res.headers()
-                .get(LOCATION)
-                .map(axum::http::HeaderValue::as_bytes),
+            res.headers().get(LOCATION).map(HeaderValue::as_bytes),
             Some(&b"/places"[..])
         );
         let page = body_string(app.oneshot(get("/places")?).await?).await?;
@@ -1106,6 +1110,213 @@ mod tests {
             page.contains(r#"<div id="map-day"><p role="alert">"#),
             "{page}"
         );
+        Ok(())
+    }
+
+    // "Pick up groceries" (1) with sub-tasks Milk (2) and Bread (3), then
+    // "Post the letter" (4), added as a browser would without JS.
+    async fn groceries() -> Result<Router, BoxError> {
+        let app = test_app().await?;
+        app.clone()
+            .oneshot(post("/todos", "title=Pick+up+groceries&due=", false)?)
+            .await?;
+        // Adding (a plain post returns to the list, the parent open).
+        for title in ["Milk", "Bread"] {
+            let res = app
+                .clone()
+                .oneshot(post("/todos/1/subtasks", &format!("title={title}"), false)?)
+                .await?;
+            assert_eq!(res.status(), StatusCode::SEE_OTHER);
+            assert_eq!(
+                res.headers().get(LOCATION).map(HeaderValue::as_bytes),
+                Some(&b"/todos?open=1"[..])
+            );
+        }
+        app.clone()
+            .oneshot(post("/todos", "title=Post+the+letter&due=", false)?)
+            .await?;
+        Ok(app)
+    }
+
+    #[tokio::test]
+    async fn todos_have_sub_tasks_one_level_deep() -> TestResult {
+        let app = groceries().await?;
+        assert_eq!(
+            titles(&app).await?,
+            ["Pick up groceries", "Milk", "Bread", "Post the letter"]
+        );
+
+        // Collapsed under the parent with progress; open when asked.
+        let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+        assert!(
+            list.contains(r#"<details id="subtasks-1"><summary>0 of 2 done</summary>"#),
+            "{list}"
+        );
+        assert!(
+            list.contains(r#"aria-label="Delete: Pick up groceries and its 2 sub-tasks""#),
+            "{list}"
+        );
+        // A sub-task's row answers with its parent, and has no drag handle.
+        assert!(list.contains(r##"hx-post="/todos/2/done" hx-trigger="change" hx-sync="this:replace" hx-target="#todo-1""##), "{list}");
+        assert_eq!(list.matches("data-handle").count(), 2, "{list}");
+        let list = body_string(app.clone().oneshot(get("/todos?open=1")?).await?).await?;
+        assert!(list.contains(r#"<details id="subtasks-1" open>"#), "{list}");
+
+        // Ticking a sub-task answers with its parent, open, counted; the
+        // parent isn't ticked (or crossed out).
+        let res = app
+            .clone()
+            .oneshot(post("/todos/2/done", "done=on", true)?)
+            .await?;
+        let item = body_string(res).await?;
+        assert!(item.starts_with(r#"<li id="todo-1""#), "{item}");
+        assert!(
+            item.contains(r#"<details id="subtasks-1" open><summary>1 of 2 done</summary>"#),
+            "{item}"
+        );
+        assert!(
+            item.contains(r#"<input type="checkbox" id="done-1" name="done" autocomplete="off">"#),
+            "{item}"
+        );
+
+        // Moves stay among siblings: the sub-task among its own, the todo
+        // past its neighbour, not into the sub-tasks.
+        let res = app.clone().oneshot(post("/todos/3/up", "", true)?).await?;
+        assert!(body_string(res).await?.starts_with(r#"<li id="todo-1""#));
+        app.clone().oneshot(post("/todos/4/up", "", false)?).await?;
+        assert_eq!(
+            titles(&app).await?,
+            ["Post the letter", "Pick up groceries", "Bread", "Milk"]
+        );
+        let res = app
+            .clone()
+            .oneshot(post("/todos/2/down", "", false)?)
+            .await?;
+        assert_eq!(
+            res.headers().get(LOCATION).map(HeaderValue::as_bytes),
+            Some(&b"/todos?open=1"[..])
+        );
+        assert_eq!(
+            titles(&app).await?,
+            ["Post the letter", "Pick up groceries", "Bread", "Milk"]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sub_tasks_go_one_level_and_edit_with_their_parent() -> TestResult {
+        let app = groceries().await?;
+        // One level: a sub-task can't have sub-tasks; a blank title is refused.
+        let res = app
+            .clone()
+            .oneshot(post("/todos/2/subtasks", "title=Oat", true)?)
+            .await?;
+        assert_eq!(body_string(res).await?, "");
+        assert_eq!(titles(&app).await?.len(), 4);
+        let res = app
+            .clone()
+            .oneshot(post("/todos/1/subtasks", "title=+", true)?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let item = body_string(res).await?;
+        assert!(
+            item.contains(r#"<div id="subtask-1-error" role="alert">Add a title.</div>"#),
+            "{item}"
+        );
+        assert!(
+            item.contains(r#"autofocus aria-invalid="true" aria-describedby="subtask-1-error""#),
+            "{item}"
+        );
+
+        // Edit pages: the parent's lists them; a sub-task's says whose it is.
+        app.clone()
+            .oneshot(post("/todos/2/done", "done=on", false)?)
+            .await?;
+        let page = body_string(app.clone().oneshot(get("/todos/1/edit")?).await?).await?;
+        assert!(page.contains(r#"<h2 id="subtasks-heading">Sub-tasks</h2><ul><li><a href="/todos/2/edit">Milk</a> (done)</li><li><a href="/todos/3/edit">Bread</a></li>"#), "{page}");
+        let page = body_string(app.clone().oneshot(get("/todos/2/edit")?).await?).await?;
+        assert!(
+            page.contains(r#"A sub-task of <a href="/todos/1/edit">Pick up groceries</a>"#),
+            "{page}"
+        );
+        assert!(
+            page.contains(r#"<option value="">Same as Pick up groceries</option>"#),
+            "{page}"
+        );
+        assert!(!page.contains("subtasks-heading"), "{page}");
+        let res = app
+            .clone()
+            .oneshot(post("/todos/2/edit", "title=Oat+milk&due=&place=", false)?)
+            .await?;
+        assert_eq!(
+            res.headers().get(LOCATION).map(HeaderValue::as_bytes),
+            Some(&b"/todos?open=1"[..])
+        );
+
+        // Deleting the parent deletes its sub-tasks.
+        app.clone()
+            .oneshot(post("/todos/1/delete", "", false)?)
+            .await?;
+        assert_eq!(titles(&app).await?, ["Post the letter"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sub_tasks_take_their_parents_date_and_place() -> TestResult {
+        let pool = connect("sqlite::memory:").await?;
+        let app = app_on(pool.clone()).await?;
+        let today = crate::dates::today();
+        let tomorrow = today.next_day().ok_or("date")?;
+        sqlx::query("INSERT INTO places (name, lat, lon) VALUES ('Tesco', 54.32, -2.74)")
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO todos (title, due, place_id, position) VALUES ('Groceries', ?, 1, 1)",
+        )
+        .bind(today.to_string())
+        .execute(&pool)
+        .await?;
+        crate::todos::insert_subtask(&pool, 1, "Milk").await?;
+        crate::todos::insert_subtask(&pool, 1, "Cake").await?;
+        // Cake has a date of its own.
+        sqlx::query("UPDATE todos SET due = ? WHERE id = 3")
+            .bind(tomorrow.to_string())
+            .execute(&pool)
+            .await?;
+
+        // The calendar: Milk on the parent's day, Cake on its own, labelled.
+        let month = format!("{:04}-{:02}", today.year(), u8::from(today.month()));
+        let page = body_string(
+            app.clone()
+                .oneshot(get(&format!("/calendar?month={month}"))?)
+                .await?,
+        )
+        .await?;
+        assert!(page.contains(">Milk (Groceries)</a>"), "{page}");
+        // The map: both at Tesco, Milk today, Cake tomorrow.
+        let page = body_string(app.clone().oneshot(get("/map")?).await?).await?;
+        assert!(
+            page.contains(">Milk (Groceries)</a>") && !page.contains("Cake"),
+            "{page}"
+        );
+        let page = body_string(
+            app.clone()
+                .oneshot(get(&format!("/map?day={tomorrow}"))?)
+                .await?,
+        )
+        .await?;
+        assert!(
+            page.contains("<strong>Tesco</strong>") && page.contains(">Cake (Groceries)</a>"),
+            "{page}"
+        );
+        assert!(!page.contains("Milk"), "{page}");
+        // Moving the parent moves Milk with it.
+        sqlx::query("UPDATE todos SET due = ? WHERE id = 1")
+            .bind(tomorrow.to_string())
+            .execute(&pool)
+            .await?;
+        let page = body_string(app.oneshot(get(&format!("/map?day={tomorrow}"))?).await?).await?;
+        assert!(page.contains(">Milk (Groceries)</a>"), "{page}");
         Ok(())
     }
 }

@@ -24,24 +24,60 @@ main > form {
   margin-bottom: var(--gutter-md);
 }
 
-/* A todo: checkbox, title, then its handle and actions, on one line. */
+/* A todo: checkbox, title, then its handle and actions, on one line; its
+   sub-tasks, when it has them, wrap onto the lines below. */
 #todos li {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--gutter-xs);
 }
 
+/* A zero basis: the title shrinks (and wraps) before the row's controls
+   wrap onto a line of their own. */
 #todos li > label {
-  flex: 1;
+  flex: 1 1 0;
   margin: 0;
   font-weight: var(--font-weight-normal);
   cursor: pointer;
 }
 
-/* Done: crossed out and quiet. */
-#todos li:has(input[type="checkbox"]:checked) > label {
+/* Done: crossed out and quiet. The row's own checkbox only: a ticked
+   sub-task mustn't cross out its parent. */
+#todos li:has(> form > input[type="checkbox"]:checked) > label {
   text-decoration: line-through;
   color: var(--color-muted);
+}
+
+/* Sub-tasks: under the row, indented to its title, "2 of 5 done" quiet. */
+#todos li > details {
+  flex-basis: 100%;
+  margin: 0 0 var(--gutter-xs) var(--gutter-lg);
+}
+
+#todos li > details > summary {
+  font-size: var(--font-size-sm);
+  color: var(--color-muted);
+  cursor: pointer;
+}
+
+#todos li > details > form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gutter-xs);
+  margin-top: var(--gutter-xs);
+}
+
+#todos li > details > form > label {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: var(--font-size-sm);
+}
+
+#todos li > details > form > input {
+  flex: 1;
+  margin: 0;
 }
 
 /* Where it is: quiet beside the title, like its date. */

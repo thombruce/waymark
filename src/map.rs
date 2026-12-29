@@ -67,10 +67,17 @@ fn shows(due: Option<&str>, day: Date, today: Date) -> Option<When> {
 // plan's "Map at scale").
 async fn stops(pool: &SqlitePool) -> Result<Vec<Stop>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT t.id AS todo_id, t.title, t.due, p.id AS place_id, p.name AS place, p.lat, p.lon
-         FROM todos t JOIN places p ON p.id = t.place_id
+        // A sub-task at its own place and date, else its parent's, and
+        // labelled with its parent: "Milk (Pick up groceries)".
+        "SELECT t.id AS todo_id,
+                CASE WHEN pt.title IS NULL THEN t.title ELSE t.title || ' (' || pt.title || ')' END
+                    AS title,
+                COALESCE(t.due, pt.due) AS due, p.id AS place_id, p.name AS place, p.lat, p.lon
+         FROM todos t LEFT JOIN todos pt ON pt.id = t.parent_id
+             JOIN places p ON p.id = COALESCE(t.place_id, pt.place_id)
          WHERE NOT t.done AND p.lat IS NOT NULL AND p.lon IS NOT NULL
-         ORDER BY p.name COLLATE NOCASE, p.id, t.due IS NULL, t.due, t.position, t.id",
+         ORDER BY p.name COLLATE NOCASE, p.id, COALESCE(t.due, pt.due) IS NULL,
+             COALESCE(t.due, pt.due), t.position, t.id",
     )
     .fetch_all(pool)
     .await
