@@ -186,9 +186,12 @@ pub async fn update(
 // Just its due date (the terminal's `w`), so it can't undo a title edited
 // meanwhile; false if it's gone.
 pub async fn set_due(pool: &Pool, id: i64, due: Option<Date>) -> Result<bool, Error> {
+    let mut tx = pool.begin().await?;
+    db::write_lock(&mut tx).await?;
     let saved = sqlx::query!("UPDATE todos SET due = $1 WHERE id = $2", due, id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(saved.rows_affected() > 0)
 }
 
@@ -341,10 +344,12 @@ pub async fn history(pool: &Pool, series: i64) -> Result<Vec<Option<Date>>, Erro
 }
 
 pub async fn remove(pool: &Pool, id: i64) -> Result<(), Error> {
+    let mut tx = pool.begin().await?;
+    db::write_lock(&mut tx).await?;
     sqlx::query!("DELETE FROM todos WHERE id = $1", id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
-    Ok(())
+    tx.commit().await
 }
 
 // Swap positions with the todo just above or below (among its siblings), in

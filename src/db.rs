@@ -20,14 +20,18 @@ pub async fn connect(url: &str) -> Result<Pool, Error> {
 }
 
 // Writes go one at a time, as they did on SQLite (`BEGIN IMMEDIATE`):
-// each transaction that reads and then writes takes this lock first, held
-// until it ends. So positions don't tie, moves and tags can't deadlock, and
-// each statement after it sees every earlier write (a repeating todo's
-// next copy, say). Single-statement writes don't need it.
+// every write is a transaction that takes this lock first, held until it
+// ends. So positions don't tie, moves, tags and cascading deletes can't
+// deadlock, and each statement after it sees every earlier write (a
+// repeating todo's next copy, a parent deleted meanwhile). It waits at most
+// a few seconds, then the write fails rather than holding its connection.
 // ponytail: one lock for everything; a key per account once there are
 // accounts, so one account's writes don't wait on another's.
 pub async fn write_lock(conn: &mut PgConnection) -> Result<(), Error> {
     const KEY: i64 = 0x0077_6179_6d61_726b; // "waymark"
+    sqlx::query!("SET LOCAL lock_timeout = '5s'")
+        .execute(&mut *conn)
+        .await?;
     sqlx::query!("SELECT pg_advisory_xact_lock($1)", KEY)
         .execute(conn)
         .await?;

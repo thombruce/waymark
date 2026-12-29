@@ -109,8 +109,10 @@ pub(super) async fn update(pool: &Pool, id: i64, checked: &Checked) -> Result<bo
 }
 
 pub(super) async fn remove(pool: &Pool, id: i64) -> Result<(), Error> {
+    let mut tx = pool.begin().await?;
+    db::write_lock(&mut tx).await?;
     sqlx::query!("DELETE FROM views WHERE id = $1", id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
-    Ok(())
+    tx.commit().await
 }

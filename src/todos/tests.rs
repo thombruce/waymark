@@ -1268,11 +1268,15 @@ fn titles_are_trimmed_and_bounded() {
 }
 
 // Writes at once go one at a time (the write lock): adds take distinct
-// positions, tags in either order and neighbours' moves don't deadlock,
-// and a tick racing an untick of a repeating todo leaves one open copy.
+// positions, tags in either order and neighbours' moves don't deadlock, a
+// tick racing an untick of a repeating todo leaves one open copy, and a
+// sub-task added as its todo goes is added first or refused, never an
+// error.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn writes_at_once_go_one_at_a_time() -> TestResult {
-    use crate::todos::{Direction, insert, insert_tagged, set_done, swap_with_neighbour};
+    use crate::todos::{
+        Direction, insert, insert_subtask, insert_tagged, remove, set_done, swap_with_neighbour,
+    };
     let pool = crate::testing::database().await?;
     let mut adds = tokio::task::JoinSet::new();
     for n in 0..20 {
@@ -1327,6 +1331,14 @@ async fn writes_at_once_go_one_at_a_time() -> TestResult {
         )
         .await?;
         assert_eq!(open, 1, "round {round}");
+    }
+
+    for round in 0..10 {
+        let parent = insert(&pool, &format!("Groceries {round}"), None).await?;
+        let (added, removed) =
+            tokio::join!(insert_subtask(&pool, parent, "Milk"), remove(&pool, parent));
+        added?;
+        removed?;
     }
     Ok(())
 }
