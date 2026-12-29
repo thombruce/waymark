@@ -235,10 +235,13 @@ pub enum Direction {
 #[serde(default)]
 pub struct Order {
     order: String,
+    // Whose sub-tasks these are; empty for the list's todos.
+    parent: String,
 }
 
-// POST /todos/order — the whole list in a new order (dragging). Needs JS, so
-// only htmx sends it, but a plain post redirects back like the others.
+// POST /todos/order — the list's todos, or one todo's sub-tasks (`parent`),
+// in a new order (dragging). Needs JS, so only htmx sends it, but a plain
+// post redirects back like the others.
 pub async fn order(
     State(pool): State<SqlitePool>,
     hx: Htmx,
@@ -250,8 +253,30 @@ pub async fn order(
         .split(',')
         .filter_map(|id| id.trim().parse().ok())
         .collect();
-    if let Err(err) = set_order(&pool, &ids).await {
+    let parent = order.parent.trim().parse::<i64>().ok();
+    // Only a todo has sub-tasks to order: for anything else (a sub-task, one
+    // that's gone), change nothing and answer with the list as it is.
+    if let Some(parent) = parent {
+        match find(&pool, parent).await {
+            Ok(Some(todo)) if todo.parent_id.is_none() => {}
+            Ok(_) if hx.fragment() => {
+                let draft = Draft::default();
+                return list_fragment(&pool, &content, StatusCode::OK, &draft, None, false).await;
+            }
+            Ok(_) => return Redirect::to("/todos").into_response(),
+            Err(err) => return unavailable(&hx, &content, "reordering todos", &err),
+        }
+    }
+    if let Err(err) = set_order(&pool, parent, &ids).await {
         return unavailable(&hx, &content, "reordering todos", &err);
+    }
+    // Sub-tasks: their parent answers, open.
+    if let Some(parent) = parent {
+        return if hx.fragment() {
+            item_fragment(&pool, &content, parent, Open::Yes).await
+        } else {
+            back_to(Some(parent))
+        };
     }
     if hx.fragment() {
         list_fragment(
@@ -268,14 +293,17 @@ pub async fn order(
     }
 }
 
-// Renumber every todo: the ids given first, in that order, then any the
-// page didn't know of (added elsewhere since), in their current order.
-// Unknown and repeated ids are ignored.
-async fn set_order(pool: &SqlitePool, ids: &[i64]) -> Result<(), sqlx::Error> {
+// Renumber one set of siblings (the list's todos, or one todo's
+// sub-tasks): the ids given first, in that order, then any the page didn't
+// know of (added elsewhere since), in their current order. Unknown and
+// repeated ids, and ids from another set, are ignored.
+async fn set_order(pool: &SqlitePool, parent: Option<i64>, ids: &[i64]) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let current: Vec<i64> = sqlx::query_scalar("SELECT id FROM todos ORDER BY position, id")
-        .fetch_all(&mut *tx)
-        .await?;
+    let current: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM todos WHERE parent_id IS ? ORDER BY position, id")
+            .bind(parent)
+            .fetch_all(&mut *tx)
+            .await?;
     let known: HashSet<i64> = current.iter().copied().collect();
     let mut placed = HashSet::new();
     let given = ids
@@ -559,7 +587,8 @@ pub async fn due_between(
 ) -> Result<Vec<Todo>, sqlx::Error> {
     sqlx::query_as(select_todos!(
         "WHERE COALESCE(t.due, pt.due) BETWEEN ? AND ?
-         ORDER BY effective_due, t.position, t.id"
+         ORDER BY effective_due, COALESCE(pt.position, t.position), t.parent_id IS NOT NULL,
+             t.position, t.id"
     ))
     .bind(first.to_string())
     .bind(last.to_string())
@@ -567,12 +596,15 @@ pub async fn due_between(
     .await
 }
 
-// Every todo, sub-tasks included, in list order (sub-tasks in their order
-// among siblings).
+// Every todo, sub-tasks included, in list order: each todo, then its
+// sub-tasks. (Positions rank siblings, so a sub-task sorts by its parent's
+// first, then its own.)
 pub async fn todos(pool: &SqlitePool) -> Result<Vec<Todo>, sqlx::Error> {
-    sqlx::query_as(select_todos!("ORDER BY t.position, t.id"))
-        .fetch_all(pool)
-        .await
+    sqlx::query_as(select_todos!(
+        "ORDER BY COALESCE(pt.position, t.position), t.parent_id IS NOT NULL, t.position, t.id"
+    ))
+    .fetch_all(pool)
+    .await
 }
 
 // How a todo's sub-tasks show: closed, open, open with the cursor in its
@@ -853,8 +885,8 @@ pub fn fields(title_label: &str, draft: &Draft, problem: Option<Refusal>, focus:
 // delete). Controls have ids so htmx keeps focus on the one used.
 //
 // A todo with sub-tasks ends in a <details>: "2 of 5 done" at the end of the
-// row, then, below it, the sub-tasks (rows like this, minus the drag
-// handle for now) and a form to add one. A sub-task's actions answer with its parent's item, so they
+// row, then, below it, the sub-tasks (rows like this, dragged within it)
+// and a form to add one. A sub-task's actions answer with its parent's item, so they
 // target that.
 fn item(todo: &Todo, subs: &[&Todo], open: Open<'_>, content: &SiteContent, today: Date) -> Markup {
     let action = |verb: &str| format!("/todos/{}/{verb}", todo.id);
@@ -897,11 +929,12 @@ fn item(todo: &Todo, subs: &[&Todo], open: Open<'_>, content: &SiteContent, toda
                 aria-label=(format!("Edit: {}", todo.title)) {
                 (icon(content, "pencil"))
             }
-            // ponytail: sub-tasks move by ↑/↓ only; dragging them comes next.
-            @if !is_sub {
-                span data-handle hidden aria-hidden="true" title="Drag to reorder" {
-                    (icon(content, "grip-vertical"))
-                }
+            // "list" or "sub": each list drags only its own rows' handles
+            // (the list's would otherwise catch a sub-task's, and drag its
+            // parent).
+            span data-handle=(if is_sub { "sub" } else { "list" }) hidden aria-hidden="true"
+                title="Drag to reorder" {
+                (icon(content, "grip-vertical"))
             }
             form method="post" action=(action("up"))
                 hx-post=(action("up")) hx-target=(list_target) hx-swap="outerHTML" {
@@ -960,7 +993,8 @@ fn subtask_list(
                 }
             }
             @if !subs.is_empty() {
-                ul {
+                // Draggable within the todo only (assets/todos.js).
+                ul data-sortable=(content.asset_href("vendor/sortable.esm.js")) data-parent=(todo.id) {
                     @for sub in subs { (item(sub, &[], Open::No, content, today)) }
                 }
             }

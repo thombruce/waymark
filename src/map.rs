@@ -77,7 +77,8 @@ async fn stops(pool: &SqlitePool) -> Result<Vec<Stop>, sqlx::Error> {
              JOIN places p ON p.id = COALESCE(t.place_id, pt.place_id)
          WHERE NOT t.done AND p.lat IS NOT NULL AND p.lon IS NOT NULL
          ORDER BY p.name COLLATE NOCASE, p.id, COALESCE(t.due, pt.due) IS NULL,
-             COALESCE(t.due, pt.due), t.position, t.id",
+             COALESCE(t.due, pt.due), COALESCE(pt.position, t.position),
+             t.parent_id IS NOT NULL, t.position, t.id",
     )
     .fetch_all(pool)
     .await
