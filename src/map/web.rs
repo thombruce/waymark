@@ -1,11 +1,11 @@
 // The map's page at /map.
+use crate::db::Pool;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use maud::{Markup, html};
 use serde::Deserialize;
 use sherwood::{SiteContent, page};
-use sqlx::SqlitePool;
 use time::Date;
 
 use super::model::{When, bounds, pins, span};
@@ -21,7 +21,7 @@ pub struct Day {
 
 // GET /map[?day=2026-12-30]
 pub async fn show(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     content: SiteContent,
     Query(query): Query<Day>,
 ) -> Response {
@@ -136,7 +136,7 @@ fn map(content: &SiteContent, stops: &[Stop], day: Date, today: Date) -> Markup 
 
 // "30 Dec", "28 Dec, overdue" or "any time".
 fn when_label(stop: &Stop, when: When, today: Date) -> String {
-    let date = stop.due.as_deref().and_then(dates::parse);
+    let date = stop.due;
     match (date, when) {
         (Some(date), When::Overdue) => format!("{}, overdue", dates::label(date, today)),
         (Some(date), _) => dates::label(date, today),

@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use crate::todos::{self, Refusal, TextProblem};
 
-#[derive(sqlx::FromRow)]
+#[derive(diesel::Queryable)]
 pub struct Place {
     pub id: i64,
     pub name: String,
@@ -52,9 +52,8 @@ pub(super) const DUPLICATE: Refusal = Refusal {
     message: "You already have a place with that name.",
 };
 
-pub(super) fn is_duplicate(err: &sqlx::Error) -> bool {
-    err.as_database_error()
-        .is_some_and(sqlx::error::DatabaseError::is_unique_violation)
+pub(super) const fn is_duplicate(err: &crate::db::Error) -> bool {
+    err.is_unique_violation()
 }
 
 // The name and address, cleaned, or which is wrong and why.

@@ -1,0 +1,6 @@
+# The Diesel CLI's settings: `diesel migration run` regenerates the schema.
+[print_schema]
+file = "src/schema.rs"
+
+[migrations_directory]
+dir = "migrations"

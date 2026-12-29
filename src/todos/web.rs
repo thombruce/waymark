@@ -2,6 +2,7 @@
 // sub-tasks. Plain forms that post and redirect; with htmx, only what
 // changed (an item, or the list).
 
+use crate::db::Pool;
 use axum::Form;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -9,7 +10,6 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use maud::html;
 use serde::Deserialize;
 use sherwood::{Htmx, SiteContent, page};
-use sqlx::SqlitePool;
 
 use super::html::{Focus, item, list, suggestions_list};
 use super::model::{Direction, Draft, Open, Refusal, Todo, check};
@@ -30,7 +30,7 @@ pub struct Opened {
 
 // GET /todos[?open=17]
 pub async fn show(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     content: SiteContent,
     Query(opened): Query<Opened>,
 ) -> Response {
@@ -41,7 +41,7 @@ pub async fn show(
 
 // POST /todos — add to the end of the list.
 pub async fn add(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     hx: Htmx,
     content: SiteContent,
     Form(draft): Form<Draft>,
@@ -100,7 +100,7 @@ pub struct Done {
 // POST /todos/{id}/done — ticked or not, as the checkbox says. Set, not
 // toggled, so a repeated post can't flip it back.
 pub async fn done(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     hx: Htmx,
     content: SiteContent,
     Path(id): Path<i64>,
@@ -133,7 +133,7 @@ pub async fn done(
 
 // POST /todos/{id}/delete
 pub async fn delete(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     hx: Htmx,
     content: SiteContent,
     Path(id): Path<i64>,
@@ -172,7 +172,7 @@ pub struct Order {
 // in a new order (dragging). Needs JS, so only htmx sends it, but a plain
 // post redirects back like the others.
 pub async fn order(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     hx: Htmx,
     content: SiteContent,
     Form(order): Form<Order>,
@@ -224,7 +224,7 @@ pub async fn order(
 
 // POST /todos/{id}/up and /down — swap places with the neighbour.
 pub async fn move_up(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     hx: Htmx,
     content: SiteContent,
     Path(id): Path<i64>,
@@ -233,7 +233,7 @@ pub async fn move_up(
 }
 
 pub async fn move_down(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     hx: Htmx,
     content: SiteContent,
     Path(id): Path<i64>,
@@ -242,7 +242,7 @@ pub async fn move_down(
 }
 
 async fn reorder(
-    pool: &SqlitePool,
+    pool: &Pool,
     hx: &Htmx,
     content: &SiteContent,
     id: i64,
@@ -281,19 +281,14 @@ async fn reorder(
 
 // One todo's item (with its sub-tasks), for htmx to swap; the list if it's
 // gone.
-async fn item_fragment(
-    pool: &SqlitePool,
-    content: &SiteContent,
-    id: i64,
-    open: Open<'_>,
-) -> Response {
+async fn item_fragment(pool: &Pool, content: &SiteContent, id: i64, open: Open<'_>) -> Response {
     let status = match open {
         Open::Refused { .. } => StatusCode::UNPROCESSABLE_ENTITY,
         _ => StatusCode::OK,
     };
     let read = async {
         let todo = find(pool, id).await?;
-        Ok::<_, sqlx::Error>((todo, subtasks(pool, id).await?, suggestions(pool).await?))
+        Ok::<_, crate::db::Error>((todo, subtasks(pool, id).await?, suggestions(pool).await?))
     };
     match read.await {
         Ok((Some(todo), subs, titles)) => {
@@ -334,7 +329,7 @@ pub struct SubDraft {
 
 // POST /todos/{id}/subtasks — add one to the end of a todo's sub-tasks.
 pub async fn add_subtask(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     hx: Htmx,
     content: SiteContent,
     Path(id): Path<i64>,
@@ -384,7 +379,7 @@ pub async fn add_subtask(
 }
 
 async fn list_page(
-    pool: &SqlitePool,
+    pool: &Pool,
     content: &SiteContent,
     status: StatusCode,
     draft: &Draft,
@@ -418,13 +413,13 @@ async fn list_page(
 }
 
 // The list and the titles to suggest.
-async fn read_list(pool: &SqlitePool) -> Result<(Vec<Todo>, Vec<String>), sqlx::Error> {
+async fn read_list(pool: &Pool) -> Result<(Vec<Todo>, Vec<String>), crate::db::Error> {
     Ok((todos(pool).await?, suggestions(pool).await?))
 }
 
 // The list section alone, for htmx to swap in place of the old one.
 async fn list_fragment(
-    pool: &SqlitePool,
+    pool: &Pool,
     content: &SiteContent,
     status: StatusCode,
     draft: &Draft,
@@ -451,7 +446,7 @@ async fn list_fragment(
 pub const UNAVAILABLE: &str = "Waymark can't reach its database right now.";
 
 // A failed write: the error page, or for htmx a fragment (`fragment_error`).
-fn unavailable(hx: &Htmx, content: &SiteContent, doing: &str, err: &sqlx::Error) -> Response {
+fn unavailable(hx: &Htmx, content: &SiteContent, doing: &str, err: &crate::db::Error) -> Response {
     tracing::error!("{doing}: {err}");
     if hx.fragment() {
         fragment_error()

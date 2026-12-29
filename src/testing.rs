@@ -1,6 +1,13 @@
 // Test helpers shared by the features' router tests: an app on a fresh
-// in-memory database, requests as a browser sends them, and fixtures.
-use crate::{connect, site};
+// database, requests as a browser sends them, and fixtures.
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use diesel::sql_types::BigInt;
+use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl, SimpleAsyncConnection};
+use tokio::sync::OnceCell;
+
+use crate::db::{self, Pool};
+use crate::site;
 use axum::Router;
 use axum::body::Body;
 use axum::http::header::{CONTENT_TYPE, LOCATION};
@@ -12,13 +19,85 @@ pub type TestResult = Result<(), BoxError>;
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
-// A fresh, migrated database per test: sqlx names each `sqlite::memory:`
-// uniquely, shared by the pool's connections.
-pub async fn test_app() -> Result<Router, BoxError> {
-    app_on(connect("sqlite::memory:").await?).await
+// A fresh, migrated database per test, as a schema of its own in one test
+// database (`waymark_test`, on the server `$DATABASE_URL` names): the
+// pool's connections put the schema first on their search path (the URL's
+// `options`), so the same queries reach it. Schemas are cheap to make and
+// drop where databases aren't (a second or so each, to drop), so tests run
+// in parallel, each on its own data and ids from 1.
+// ponytail: a run first drops last run's `test_*` schemas, so two runs at
+// once would trip each other; name them per run if that's ever needed.
+pub async fn database() -> Result<Pool, BoxError> {
+    static SETUP: OnceCell<String> = OnceCell::const_new();
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let test_db = SETUP
+        .get_or_try_init(|| async {
+            let url = std::env::var("DATABASE_URL")
+                .map_err(|_| "set DATABASE_URL to a Postgres database (see the README)")?;
+            let (server, _) = url
+                .rsplit_once('/')
+                .ok_or("DATABASE_URL names no database")?;
+            let mut admin = AsyncPgConnection::establish(&url).await?;
+            let exists: i64 = diesel::select(diesel::dsl::sql::<BigInt>(
+                "(SELECT COUNT(*) FROM pg_database WHERE datname = 'waymark_test')",
+            ))
+            .get_result(&mut admin)
+            .await?;
+            if exists == 0 {
+                admin.batch_execute("CREATE DATABASE waymark_test").await?;
+            }
+            let test_db = format!("{server}/waymark_test");
+            let mut conn = AsyncPgConnection::establish(&test_db).await?;
+            // citext in public, so every schema sees it (the migration's
+            // CREATE EXTENSION IF NOT EXISTS then does nothing).
+            conn.batch_execute("CREATE EXTENSION IF NOT EXISTS citext SCHEMA public")
+                .await?;
+            let old: Vec<Named> = diesel::sql_query(
+                "SELECT nspname AS name FROM pg_namespace WHERE nspname LIKE 'test\\_%'",
+            )
+            .load(&mut conn)
+            .await?;
+            for Named { name } in old {
+                conn.batch_execute(&format!("DROP SCHEMA {name} CASCADE"))
+                    .await?;
+            }
+            Ok::<_, BoxError>(test_db)
+        })
+        .await?;
+    let schema = format!("test_{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    let mut conn = AsyncPgConnection::establish(test_db).await?;
+    conn.batch_execute(&format!("CREATE SCHEMA {schema}"))
+        .await?;
+    db::connect(&format!(
+        "{test_db}?options=-csearch_path%3D{schema}%2Cpublic"
+    ))
+    .await
 }
 
-pub async fn app_on(pool: sqlx::SqlitePool) -> Result<Router, BoxError> {
+#[derive(diesel::QueryableByName)]
+struct Named {
+    #[diesel(sql_type = diesel::sql_types::Text)]
+    name: String,
+}
+
+// Run fixture SQL (statements separated by `;`).
+pub async fn exec(pool: &Pool, sql: &str) -> Result<(), BoxError> {
+    pool.get().await?.batch_execute(sql).await?;
+    Ok(())
+}
+
+// A count, by a query like "SELECT COUNT(*) FROM tags".
+pub async fn count(pool: &Pool, query: &str) -> Result<i64, BoxError> {
+    let mut conn = pool.get().await?;
+    let sql = diesel::dsl::sql::<BigInt>(&format!("({query})"));
+    Ok(diesel::select(sql).get_result(&mut conn).await?)
+}
+
+pub async fn test_app() -> Result<Router, BoxError> {
+    app_on(database().await?).await
+}
+
+pub async fn app_on(pool: Pool) -> Result<Router, BoxError> {
     let site = site(pool, Some(geocoder().await?));
     Ok(site.router(&site.load()?))
 }
@@ -135,15 +214,15 @@ pub async fn kinded() -> Result<Router, BoxError> {
 
 // Located places Tesco (1) and Co-op (2), supermarkets (kind 1), and
 // Home (3); Co-op also a bakery (kind 2).
-pub async fn shops() -> Result<(Router, sqlx::SqlitePool), BoxError> {
-    let pool = connect("sqlite::memory:").await?;
-    sqlx::query(
+pub async fn shops() -> Result<(Router, Pool), BoxError> {
+    let pool = database().await?;
+    exec(
+        &pool,
         "INSERT INTO places (name, lat, lon) VALUES
             ('Tesco', 54.32, -2.74), ('Co-op', 54.33, -2.75), ('Home', 54.30, -2.80);
          INSERT INTO kinds (name) VALUES ('supermarket'), ('bakery');
          INSERT INTO place_kinds (place_id, kind_id) VALUES (1, 1), (2, 1), (2, 2);",
     )
-    .execute(&pool)
     .await?;
     Ok((app_on(pool.clone()).await?, pool))
 }
@@ -151,7 +230,7 @@ pub async fn shops() -> Result<(Router, sqlx::SqlitePool), BoxError> {
 // On shops(): Milk (1, any supermarket), Stamps (2, Tesco), Groceries
 // (3, Tesco) with Bread (5, its place) and Cake (6, a bakery), Chores
 // (4, Home) with Eggs (7, any supermarket).
-pub async fn stocked() -> Result<(Router, sqlx::SqlitePool), BoxError> {
+pub async fn stocked() -> Result<(Router, Pool), BoxError> {
     let (app, pool) = shops().await?;
     for title in ["Milk", "Stamps", "Groceries", "Chores"] {
         crate::todos::insert(&pool, title, None).await?;
@@ -159,13 +238,13 @@ pub async fn stocked() -> Result<(Router, sqlx::SqlitePool), BoxError> {
     crate::todos::insert_subtask(&pool, 3, "Bread").await?; // 5: Groceries' place
     crate::todos::insert_subtask(&pool, 3, "Cake").await?; // 6: a bakery
     crate::todos::insert_subtask(&pool, 4, "Eggs").await?; // 7: any supermarket
-    sqlx::query(
+    exec(
+        &pool,
         "UPDATE todos SET kind_id = 1 WHERE id IN (1, 7);
          UPDATE todos SET place_id = 1 WHERE id IN (2, 3);
          UPDATE todos SET place_id = 3 WHERE id = 4;
          UPDATE todos SET kind_id = 2 WHERE id = 6;",
     )
-    .execute(&pool)
     .await?;
     Ok((app, pool))
 }
@@ -190,8 +269,8 @@ pub fn days_on(days: i32) -> Result<String, BoxError> {
 // Gloves (1, +ski-trip, in 3 days) with Snacks (6, under it), Chalet (2,
 // +ski-trip, undated), Bills (3, overdue), Bins (4, +ski-trip, in 10
 // days), Poles (5, +ski-trip, today, done).
-pub async fn trip() -> Result<(Router, sqlx::SqlitePool), BoxError> {
-    let pool = connect("sqlite::memory:").await?;
+pub async fn trip() -> Result<(Router, Pool), BoxError> {
+    let pool = database().await?;
     let app = app_on(pool.clone()).await?;
     for (title, due) in [
         ("Gloves +ski-trip", Some(days_on(3)?)),

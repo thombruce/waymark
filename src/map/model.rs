@@ -3,7 +3,6 @@
 use time::Date;
 
 use super::store::Stop;
-use crate::dates;
 
 // When a todo shows, as the list and the pins mark it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -26,8 +25,8 @@ impl When {
 
 // Whether a todo due `due` shows on `day`, and how: on its day (overdue if
 // that's past), overdue also on today, or undated (always).
-fn shows(due: Option<&str>, day: Date, today: Date) -> Option<When> {
-    match due.and_then(dates::parse) {
+fn shows(due: Option<Date>, day: Date, today: Date) -> Option<When> {
+    match due {
         None => Some(When::Any),
         Some(due) if due == day && due < today => Some(When::Overdue),
         Some(due) if due == day => Some(When::Due),
@@ -48,7 +47,7 @@ pub(super) fn span(stops: &[Stop], day: Date, today: Date) -> Span {
     let from = day.min(today);
     let latest = stops
         .iter()
-        .filter_map(|stop| stop.due.as_deref().and_then(dates::parse))
+        .filter_map(|stop| stop.due)
         .fold(day.max(today), Date::max);
     let days = |date: Date| {
         date.to_julian_day()
@@ -95,7 +94,7 @@ pub(super) struct Pin<'a> {
 pub(super) fn pins(stops: &[Stop], day: Date, today: Date) -> Vec<Pin<'_>> {
     let mut pins: Vec<Pin> = Vec::new();
     for stop in stops {
-        let Some(when) = shows(stop.due.as_deref(), day, today) else {
+        let Some(when) = shows(stop.due, day, today) else {
             continue;
         };
         match pins.last_mut() {
@@ -130,15 +129,18 @@ mod tests {
         let tomorrow = parse("2026-12-29").ok_or("date")?;
         assert_eq!(shows(None, today, today), Some(When::Any));
         assert_eq!(shows(None, tomorrow, today), Some(When::Any));
-        assert_eq!(shows(Some("2026-12-28"), today, today), Some(When::Due));
-        assert_eq!(shows(Some("2026-12-29"), today, today), None);
-        assert_eq!(shows(Some("2026-12-29"), tomorrow, today), Some(When::Due));
+        assert_eq!(shows(parse("2026-12-28"), today, today), Some(When::Due));
+        assert_eq!(shows(parse("2026-12-29"), today, today), None);
+        assert_eq!(shows(parse("2026-12-29"), tomorrow, today), Some(When::Due));
         // Overdue: on today only.
-        assert_eq!(shows(Some("2026-12-20"), today, today), Some(When::Overdue));
-        assert_eq!(shows(Some("2026-12-20"), tomorrow, today), None);
+        assert_eq!(
+            shows(parse("2026-12-20"), today, today),
+            Some(When::Overdue)
+        );
+        assert_eq!(shows(parse("2026-12-20"), tomorrow, today), None);
         // On its own day, past: overdue too.
         let past = parse("2026-12-20").ok_or("date")?;
-        assert_eq!(shows(Some("2026-12-20"), past, today), Some(When::Overdue));
+        assert_eq!(shows(parse("2026-12-20"), past, today), Some(When::Overdue));
         Ok(())
     }
 }

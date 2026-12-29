@@ -7,7 +7,6 @@ use axum::http::header::LOCATION;
 use axum::http::{HeaderValue, StatusCode};
 use tower::ServiceExt; // for `oneshot`
 
-use crate::connect;
 use crate::testing::*;
 
 #[tokio::test]
@@ -137,7 +136,7 @@ async fn a_tag_has_a_page_of_its_todos() -> TestResult {
 
 #[tokio::test]
 async fn tags_go_with_a_repeating_todo_and_over_ssh() -> TestResult {
-    let pool = connect("sqlite::memory:").await?;
+    let pool = database().await?;
     let app = app_on(pool.clone()).await?;
     crate::todos::ssh::add(pool.clone(), "Water the plants +home".to_owned()).await?;
     let form = "title=Water+the+plants&due=&place=&tags=home&repeat_from=done&repeat_every=1&repeat_unit=week";
@@ -160,7 +159,7 @@ async fn tags_go_with_a_repeating_todo_and_over_ssh() -> TestResult {
 
 #[tokio::test]
 async fn a_tags_page_adds_only_to_a_tag_and_says_what_was_wrong() -> TestResult {
-    let pool = connect("sqlite::memory:").await?;
+    let pool = database().await?;
     let app = app_on(pool.clone()).await?;
     app.clone()
         .oneshot(post("/todos", "title=Gloves+%2Bski-trip", false)?)
@@ -175,13 +174,10 @@ async fn a_tags_page_adds_only_to_a_tag_and_says_what_was_wrong() -> TestResult 
             .await?;
         assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path}");
     }
-    let tags: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tags")
-        .fetch_one(&pool)
-        .await?;
+    let tags: i64 = crate::testing::count(&pool, "SELECT COUNT(*) FROM tags").await?;
     assert_eq!(tags, 1);
-    let open: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM todos WHERE NOT done")
-        .fetch_one(&pool)
-        .await?;
+    let open: i64 =
+        crate::testing::count(&pool, "SELECT COUNT(*) FROM todos WHERE NOT done").await?;
     assert_eq!(open, 1);
     // A refused title: the page again, the message at the field, the
     // draft kept.

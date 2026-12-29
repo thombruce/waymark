@@ -1,11 +1,11 @@
 // A kind's edit page, /kinds/{id}/edit: renaming and deleting.
+use crate::db::Pool;
 use axum::Form;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use maud::html;
 use sherwood::{SiteContent, page};
-use sqlx::SqlitePool;
 
 use super::html::edit_page;
 use super::model::{Draft, check};
@@ -13,11 +13,7 @@ use super::store::{find, remove, rename};
 use crate::todos::{self, Refusal};
 
 // GET /kinds/{id}/edit
-pub async fn edit(
-    State(pool): State<SqlitePool>,
-    content: SiteContent,
-    Path(id): Path<i64>,
-) -> Response {
+pub async fn edit(State(pool): State<Pool>, content: SiteContent, Path(id): Path<i64>) -> Response {
     match find(&pool, id).await {
         Ok(Some(name)) => edit_page(&content, id, &name, None, StatusCode::OK),
         Ok(None) => gone(&content),
@@ -27,7 +23,7 @@ pub async fn edit(
 
 // POST /kinds/{id}/edit — rename, then back to the places page.
 pub async fn save(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     content: SiteContent,
     Path(id): Path<i64>,
     Form(draft): Form<Draft>,
@@ -42,11 +38,7 @@ pub async fn save(
     match rename(&pool, id, &name).await {
         Ok(true) => Redirect::to("/places").into_response(),
         Ok(false) => gone(&content),
-        Err(err)
-            if err
-                .as_database_error()
-                .is_some_and(sqlx::error::DatabaseError::is_unique_violation) =>
-        {
+        Err(err) if err.is_unique_violation() => {
             let refusal = Refusal {
                 field: "name",
                 message: "You already have a kind with that name.",
@@ -61,7 +53,7 @@ pub async fn save(
 // POST /kinds/{id}/delete — places stop being it; its todos stay, without
 // a kind (ON DELETE CASCADE and SET NULL).
 pub async fn delete(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     content: SiteContent,
     Path(id): Path<i64>,
 ) -> Response {
@@ -79,7 +71,7 @@ fn gone(content: &SiteContent) -> Response {
     )
 }
 
-fn unavailable(content: &SiteContent, err: &sqlx::Error) -> Response {
+fn unavailable(content: &SiteContent, err: &crate::db::Error) -> Response {
     tracing::error!("kinds: {err}");
     message(
         content,

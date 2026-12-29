@@ -3,6 +3,7 @@
 // saves and returns to the list (boosted with htmx, reloaded without). A
 // todo's page also lists its sub-tasks and adds them; a sub-task's says
 // whose it is, and that an empty date or place means its parent's.
+use crate::db::Pool;
 use axum::Form;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -10,7 +11,7 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use maud::{Markup, html};
 use serde::Deserialize;
 use sherwood::{SiteContent, page};
-use sqlx::SqlitePool;
+use time::Date;
 
 use crate::places::kinds::{self, Kind};
 use crate::places::{self, Place};
@@ -26,7 +27,7 @@ pub struct Adding {
 
 // GET /todos/{id}/edit[?adding=1]
 pub async fn form(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     content: SiteContent,
     Path(id): Path<i64>,
     Query(query): Query<Adding>,
@@ -49,7 +50,7 @@ pub async fn form(
 // A refused sub-task add from this page: the page again, with the message
 // at the sub-task field (its other fields as saved).
 pub async fn refused_subtask(
-    pool: &SqlitePool,
+    pool: &Pool,
     content: &SiteContent,
     id: i64,
     title: &str,
@@ -77,7 +78,7 @@ fn saved_draft(todo: &Todo) -> Draft {
     let repeat = todo.repeat();
     Draft {
         title: todo.title.clone(),
-        due: todo.due.clone().unwrap_or_default(),
+        due: todo.due.map(|due| due.to_string()).unwrap_or_default(),
         place: at,
         repeat_from: repeat
             .map(|r| r.from.column().to_owned())
@@ -150,7 +151,7 @@ fn repeat_rule(
 // The page's own URL, so after a refusal (shown at the URL posted to) a
 // reload or Back gets the page, not a 405.
 pub async fn save(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     content: SiteContent,
     Path(id): Path<i64>,
     Form(draft): Form<Draft>,
@@ -189,7 +190,7 @@ pub async fn save(
         // The place or kind was deleted after the check above: the foreign
         // key refuses it, so say so as for any not in the lists (now read
         // again).
-        Err(err) if todos::is_foreign_key_violation(&err) => match read(&pool, id).await {
+        Err(err) if err.is_foreign_key_violation() => match read(&pool, id).await {
             Ok(Some(loaded)) => {
                 let refusal = Refusal {
                     field: "place",
@@ -227,11 +228,11 @@ struct Loaded {
     kinds: Vec<Kind>,
     titles: Vec<String>,
     // A repeating todo's series' done copies: when each was done.
-    history: Vec<String>,
+    history: Vec<Option<Date>>,
 }
 
 // None if it's gone.
-async fn read(pool: &SqlitePool, id: i64) -> Result<Option<Loaded>, sqlx::Error> {
+async fn read(pool: &Pool, id: i64) -> Result<Option<Loaded>, crate::db::Error> {
     let Some(todo) = todos::find(pool, id).await? else {
         return Ok(None);
     };
@@ -397,7 +398,7 @@ fn where_picker(
 // The repeat rule's fields: how it repeats (not, every N units from its
 // date, or N units after it's done), then N and the unit; and when its
 // series was done before.
-fn repeat_fields(draft: &Draft, problem: Option<Refusal>, history: &[String]) -> Markup {
+fn repeat_fields(draft: &Draft, problem: Option<Refusal>, history: &[Option<Date>]) -> Markup {
     let refused = |field: &str| problem.filter(|p| p.field == field);
     let marked = |field: &'static str| {
         let refusal = refused(field);
@@ -413,13 +414,13 @@ fn repeat_fields(draft: &Draft, problem: Option<Refusal>, history: &[String]) ->
     let from = draft.repeat_from.trim();
     let unit = draft.repeat_unit.trim();
     let message = problem.filter(|p| p.field.starts_with("repeat_"));
-    // "22 Dec, 15 Dec" (an unreadable date as stored).
+    // "22 Dec, 15 Dec" (empty for one neither done on a day nor due).
     let today = crate::dates::today();
     let done_before = history
         .iter()
         .map(|date| {
-            crate::dates::parse(date)
-                .map_or_else(|| date.clone(), |d| crate::dates::label(d, today))
+            date.map(|d| crate::dates::label(d, today))
+                .unwrap_or_default()
         })
         .collect::<Vec<_>>()
         .join(", ");
@@ -477,7 +478,7 @@ fn gone(content: &SiteContent) -> Response {
     message(content, StatusCode::NOT_FOUND, "That todo's gone.")
 }
 
-fn unavailable(content: &SiteContent, err: &sqlx::Error) -> Response {
+fn unavailable(content: &SiteContent, err: &crate::db::Error) -> Response {
     tracing::error!("editing a todo: {err}");
     message(
         content,

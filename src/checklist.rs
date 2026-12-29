@@ -8,12 +8,12 @@
 // the connection.
 use std::collections::HashSet;
 
+use crate::db::Pool;
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use maud::{Markup, html};
 use serde::Deserialize;
 use sherwood::{Htmx, SiteContent, page};
-use sqlx::SqlitePool;
 use time::Date;
 
 use crate::todos::{self, Todo};
@@ -116,7 +116,7 @@ fn row(
                 " " span id=(via) data-via { "any " (kind) }
             }
             @if let Some(due) = &todo.effective_due {
-                " " (todos::due_date(todo.id, due, todo.done, today))
+                " " (todos::due_date(todo.id, *due, todo.done, today))
             }
             a href=(format!("/todos/{}/edit", todo.id)) aria-label=(format!("Edit: {title}")) {
                 (todos::icon(content, "pencil"))
@@ -147,7 +147,7 @@ impl Tick {
 }
 
 // Tick (or untick) it; not a todo's id ticks nothing.
-pub async fn apply(pool: &SqlitePool, tick: &Tick) -> Result<(), sqlx::Error> {
+pub async fn apply(pool: &Pool, tick: &Tick) -> Result<(), crate::db::Error> {
     if let Some(todo) = tick.todo() {
         let done = tick.done.as_ref().is_some_and(|d| !d.is_empty());
         todos::set_done(pool, todo, done).await?;
@@ -176,7 +176,7 @@ pub fn gone(hx: &Htmx, content: &SiteContent, text: &str, back: (&str, &str)) ->
 
 // A failed tick: for htmx, the message in the status line, the checklist
 // kept; else a page saying so.
-pub fn failed(hx: &Htmx, content: &SiteContent, err: &sqlx::Error) -> Response {
+pub fn failed(hx: &Htmx, content: &SiteContent, err: &crate::db::Error) -> Response {
     tracing::error!("ticking a checklist: {err}");
     if hx.fragment() {
         (

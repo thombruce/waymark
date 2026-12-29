@@ -1,47 +1,49 @@
 // Tags in the database.
-use sqlx::{SqliteConnection, SqlitePool};
+use diesel::prelude::*;
+use diesel_async::RunQueryDsl;
+
+use crate::db::{Conn, Error, Pool};
+use crate::schema::{tags, todo_tags};
 
 // Give a todo these tags (as well as any it has), creating new ones (or
-// reusing one by name, ignoring case).
-pub async fn add(
-    conn: &mut SqliteConnection,
-    todo: i64,
-    tags: &[String],
-) -> Result<(), sqlx::Error> {
-    for tag in tags {
-        sqlx::query("INSERT INTO tags (name) VALUES (?) ON CONFLICT DO NOTHING")
-            .bind(tag)
-            .execute(&mut *conn)
+// reusing one by name: names are citext, so ignoring case). On the
+// caller's transaction.
+pub async fn add(conn: &mut Conn, todo: i64, names: &[String]) -> QueryResult<()> {
+    for name in names {
+        // On a clash, a no-op update (keeping the stored spelling), so
+        // RETURNING gives the existing id.
+        let tag: i64 = diesel::insert_into(tags::table)
+            .values(tags::name.eq(name))
+            .on_conflict(tags::name)
+            .do_update()
+            .set(tags::name.eq(tags::name))
+            .returning(tags::id)
+            .get_result(conn)
             .await?;
-        sqlx::query(
-            "INSERT OR IGNORE INTO todo_tags (todo_id, tag_id)
-             SELECT ?, id FROM tags WHERE name = ? COLLATE NOCASE",
-        )
-        .bind(todo)
-        .bind(tag)
-        .execute(&mut *conn)
-        .await?;
+        diesel::insert_into(todo_tags::table)
+            .values((todo_tags::todo_id.eq(todo), todo_tags::tag_id.eq(tag)))
+            .on_conflict_do_nothing()
+            .execute(conn)
+            .await?;
     }
     Ok(())
 }
 
 // Make a todo's tags exactly these.
-pub async fn set(
-    conn: &mut SqliteConnection,
-    todo: i64,
-    tags: &[String],
-) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM todo_tags WHERE todo_id = ?")
-        .bind(todo)
-        .execute(&mut *conn)
+pub async fn set(conn: &mut Conn, todo: i64, names: &[String]) -> QueryResult<()> {
+    diesel::delete(todo_tags::table.filter(todo_tags::todo_id.eq(todo)))
+        .execute(conn)
         .await?;
-    add(conn, todo, tags).await
+    add(conn, todo, names).await
 }
 
 // A tag by name (ignoring case): its id and name as stored.
-pub async fn find(pool: &SqlitePool, name: &str) -> Result<Option<(i64, String)>, sqlx::Error> {
-    sqlx::query_as("SELECT id, name FROM tags WHERE name = ? COLLATE NOCASE")
-        .bind(name)
-        .fetch_optional(pool)
+pub async fn find(pool: &Pool, name: &str) -> Result<Option<(i64, String)>, Error> {
+    let mut conn = pool.get().await?;
+    Ok(tags::table
+        .filter(tags::name.eq(name))
+        .select((tags::id, tags::name))
+        .first(&mut conn)
         .await
+        .optional()?)
 }

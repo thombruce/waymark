@@ -2,13 +2,13 @@
 // checklist), editing, deleting, and locating (geocoding) a place.
 use std::collections::HashMap;
 
+use crate::db::Pool;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::{Extension, Form};
 use maud::html;
 use sherwood::{SiteContent, page};
-use sqlx::SqlitePool;
 
 use super::html::{credit, edit_page, fields, osm, which_one};
 use super::kinds;
@@ -20,13 +20,13 @@ use crate::places::geocode::{self, Geocoder};
 use crate::todos::{self, Refusal, Todo};
 
 // GET /places
-pub async fn show(State(pool): State<SqlitePool>, content: SiteContent) -> Response {
+pub async fn show(State(pool): State<Pool>, content: SiteContent) -> Response {
     places_page(&pool, &content, StatusCode::OK, &Draft::default(), None).await
 }
 
 // POST /places — add one, then back to the list.
 pub async fn add(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     content: SiteContent,
     Form(draft): Form<Draft>,
 ) -> Response {
@@ -49,15 +49,11 @@ pub async fn add(
 }
 
 // GET /places/{id}/edit
-pub async fn edit(
-    State(pool): State<SqlitePool>,
-    content: SiteContent,
-    Path(id): Path<i64>,
-) -> Response {
+pub async fn edit(State(pool): State<Pool>, content: SiteContent, Path(id): Path<i64>) -> Response {
     let read = async {
         let place = find(&pool, id).await?;
         let kinds = (kinds::all(&pool).await?, kinds::of_place(&pool, id).await?);
-        Ok::<_, sqlx::Error>((place, kinds))
+        Ok::<_, crate::db::Error>((place, kinds))
     };
     match read.await {
         Ok((Some(place), (all_kinds, its_kinds))) => {
@@ -76,7 +72,7 @@ pub async fn edit(
 
 // POST /places/{id}/edit — save, then back to the list.
 pub async fn save(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     content: SiteContent,
     Path(id): Path<i64>,
     Form(pairs): Form<Vec<(String, String)>>,
@@ -140,7 +136,7 @@ pub(super) fn locate_url(id: i64) -> String {
 // said on the list. A place already located, or without an address, goes
 // straight back: the stored point is the cache.
 pub async fn locate(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     Extension(geocoder): Extension<Option<Geocoder>>,
     content: SiteContent,
     Path(id): Path<i64>,
@@ -175,7 +171,7 @@ pub async fn locate(
 // POST /places/{id}/locate — the match picked (or none), then back to the
 // list.
 pub async fn pick(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     content: SiteContent,
     Path(id): Path<i64>,
     Form(pick): Form<Pick>,
@@ -199,17 +195,13 @@ pub async fn pick(
 
 // GET /places/{id} — the place, and everything that can be done there (the
 // shopping list): its todos and its kinds', open first, done ones sinking.
-pub async fn here(
-    State(pool): State<SqlitePool>,
-    content: SiteContent,
-    Path(id): Path<i64>,
-) -> Response {
+pub async fn here(State(pool): State<Pool>, content: SiteContent, Path(id): Path<i64>) -> Response {
     let read = async {
         let Some(place) = find(&pool, id).await? else {
             return Ok(None);
         };
         let kinds = kinds::names_of(&pool, id).await?;
-        Ok::<_, sqlx::Error>(Some((place, kinds, todos::at_place(&pool, id).await?)))
+        Ok::<_, crate::db::Error>(Some((place, kinds, todos::at_place(&pool, id).await?)))
     };
     let (place, kinds, todos) = match read.await {
         Ok(Some(read)) => read,
@@ -245,7 +237,7 @@ pub async fn here(
 // POST /places/{id}/tick — tick on a place's checklist; htmx gets its
 // contents again (re-sorted), a plain post the page.
 pub async fn tick(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     hx: sherwood::Htmx,
     content: SiteContent,
     Path(id): Path<i64>,
@@ -268,7 +260,7 @@ pub async fn tick(
 
 // POST /places/{id}/delete — its todos stay, placeless (ON DELETE SET NULL).
 pub async fn delete(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     content: SiteContent,
     Path(id): Path<i64>,
 ) -> Response {
@@ -279,7 +271,7 @@ pub async fn delete(
 }
 
 async fn places_page(
-    pool: &SqlitePool,
+    pool: &Pool,
     content: &SiteContent,
     status: StatusCode,
     draft: &Draft,
@@ -288,7 +280,7 @@ async fn places_page(
     let read = async {
         let places = all(pool).await?;
         let todos = todos::todos(pool).await?;
-        Ok::<_, sqlx::Error>((places, todos, kinds::with_places(pool).await?))
+        Ok::<_, crate::db::Error>((places, todos, kinds::with_places(pool).await?))
     };
     let (places, todos, kinds) = match read.await {
         Ok(read) => read,
@@ -353,7 +345,7 @@ fn gone(content: &SiteContent) -> Response {
     message(content, StatusCode::NOT_FOUND, "That place is gone.")
 }
 
-fn unavailable(content: &SiteContent, err: &sqlx::Error) -> Response {
+fn unavailable(content: &SiteContent, err: &crate::db::Error) -> Response {
     tracing::error!("places: {err}");
     message(
         content,

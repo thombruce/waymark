@@ -139,7 +139,7 @@ mod tests {
 
     use super::{Found, Geocoder, point};
 
-    type TestResult = Result<(), Box<dyn std::error::Error>>;
+    type TestResult = crate::testing::TestResult;
 
     #[test]
     fn points_must_be_on_the_globe() {

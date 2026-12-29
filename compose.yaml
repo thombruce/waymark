@@ -1,0 +1,15 @@
+# Postgres for development and tests: `docker compose up -d`.
+# DATABASE_URL=postgres://waymark:waymark@localhost:5432/waymark
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: waymark
+      POSTGRES_PASSWORD: waymark
+      POSTGRES_DB: waymark
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres:/var/lib/postgresql/data
+volumes:
+  postgres:
