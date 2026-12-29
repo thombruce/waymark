@@ -344,12 +344,21 @@ mod tests {
         assert!(body.starts_with(r#"<section id="todos">"#), "{body}");
         assert!(body.contains("autofocus"), "{body}");
         assert!(titles(&app).await?.is_empty());
-        // A todo that's gone leaves the list when ticked.
+        // Ticking a todo that's gone answers with the list as it is, aimed
+        // at the list (not the row it was sent from).
         let res = app
             .clone()
             .oneshot(post("/todos/1/done", "done=on", true)?)
             .await?;
-        assert_eq!(body_string(res).await?, "");
+        assert_eq!(
+            res.headers().get("hx-retarget").map(HeaderValue::as_bytes),
+            Some(&b"#todos"[..])
+        );
+        assert!(
+            body_string(res)
+                .await?
+                .starts_with(r#"<section id="todos">"#)
+        );
         Ok(())
     }
 
@@ -390,17 +399,15 @@ mod tests {
             .await?;
         sqlx::query("DROP TABLE todos").execute(&pool).await?;
 
-        // An item's failure is an item: valid inside the list.
-        let res = app
-            .clone()
-            .oneshot(post("/todos/1/done", "done=on", true)?)
-            .await?;
-        assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        let body = body_string(res).await?;
-        assert!(body.starts_with(r#"<li role="alert">"#), "{body}");
-
-        // The list's goes to the status line, leaving the list and draft.
-        for uri in ["/todos", "/todos/1/up", "/todos/1/delete"] {
+        // Every failure goes to the status line, leaving the list, a row
+        // with its sub-tasks, and a draft.
+        for uri in [
+            "/todos/1/done",
+            "/todos/1/subtasks",
+            "/todos",
+            "/todos/1/up",
+            "/todos/1/delete",
+        ] {
             let res = app.clone().oneshot(post(uri, "title=Eggs", true)?).await?;
             assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR, "{uri}");
             let header = |name: &str| res.headers().get(name).and_then(|v| v.to_str().ok());
@@ -1149,7 +1156,7 @@ mod tests {
         // Collapsed under the parent with progress; open when asked.
         let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
         assert!(
-            list.contains(r#"<details id="subtasks-1"><summary>0 of 2 done</summary>"#),
+            list.contains(r#"<details id="subtasks-1"><summary aria-label="Sub-tasks: 0 of 2 done">0 of 2 done</summary>"#),
             "{list}"
         );
         assert!(
@@ -1171,7 +1178,7 @@ mod tests {
         let item = body_string(res).await?;
         assert!(item.starts_with(r#"<li id="todo-1""#), "{item}");
         assert!(
-            item.contains(r#"<details id="subtasks-1" open><summary>1 of 2 done</summary>"#),
+            item.contains(r#"<details id="subtasks-1" open><summary aria-label="Sub-tasks: 1 of 2 done">1 of 2 done</summary>"#),
             "{item}"
         );
         assert!(
@@ -1211,7 +1218,11 @@ mod tests {
             .clone()
             .oneshot(post("/todos/2/subtasks", "title=Oat", true)?)
             .await?;
-        assert_eq!(body_string(res).await?, "");
+        assert!(
+            body_string(res)
+                .await?
+                .starts_with(r#"<section id="todos">"#)
+        );
         assert_eq!(titles(&app).await?.len(), 4);
         let res = app
             .clone()
@@ -1240,7 +1251,7 @@ mod tests {
             "{page}"
         );
         assert!(
-            page.contains(r#"<option value="">Same as Pick up groceries</option>"#),
+            page.contains(r#"<option value="">Same as Pick up groceries (no place)</option>"#),
             "{page}"
         );
         assert!(!page.contains("subtasks-heading"), "{page}");
@@ -1284,7 +1295,25 @@ mod tests {
             .execute(&pool)
             .await?;
 
-        // The calendar: Milk on the parent's day, Cake on its own, labelled.
+        // "Same as" names the parent's place; saving it keeps none of its own.
+        let page = body_string(app.clone().oneshot(get("/todos/2/edit")?).await?).await?;
+        assert!(
+            page.contains(r#"<option value="">Same as Groceries (Tesco)</option>"#),
+            "{page}"
+        );
+        app.clone()
+            .oneshot(post("/todos/2/edit", "title=Milk&due=&place=", false)?)
+            .await?;
+        let own: Option<i64> = sqlx::query_scalar("SELECT place_id FROM todos WHERE id = 2")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(own, None);
+        // The places page lists it at the parent's place, labelled.
+        let page = body_string(app.clone().oneshot(get("/places")?).await?).await?;
+        assert!(page.contains(">Milk (Groceries)</a>"), "{page}");
+
+        // The calendar: Milk on the parent's day, after the parent (by date,
+        // then list order, not by its own empty date), Cake on its own.
         let month = format!("{:04}-{:02}", today.year(), u8::from(today.month()));
         let page = body_string(
             app.clone()
@@ -1293,6 +1322,11 @@ mod tests {
         )
         .await?;
         assert!(page.contains(">Milk (Groceries)</a>"), "{page}");
+        let (parent, milk) = (
+            page.find(">Groceries</a>"),
+            page.find(">Milk (Groceries)</a>"),
+        );
+        assert!(parent.is_some() && parent < milk, "{page}");
         // The map: both at Tesco, Milk today, Cake tomorrow.
         let page = body_string(app.clone().oneshot(get("/map")?).await?).await?;
         assert!(
@@ -1317,6 +1351,76 @@ mod tests {
             .await?;
         let page = body_string(app.oneshot(get(&format!("/map?day={tomorrow}"))?).await?).await?;
         assert!(page.contains(">Milk (Groceries)</a>"), "{page}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn acting_on_a_sub_task_thats_gone_answers_with_the_list() -> TestResult {
+        let app = groceries().await?;
+        // Milk deleted elsewhere; its row's controls still aim at the parent.
+        app.clone()
+            .oneshot(post("/todos/2/delete", "", false)?)
+            .await?;
+        for (uri, form) in [
+            ("/todos/2/done", "done=on"),
+            ("/todos/2/up", ""),
+            ("/todos/2/delete", ""),
+        ] {
+            let res = app.clone().oneshot(post(uri, form, true)?).await?;
+            let retarget = res.headers().get("hx-retarget").map(HeaderValue::as_bytes);
+            assert_eq!(retarget, Some(&b"#todos"[..]), "{uri}");
+            assert!(
+                body_string(res)
+                    .await?
+                    .starts_with(r#"<section id="todos">"#),
+                "{uri}"
+            );
+        }
+        // Dragging the todos keeps the sub-tasks in their order.
+        app.clone()
+            .oneshot(post("/todos/order", "order=4,1", false)?)
+            .await?;
+        assert_eq!(
+            titles(&app).await?,
+            ["Post the letter", "Pick up groceries", "Bread"]
+        );
+        // A bad or gone ?open is ignored.
+        for uri in ["/todos?open=abc", "/todos?open=99"] {
+            let res = app.clone().oneshot(get(uri)?).await?;
+            assert_eq!(res.status(), StatusCode::OK, "{uri}");
+            assert!(
+                !body_string(res).await?.contains("subtasks-1\" open"),
+                "{uri}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sub_tasks_are_added_from_the_edit_page_one_after_another() -> TestResult {
+        let app = groceries().await?;
+        let res = app
+            .clone()
+            .oneshot(post("/todos/1/subtasks", "title=Jam&back=edit", false)?)
+            .await?;
+        let to = res.headers().get(LOCATION).map(HeaderValue::as_bytes);
+        assert_eq!(to, Some(&b"/todos/1/edit?adding=1"[..]));
+        // The cursor in the sub-task field, not the title.
+        let page = body_string(app.clone().oneshot(get("/todos/1/edit?adding=1")?).await?).await?;
+        assert!(page.contains(r#"autocomplete="off" autofocus>"#), "{page}");
+        assert_eq!(page.matches("autofocus").count(), 1, "{page}");
+        // Refused: the edit page again, the message at the field.
+        let res = app
+            .clone()
+            .oneshot(post("/todos/1/subtasks", "title=+&back=edit", false)?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let page = body_string(res).await?;
+        assert!(
+            page.contains(r#"<div id="subtask-error" role="alert">Add a title.</div>"#),
+            "{page}"
+        );
+        assert!(page.contains("<h1>Edit todo</h1>"), "{page}");
         Ok(())
     }
 }

@@ -36,6 +36,10 @@ pub struct Todo {
     // When it's due counting its parent's (a sub-task without a date of its
     // own has its parent's): what the calendar goes by.
     pub effective_due: Option<String>,
+    // Where, likewise (what the places page goes by), and the parent's
+    // place's name (what "Same as" means on a sub-task's edit page).
+    pub effective_place_id: Option<i64>,
+    pub parent_place: Option<String>,
 }
 
 impl Todo {
@@ -55,9 +59,12 @@ macro_rules! select_todos {
     ($rest:literal) => {
         concat!(
             "SELECT t.id, t.title, t.done, t.due, t.place_id, p.name AS place,
-                    t.parent_id, pt.title AS parent, COALESCE(t.due, pt.due) AS effective_due
+                    t.parent_id, pt.title AS parent, COALESCE(t.due, pt.due) AS effective_due,
+                    COALESCE(t.place_id, pt.place_id) AS effective_place_id,
+                    pp.name AS parent_place
              FROM todos t LEFT JOIN places p ON p.id = t.place_id
-                 LEFT JOIN todos pt ON pt.id = t.parent_id ",
+                 LEFT JOIN todos pt ON pt.id = t.parent_id
+                 LEFT JOIN places pp ON pp.id = pt.place_id ",
             $rest
         )
     };
@@ -106,7 +113,8 @@ pub fn check(draft: &Draft) -> Result<(String, Option<Date>), Refusal> {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Opened {
-    open: Option<i64>,
+    // Text, so a bad value is ignored rather than refused.
+    open: String,
 }
 
 // GET /todos[?open=17]
@@ -115,7 +123,7 @@ pub async fn show(
     content: SiteContent,
     Query(opened): Query<Opened>,
 ) -> Response {
-    let open = opened.open.map(|id| (id, Open::Yes));
+    let open = opened.open.trim().parse().ok().map(|id| (id, Open::Yes));
     let draft = Draft::default();
     list_page(&pool, &content, StatusCode::OK, &draft, None, false, open).await
 }
@@ -139,7 +147,7 @@ pub async fn add(
         }
     };
     if let Err(err) = insert(&pool, &title, due).await {
-        return unavailable(&hx, &content, "adding a todo", &err, Scope::List);
+        return unavailable(&hx, &content, "adding a todo", &err);
     }
     if hx.fragment() {
         list_fragment(
@@ -173,13 +181,16 @@ pub async fn done(
     Form(form): Form<Done>,
 ) -> Response {
     match set_done(&pool, id, form.done.is_some()).await {
-        Err(err) => unavailable(&hx, &content, "marking a todo", &err, Scope::Item),
-        // A todo that's gone (deleted elsewhere) leaves the list; a sub-task
-        // answers with its parent, open, so "2 of 5" stays true.
+        Err(err) => unavailable(&hx, &content, "marking a todo", &err),
+        // A sub-task answers with its parent, open, so "2 of 5" stays true;
+        // a todo that's gone (deleted elsewhere), with the list as it is.
         Ok(todo) if hx.fragment() => match todo.map(|t| t.parent_id) {
             Some(Some(parent)) => item_fragment(&pool, &content, parent, Open::Yes).await,
             Some(None) => item_fragment(&pool, &content, id, Open::No).await,
-            None => Html("").into_response(),
+            None => {
+                let draft = Draft::default();
+                list_fragment(&pool, &content, StatusCode::OK, &draft, None, false).await
+            }
         },
         Ok(todo) => back_to(todo.and_then(|t| t.parent_id)),
     }
@@ -194,10 +205,10 @@ pub async fn delete(
 ) -> Response {
     let parent = match find(&pool, id).await {
         Ok(todo) => todo.and_then(|t| t.parent_id),
-        Err(err) => return unavailable(&hx, &content, "deleting a todo", &err, Scope::List),
+        Err(err) => return unavailable(&hx, &content, "deleting a todo", &err),
     };
     if let Err(err) = remove(&pool, id).await {
-        return unavailable(&hx, &content, "deleting a todo", &err, Scope::List);
+        return unavailable(&hx, &content, "deleting a todo", &err);
     }
     match parent {
         _ if !hx.fragment() => back_to(parent),
@@ -240,7 +251,7 @@ pub async fn order(
         .filter_map(|id| id.trim().parse().ok())
         .collect();
     if let Err(err) = set_order(&pool, &ids).await {
-        return unavailable(&hx, &content, "reordering todos", &err, Scope::List);
+        return unavailable(&hx, &content, "reordering todos", &err);
     }
     if hx.fragment() {
         list_fragment(
@@ -311,12 +322,12 @@ async fn reorder(
 ) -> Response {
     // At either end nothing moves, and the list is shown as it is.
     if let Err(err) = swap_with_neighbour(pool, id, direction).await {
-        return unavailable(hx, content, "moving a todo", &err, Scope::List);
+        return unavailable(hx, content, "moving a todo", &err);
     }
     // A sub-task moves among its siblings: its parent answers, open.
     let parent = match find(pool, id).await {
         Ok(todo) => todo.and_then(|t| t.parent_id),
-        Err(err) => return unavailable(hx, content, "moving a todo", &err, Scope::List),
+        Err(err) => return unavailable(hx, content, "moving a todo", &err),
     };
     if let Some(parent) = parent {
         return if hx.fragment() {
@@ -456,9 +467,8 @@ pub async fn remove(pool: &SqlitePool, id: i64) -> Result<(), sqlx::Error> {
 }
 
 // Swap positions with the todo just above or below (among its siblings), in
-// one transaction, and
-// say whether it moved: at either end (or for a todo that's gone) it
-// doesn't. IMMEDIATE takes the write lock up front: a deferred transaction
+// one transaction, and say whether it moved: at either end (or for a todo
+// that's gone) it doesn't. IMMEDIATE takes the write lock up front: a deferred transaction
 // that reads, then writes, can fail with "busy" when another write overlaps.
 pub async fn swap_with_neighbour(
     pool: &SqlitePool,
@@ -579,8 +589,8 @@ pub enum Open<'a> {
     },
 }
 
-// One todo's item (with its sub-tasks), for htmx to swap; nothing if it's
-// gone, which removes it.
+// One todo's item (with its sub-tasks), for htmx to swap; the list if it's
+// gone.
 async fn item_fragment(
     pool: &SqlitePool,
     content: &SiteContent,
@@ -598,10 +608,14 @@ async fn item_fragment(
             let markup = item(&todo, &subs, open, content, dates::today());
             (status, Html(markup.into_string())).into_response()
         }
-        Ok((None, _)) => Html("").into_response(),
+        // Gone (deleted elsewhere): the list as it is.
+        Ok((None, _)) => {
+            let draft = Draft::default();
+            list_fragment(pool, content, StatusCode::OK, &draft, None, false).await
+        }
         Err(err) => {
             tracing::error!("reading a todo: {err}");
-            fragment_error(Scope::Item)
+            fragment_error()
         }
     }
 }
@@ -638,6 +652,9 @@ pub async fn add_subtask(
             };
             return item_fragment(&pool, &content, id, open).await;
         }
+        Err(message) if draft.back == "edit" => {
+            return crate::edit::refused_subtask(&pool, &content, id, &draft.title, message).await;
+        }
         Err(message) => {
             let open = Some((
                 id,
@@ -652,13 +669,17 @@ pub async fn add_subtask(
         }
     };
     match insert_subtask(&pool, id, &title).await {
-        Err(err) => unavailable(&hx, &content, "adding a sub-task", &err, Scope::Item),
-        // Gone, or itself a sub-task: nothing to add to.
-        Ok(false) if hx.fragment() => Html("").into_response(),
+        Err(err) => unavailable(&hx, &content, "adding a sub-task", &err),
+        // Gone, or itself a sub-task: nothing to add to; the list as it is.
+        Ok(false) if hx.fragment() => {
+            let draft = Draft::default();
+            list_fragment(&pool, &content, StatusCode::OK, &draft, None, false).await
+        }
         Ok(false) => Redirect::to("/todos").into_response(),
         Ok(true) if hx.fragment() => item_fragment(&pool, &content, id, Open::Focused).await,
+        // Back to the edit page, the cursor in the field for the next.
         Ok(true) if draft.back == "edit" => {
-            Redirect::to(&format!("/todos/{id}/edit")).into_response()
+            Redirect::to(&format!("/todos/{id}/edit?adding=1")).into_response()
         }
         Ok(true) => back_to(Some(id)),
     }
@@ -706,39 +727,29 @@ async fn list_fragment(
     problem: Option<Refusal>,
     focus: bool,
 ) -> Response {
+    // Retargeted, as a request about a row (a sub-task that's gone, say)
+    // can fall back to the whole list: it replaces the list, never the row.
     match todos(pool).await {
         Ok(todos) => (
             status,
+            [("hx-retarget", "#todos"), ("hx-reswap", "outerHTML")],
             Html(list(&todos, content, draft, problem, focus, None).into_string()),
         )
             .into_response(),
         Err(err) => {
             tracing::error!("reading todos: {err}");
-            fragment_error(Scope::List)
+            fragment_error()
         }
     }
 }
 
 pub const UNAVAILABLE: &str = "Waymark can't reach its database right now.";
 
-// What a failed request was swapping: one item, or the list.
-#[derive(Clone, Copy)]
-enum Scope {
-    Item,
-    List,
-}
-
 // A failed write: the error page, or for htmx a fragment (`fragment_error`).
-fn unavailable(
-    hx: &Htmx,
-    content: &SiteContent,
-    doing: &str,
-    err: &sqlx::Error,
-    scope: Scope,
-) -> Response {
+fn unavailable(hx: &Htmx, content: &SiteContent, doing: &str, err: &sqlx::Error) -> Response {
     tracing::error!("{doing}: {err}");
     if hx.fragment() {
-        fragment_error(scope)
+        fragment_error()
     } else {
         let body = html! { h1 { "Todos" } p role="alert" { (UNAVAILABLE) } };
         (
@@ -749,23 +760,16 @@ fn unavailable(
     }
 }
 
-// The message for htmx, valid where it lands: an item becomes an alert item
-// in the list; for the list, the message goes to `#todo-status` instead,
-// so the list and a typed draft stay.
-fn fragment_error(scope: Scope) -> Response {
-    let status = StatusCode::INTERNAL_SERVER_ERROR;
-    match scope {
-        Scope::Item => {
-            let item = html! { li role="alert" { (UNAVAILABLE) } };
-            (status, Html(item.into_string())).into_response()
-        }
-        Scope::List => (
-            status,
-            [("hx-retarget", "#todo-status"), ("hx-reswap", "innerHTML")],
-            Html(UNAVAILABLE),
-        )
-            .into_response(),
-    }
+// The message for htmx: in `#todo-status`, outside the list, whatever the
+// request was swapping, so the list, a row with its sub-tasks, and a typed
+// draft all stay.
+fn fragment_error() -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        [("hx-retarget", "#todo-status"), ("hx-reswap", "innerHTML")],
+        Html(UNAVAILABLE),
+    )
+        .into_response()
 }
 
 // The add form and the list: what an add or a move swaps. `focus` puts the
@@ -848,8 +852,8 @@ pub fn fields(title_label: &str, draft: &Draft, problem: Option<Refusal>, focus:
 // its own form, so it works without JS; htmx swaps the list (moves,
 // delete). Controls have ids so htmx keeps focus on the one used.
 //
-// A todo with sub-tasks has a <details> after its title: "2 of 5 done" in
-// the row, then, below it, the sub-tasks (rows like this, minus the drag
+// A todo with sub-tasks ends in a <details>: "2 of 5 done" at the end of the
+// row, then, below it, the sub-tasks (rows like this, minus the drag
 // handle for now) and a form to add one. A sub-task's actions answer with its parent's item, so they
 // target that.
 fn item(todo: &Todo, subs: &[&Todo], open: Open<'_>, content: &SiteContent, today: Date) -> Markup {
@@ -883,11 +887,6 @@ fn item(todo: &Todo, subs: &[&Todo], open: Open<'_>, content: &SiteContent, toda
                 noscript { button aria-label=(format!("Save: {}", todo.title)) { "Save" } }
             }
             label for=(checkbox) { (todo.title) }
-            // Right after the title: its summary ("2 of 5 done") sits in the
-            // row, its contents drop below (waymark.css).
-            @if !subs.is_empty() || !matches!(open, Open::No) {
-                (subtask_list(todo, subs, open, content, today))
-            }
             @if let Some(place) = &todo.place {
                 span id=(format!("place-{}", todo.id)) data-place { "at " (place) }
             }
@@ -924,6 +923,12 @@ fn item(todo: &Todo, subs: &[&Todo], open: Open<'_>, content: &SiteContent, toda
                     (icon(content, "trash-2"))
                 }
             }
+            // Last, so keyboard and reading order are the row's own first,
+            // then its sub-tasks: the summary ends the row, the contents
+            // drop below it (waymark.css).
+            @if !subs.is_empty() || !matches!(open, Open::No) {
+                (subtask_list(todo, subs, open, content, today))
+            }
         }
     }
 }
@@ -947,7 +952,13 @@ fn subtask_list(
     let action = format!("/todos/{}/subtasks", todo.id);
     html! {
         details id=(format!("subtasks-{}", todo.id)) open[!matches!(open, Open::No)] {
-            summary { (done) " of " (subs.len()) " done" }
+            @if subs.is_empty() {
+                summary { "No sub-tasks" }
+            } @else {
+                summary aria-label=(format!("Sub-tasks: {done} of {} done", subs.len())) {
+                    (done) " of " (subs.len()) " done"
+                }
+            }
             @if !subs.is_empty() {
                 ul {
                     @for sub in subs { (item(sub, &[], Open::No, content, today)) }

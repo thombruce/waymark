@@ -4,22 +4,36 @@
 // todo's page also lists its sub-tasks and adds them; a sub-task's says
 // whose it is, and that an empty date or place means its parent's.
 use axum::Form;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use maud::{Markup, html};
+use serde::Deserialize;
 use sherwood::{SiteContent, page};
 use sqlx::SqlitePool;
 
 use crate::places::{self, Place};
 use crate::todos::{self, Draft, Refusal, Todo};
 
-// GET /todos/{id}/edit
+// `?adding=1`: back from adding a sub-task, so the cursor goes to the next.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Adding {
+    adding: String,
+}
+
+// GET /todos/{id}/edit[?adding=1]
 pub async fn form(
     State(pool): State<SqlitePool>,
     content: SiteContent,
     Path(id): Path<i64>,
+    Query(query): Query<Adding>,
 ) -> Response {
+    let adding = if query.adding.is_empty() {
+        SubForm::Idle
+    } else {
+        SubForm::Focused
+    };
     match read(&pool, id).await {
         Ok(Some((todo, subs, places))) => {
             let draft = Draft {
@@ -31,11 +45,47 @@ pub async fn form(
                 todo: &todo,
                 subs: &subs,
                 places: &places,
+                adding,
             };
             edit_page(&content, shown, &draft, None, StatusCode::OK)
         }
         Ok(None) => gone(&content),
         Err(err) => unavailable(&content, &err),
+    }
+}
+
+// A refused sub-task add from this page: the page again, with the message
+// at the sub-task field (its other fields as saved).
+pub async fn refused_subtask(
+    pool: &SqlitePool,
+    content: &SiteContent,
+    id: i64,
+    title: &str,
+    message: &'static str,
+) -> Response {
+    match read(pool, id).await {
+        Ok(Some((todo, subs, places))) => {
+            let draft = Draft {
+                title: todo.title.clone(),
+                due: todo.due.clone().unwrap_or_default(),
+                place: todo.place_id.map(|id| id.to_string()).unwrap_or_default(),
+            };
+            let shown = Shown {
+                todo: &todo,
+                subs: &subs,
+                places: &places,
+                adding: SubForm::Refused { title, message },
+            };
+            edit_page(
+                content,
+                shown,
+                &draft,
+                None,
+                StatusCode::UNPROCESSABLE_ENTITY,
+            )
+        }
+        Ok(None) => gone(content),
+        Err(err) => unavailable(content, &err),
     }
 }
 
@@ -57,6 +107,7 @@ pub async fn save(
         todo: &todo,
         subs: &subs,
         places: &places,
+        adding: SubForm::Idle,
     };
     // A place from the list, or none.
     let place = match draft.place.trim() {
@@ -79,12 +130,8 @@ pub async fn save(
             return edit_page(&content, shown, &draft, Some(refusal), status);
         }
     };
-    // A sub-task's parent shows open.
-    let back = todo
-        .parent_id
-        .map_or_else(|| "/todos".to_owned(), |p| format!("/todos?open={p}"));
     match todos::update(&pool, id, &title, due, place).await {
-        Ok(true) => Redirect::to(&back).into_response(),
+        Ok(true) => Redirect::to(&back_to(&todo)).into_response(),
         Ok(false) => gone(&content),
         // The place was deleted after the check above: the foreign key
         // refuses it, so say so as for any place not in the list.
@@ -105,6 +152,12 @@ pub async fn save(
     }
 }
 
+// The list, a sub-task's parent open: where saving or cancelling goes.
+fn back_to(todo: &Todo) -> String {
+    todo.parent_id
+        .map_or_else(|| "/todos".to_owned(), |p| format!("/todos?open={p}"))
+}
+
 // The todo, its sub-tasks and the places to pick from; None if it's gone.
 async fn read(
     pool: &SqlitePool,
@@ -123,6 +176,18 @@ struct Shown<'a> {
     todo: &'a Todo,
     subs: &'a [Todo],
     places: &'a [Place],
+    adding: SubForm<'a>,
+}
+
+// The sub-task form: as is, focused (after adding one), or refused.
+#[derive(Clone, Copy)]
+enum SubForm<'a> {
+    Idle,
+    Focused,
+    Refused {
+        title: &'a str,
+        message: &'static str,
+    },
 }
 
 fn edit_page(
@@ -132,8 +197,18 @@ fn edit_page(
     problem: Option<Refusal>,
     status: StatusCode,
 ) -> Response {
-    let Shown { todo, subs, places } = shown;
+    let Shown {
+        todo,
+        subs,
+        places,
+        adding,
+    } = shown;
+    let (sub_title, sub_problem) = match adding {
+        SubForm::Refused { title, message } => (title, Some(message)),
+        _ => ("", None),
+    };
     let id = todo.id;
+    let back = back_to(todo);
     let place_refused = problem.filter(|p| p.field == "place");
     let parent = todo.parent_id.zip(todo.parent.as_deref());
     let body = html! {
@@ -146,7 +221,8 @@ fn edit_page(
             }
         }
         form method="post" action=(format!("/todos/{id}/edit")) {
-            (todos::fields("Todo", draft, problem, true))
+            // The cursor in the title, unless it's adding sub-tasks.
+            (todos::fields("Todo", draft, problem, matches!(adding, SubForm::Idle)))
             label for="place" { "Place (optional)" }
             select id="place" name="place"
                 autofocus[place_refused.is_some()]
@@ -154,7 +230,10 @@ fn edit_page(
                 aria-describedby=[place_refused.map(|_| "place-error")] {
                 option value="" {
                     @match parent {
-                        Some((_, parent)) => { "Same as " (parent) },
+                        Some((_, parent)) => {
+                            "Same as " (parent) " ("
+                            (todo.parent_place.as_deref().unwrap_or("no place")) ")"
+                        },
                         None => "No place",
                     }
                 }
@@ -166,7 +245,7 @@ fn edit_page(
             p { a href="/places" { "Add or change places" } }
             button { "Save" }
             " "
-            a href="/todos" { "Cancel" }
+            a href=(back) { "Cancel" }
         }
         // A todo's sub-tasks (a sub-task has none: one level).
         @if parent.is_none() {
@@ -184,8 +263,15 @@ fn edit_page(
                 }
                 form method="post" action=(format!("/todos/{id}/subtasks")) {
                     input type="hidden" name="back" value="edit";
+                    @if let Some(message) = sub_problem {
+                        div id="subtask-error" role="alert" { (message) }
+                    }
                     label for="subtask" { "New sub-task" }
-                    input id="subtask" name="title" required maxlength="200" autocomplete="off";
+                    input id="subtask" name="title" value=(sub_title) required maxlength="200"
+                        autocomplete="off"
+                        autofocus[!matches!(adding, SubForm::Idle)]
+                        aria-invalid=[sub_problem.map(|_| "true")]
+                        aria-describedby=[sub_problem.map(|_| "subtask-error")];
                     button { "Add" }
                 }
             }

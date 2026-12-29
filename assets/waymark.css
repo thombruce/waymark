@@ -49,11 +49,11 @@ main > form {
   color: var(--color-muted);
 }
 
-/* Sub-tasks: a <details> after the title. Where ::details-content works,
-   the details box goes (display: contents), so its summary, "2 of 5 done",
-   sits in the row beside the title and its contents take a line of their
-   own below the row's controls (order: 1). Elsewhere the whole details
-   drops below the row instead. */
+/* Sub-tasks: a <details> last in the row (so keyboard and reading order are
+   the row's own controls, then its sub-tasks). Where ::details-content
+   works, the details box goes (display: contents), so its summary, "2 of 5
+   done", ends the row and its contents take a line of their own below it
+   (order: 1). Elsewhere the whole details drops below the row instead. */
 #todos li > details {
   order: 1;
   flex-basis: 100%;
@@ -92,7 +92,7 @@ main > form {
   }
 }
 
-/* Phones: a row's details (its sub-task count, place, date) take a second
+/* Phones: a row's details (its place, date, sub-task count) take a second
    line under the title (a zero-height break before them, order 1), so the
    first keeps the checkbox, title and controls; the open sub-tasks follow
    (order 2). Indented to the title. */
@@ -109,9 +109,10 @@ main > form {
     order: 1;
   }
 
-  #todos li > label + details > summary,
+  /* Whichever comes first: place, else date, else the count. */
   #todos li > label + [data-place],
-  #todos li > label + [data-due] {
+  #todos li > label + [data-due],
+  #todos li:not(:has(> [data-place], > [data-due])) > details > summary {
     margin-left: var(--gutter-lg);
   }
 
