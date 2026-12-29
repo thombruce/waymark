@@ -2472,7 +2472,7 @@ mod tests {
             .await?;
         assert_eq!(
             res.headers().get(LOCATION).map(HeaderValue::as_bytes),
-            Some(&b"/tags/weekend"[..])
+            Some(&b"/tags/weekend?adding=1"[..])
         );
         let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
         assert!(
@@ -2504,6 +2504,75 @@ mod tests {
                 .any(|l| l.starts_with("#2 ☐ Water the plants") && l.ends_with("+home")),
             "{lines:?}"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_tags_page_adds_only_to_a_tag_and_says_what_was_wrong() -> TestResult {
+        let pool = connect("sqlite::memory:").await?;
+        let app = app_on(pool.clone()).await?;
+        app.clone()
+            .oneshot(post("/todos", "title=Gloves+%2Bski-trip", false)?)
+            .await?;
+        // Not a tag (no such one, or not a name): nothing made.
+        for path in ["/tags/foo%20bar", "/tags/caf%C3%A9", "/tags/nope"] {
+            let res = app.clone().oneshot(post(path, "title=Wax", false)?).await?;
+            assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path}");
+            let res = app
+                .clone()
+                .oneshot(post(&format!("{path}/tick"), "todo=1&done=on", false)?)
+                .await?;
+            assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+        let tags: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tags")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(tags, 1);
+        let open: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM todos WHERE NOT done")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(open, 1);
+        // A refused title: the page again, the message at the field, the
+        // draft kept.
+        let res = app
+            .clone()
+            .oneshot(post("/tags/ski-trip", "title=%2Bgear", false)?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let page = body_string(res).await?;
+        assert!(
+            page.contains(
+                r#"<div id="title-error" role="alert">Add a title as well as tags.</div>"#
+            ),
+            "{page}"
+        );
+        assert!(page.contains(r#"value="+gear" required maxlength="1000" autocomplete="off" autofocus aria-invalid="true" aria-describedby="title-error""#), "{page}");
+        // After an add, the cursor back in the field.
+        let page = body_string(app.clone().oneshot(get("/tags/ski-trip?adding=1")?).await?).await?;
+        assert!(page.contains(r#"autocomplete="off" autofocus>"#), "{page}");
+
+        // More than twenty tags in a title: refused, on the list and over
+        // SSH; "café" isn't a tag, so it stays in the title.
+        let many = (0..21)
+            .map(|n| format!("%2Bt{n}"))
+            .collect::<Vec<_>>()
+            .join("+");
+        let res = app
+            .clone()
+            .oneshot(post("/todos", &format!("title=x+{many}"), false)?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(body_string(res).await?.contains("Keep it to 20 tags."));
+        let refused = crate::terminal::add(pool.clone(), "+tags".to_owned()).await?;
+        assert!(matches!(refused, sherwood::Outcome::Rejected(_)));
+        app.clone()
+            .oneshot(post("/todos", "title=Coffee+%2Bcaf%C3%A9", false)?)
+            .await?;
+        assert_eq!(titles(&app).await?, ["Gloves", "Coffee +café"]);
+        // A sub-task over SSH takes its +tags too.
+        crate::terminal::subtask(pool.clone(), "1 Wax +gear".to_owned()).await?;
+        let page = body_string(app.oneshot(get("/tags/gear")?).await?).await?;
+        assert_eq!(here_labels(&page), ["Wax (Gloves)"]);
         Ok(())
     }
 }

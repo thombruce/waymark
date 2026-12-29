@@ -246,13 +246,21 @@ pub async fn add(
     Form(draft): Form<Draft>,
 ) -> Response {
     // `+tag` words are its tags; the rest is the title.
-    let (text, tags) = crate::tags::split(&draft.title);
-    let stripped = Draft {
-        title: text,
-        due: draft.due.clone(),
-        ..Draft::default()
-    };
-    let (title, due) = match check(&stripped) {
+    let checked = crate::tags::title_and_tags(&draft.title)
+        .map_err(|message| Refusal {
+            field: "title",
+            message,
+        })
+        .and_then(|(title, tags)| {
+            let stripped = Draft {
+                title,
+                due: draft.due.clone(),
+                ..Draft::default()
+            };
+            let (title, due) = check(&stripped)?;
+            Ok((title, due, tags))
+        });
+    let (title, due, tags) = match checked {
         Ok(checked) => checked,
         Err(refusal) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
@@ -536,6 +544,7 @@ pub async fn insert_tagged(
 
 // Add a sub-task to the end of a parent's; None if the parent is gone or is
 // itself a sub-task (one level only).
+#[cfg(test)]
 pub async fn insert_subtask(
     pool: &SqlitePool,
     parent: i64,
@@ -1084,9 +1093,8 @@ pub async fn add_subtask(
     Path(id): Path<i64>,
     Form(draft): Form<SubDraft>,
 ) -> Response {
-    let (text, tags) = crate::tags::split(&draft.title);
-    let title = match validate(&text) {
-        Ok(title) => title,
+    let (title, tags) = match crate::tags::title_and_tags(&draft.title) {
+        Ok(checked) => checked,
         Err(message) if hx.fragment() => {
             let open = Open::Refused {
                 title: &draft.title,
