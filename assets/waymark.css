@@ -360,7 +360,7 @@ form[action$="/edit"] > button + a {
   color: var(--color-error-text);
 }
 
+/* Drizzle indents a nested checklist already. */
 #here li > ul {
   flex-basis: 100%;
-  margin-left: var(--gutter-lg);
 }

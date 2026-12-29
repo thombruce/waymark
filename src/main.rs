@@ -42,7 +42,7 @@ fn site(pool: SqlitePool, geocoder: Option<geocode::Geocoder>) -> Site<SqlitePoo
         .route("/map", get(map::show))
         .route("/places", get(places::show).post(places::add))
         .route("/places/{id}", get(places::here))
-        .route("/places/{id}/done/{todo}", post(places::tick))
+        .route("/places/{id}/tick", post(places::tick))
         .route("/places/{id}/edit", get(places::edit).post(places::save))
         .route(
             "/places/{id}/locate",
@@ -1014,7 +1014,7 @@ mod tests {
         let res = app.clone().oneshot(get("/places/1/locate")?).await?;
         assert_eq!(
             res.headers().get(LOCATION).map(HeaderValue::as_bytes),
-            Some(&b"/places"[..])
+            Some(&b"/places/1"[..])
         );
         let page = body_string(app.oneshot(get("/places")?).await?).await?;
         assert!(page.contains("data-unlocated"), "{page}");
@@ -1972,8 +1972,10 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn a_place_lists_everything_that_can_be_done_there() -> TestResult {
+    // On shops(): Milk (1, any supermarket), Stamps (2, Tesco), Groceries
+    // (3, Tesco) with Bread (5, its place) and Cake (6, a bakery), Chores
+    // (4, Home) with Eggs (7, any supermarket).
+    async fn stocked() -> Result<(Router, sqlx::SqlitePool), BoxError> {
         let (app, pool) = shops().await?;
         for title in ["Milk", "Stamps", "Groceries", "Chores"] {
             crate::todos::insert(&pool, title, None).await?;
@@ -1989,6 +1991,22 @@ mod tests {
         )
         .execute(&pool)
         .await?;
+        Ok((app, pool))
+    }
+
+    // A place page's checklist titles, in order.
+    fn here_labels(page: &str) -> Vec<String> {
+        page.split(r#"<label for="here-done-"#)
+            .skip(1)
+            .filter_map(|rest| rest.split_once('>'))
+            .filter_map(|(_, rest)| rest.split("</label>").next())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_place_lists_everything_that_can_be_done_there() -> TestResult {
+        let (app, _pool) = stocked().await?;
         let page = body_string(app.clone().oneshot(get("/places/1")?).await?).await?;
         assert!(
             page.contains("<h1>Tesco</h1>")
@@ -1999,58 +2017,97 @@ mod tests {
             page.contains(r#"<a href="/places/1/edit">Edit place</a>"#),
             "{page}"
         );
-        let labels = |page: &str| -> Vec<String> {
-            page.split(r#"<label for="here-done-"#)
-                .skip(1)
-                .filter_map(|rest| rest.split_once('>'))
-                .filter_map(|(_, rest)| rest.split("</label>").next())
-                .map(str::to_owned)
-                .collect()
-        };
         // At it, at its kind, and Groceries with the sub-task it gives its
         // place to; Eggs on its own, labelled; not Cake (a bakery) or Chores.
         assert_eq!(
-            labels(&page),
+            here_labels(&page),
             ["Milk", "Stamps", "Groceries", "Bread", "Eggs (Chores)"]
         );
         assert!(
             page.contains(
-                r#"<label for="here-done-1">Milk</label> <span data-via>any supermarket</span>"#
+                r#"<label for="here-done-1">Milk</label> <span id="here-via-1" data-via>any supermarket</span>"#
             ),
             "{page}"
         );
 
+        // Ticks are posted by the section, queued, and swap its contents; the
+        // forms post without JS; a failure has a status line;
+        // the checkbox is described by its kind (and date, when due); no
+        // credit without an address.
+        assert!(page.contains(r#"<section id="here" hx-post="/places/1/tick" hx-trigger="change" hx-target="this" hx-swap="innerHTML" hx-sync="this:queue all""#), "{page}");
+        assert!(page.contains(r#"<form method="post" action="/places/1/tick"><input type="hidden" name="todo" value="1">"#), "{page}");
+        assert!(
+            page.contains(r#"<div id="here-status" role="alert"></div><section id="here""#),
+            "{page}"
+        );
+        assert!(
+            page.contains(
+                r#"id="here-done-1" name="done" data-todo="1" autocomplete="off" aria-describedby="here-via-1""#
+            ),
+            "{page}"
+        );
+        assert!(!page.contains("Nominatim"), "{page}");
+
+        let page = body_string(app.clone().oneshot(get("/places/2")?).await?).await?;
+        assert!(
+            here_labels(&page).contains(&"Cake (Groceries)".to_owned()),
+            "{page}"
+        );
+        let res = app.clone().oneshot(get("/places/9")?).await?;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ticking_at_a_place_sinks_what_is_done() -> TestResult {
+        let (app, pool) = stocked().await?;
         // Ticking answers with the checklist, the done sinking.
         let res = app
             .clone()
-            .oneshot(post("/places/1/done/1", "done=on", true)?)
+            .oneshot(post("/places/1/tick", "todo=1&done=on", true)?)
             .await?;
         let list = body_string(res).await?;
-        assert!(list.starts_with(r#"<section id="here">"#), "{list}");
+        // Its contents only: the section stays, so a late answer still lands.
+        assert!(list.starts_with("<ul>"), "{list}");
         assert_eq!(
-            labels(&list),
+            here_labels(&list),
             ["Stamps", "Groceries", "Bread", "Eggs (Chores)", "Milk"]
         );
         assert!(
             list.contains(r#"id="here-done-1" name="done" checked"#),
             "{list}"
         );
+        // As htmx sends an unticking (done empty): unticked.
+        let res = app
+            .clone()
+            .oneshot(post("/places/1/tick", "todo=1&done=", true)?)
+            .await?;
+        let list = body_string(res).await?;
+        assert!(
+            list.contains(r#"id="here-done-1" name="done" data-todo="1""#),
+            "{list}"
+        );
+        app.clone()
+            .oneshot(post("/places/1/tick", "todo=1&done=on", true)?)
+            .await?;
         // Without JS, back to the page.
         let res = app
             .clone()
-            .oneshot(post("/places/1/done/2", "done=on", false)?)
+            .oneshot(post("/places/1/tick", "todo=2&done=on", false)?)
             .await?;
         assert_eq!(
             res.headers().get(LOCATION).map(HeaderValue::as_bytes),
             Some(&b"/places/1"[..])
         );
-        let page = body_string(app.clone().oneshot(get("/places/2")?).await?).await?;
-        assert!(
-            labels(&page).contains(&"Cake (Groceries)".to_owned()),
-            "{page}"
-        );
-        let res = app.oneshot(get("/places/9")?).await?;
-        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        // A failed tick goes to the status line, the checklist kept.
+        sqlx::query("DROP TABLE place_kinds").execute(&pool).await?;
+        let res = app
+            .clone()
+            .oneshot(post("/places/1/tick", "todo=1", true)?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let retarget = res.headers().get("hx-retarget").map(HeaderValue::as_bytes);
+        assert_eq!(retarget, Some(&b"#here-status"[..]));
         Ok(())
     }
 }
