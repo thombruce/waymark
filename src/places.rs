@@ -362,7 +362,8 @@ async fn places_page(
     };
     let mut at: HashMap<i64, Vec<&Todo>> = HashMap::new();
     for todo in &todos {
-        if let Some(place) = todo.place_id {
+        // Sub-tasks by their own place or their parent's, as on the map.
+        if let Some(place) = todo.effective_place_id {
             at.entry(place).or_default().push(todo);
         }
     }
@@ -397,7 +398,7 @@ async fn places_page(
                                 @for todo in todos {
                                     li {
                                         a href=(format!("/todos/{}/edit", todo.id))
-                                            data-done[todo.done] { (todo.title) }
+                                            data-done[todo.done] { (todo.label()) }
                                         // In words, not only struck through.
                                         @if todo.done { " (done)" }
                                     }

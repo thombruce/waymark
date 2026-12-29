@@ -99,11 +99,12 @@ fn weeks(first: Date) -> Vec<Vec<Option<Date>>> {
     days.chunks(7).map(<[Option<Date>]>::to_vec).collect()
 }
 
-// The month's todos by due date (the stored ISO string), in due order.
+// The month's todos by due date (the stored ISO string; a sub-task's own or
+// its parent's), in due order.
 fn by_day(todos: &[Todo]) -> BTreeMap<&str, Vec<&Todo>> {
     let mut days: BTreeMap<&str, Vec<&Todo>> = BTreeMap::new();
     for todo in todos {
-        if let Some(due) = todo.due.as_deref() {
+        if let Some(due) = todo.effective_due.as_deref() {
             days.entry(due).or_default().push(todo);
         }
     }
@@ -196,9 +197,9 @@ fn day_todos(todos: Option<&Vec<&Todo>>, cut: bool) -> Markup {
                 @for todo in todos {
                     li {
                         a href=(format!("/todos/{}/edit", todo.id))
-                            title=[cut.then_some(todo.title.as_str())]
+                            title=[cut.then(|| todo.label())]
                             data-done[todo.done] {
-                            (todo.title)
+                            (todo.label())
                         }
                     }
                 }
@@ -234,7 +235,7 @@ pub async fn text(pool: SqlitePool) -> Result<Text<'static>, sqlx::Error> {
         ));
         for todo in todos {
             let mark = if todo.done { "☑" } else { "☐" };
-            let line = format!("  #{} {mark} {}", todo.id, todo.title);
+            let line = format!("  #{} {mark} {}", todo.id, todo.label());
             lines.push(if todo.done {
                 Line::styled(line, dim.add_modifier(Modifier::CROSSED_OUT))
             } else {

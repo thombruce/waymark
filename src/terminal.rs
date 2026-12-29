@@ -7,11 +7,14 @@ use sherwood::Outcome;
 use sherwood::ratatui::style::{Modifier, Style};
 use sherwood::ratatui::text::{Line, Text};
 use sqlx::SqlitePool;
+use time::Date;
 
 use crate::dates;
-use crate::todos::{self, Direction};
+use crate::todos::{self, Direction, Todo};
 
-// The screen: each todo with its id, ticked off ones crossed out.
+// The screen: each todo with its id, ticked off ones crossed out, its
+// sub-tasks indented under it (always shown: a screen holds no state to
+// open and close them with).
 pub async fn text(pool: SqlitePool) -> Result<Text<'static>, sqlx::Error> {
     let todos = todos::todos(&pool).await?;
     let dim = Style::default().add_modifier(Modifier::DIM);
@@ -24,28 +27,51 @@ pub async fn text(pool: SqlitePool) -> Result<Text<'static>, sqlx::Error> {
         lines.push(Line::from("Nothing to do."));
     }
     let today = dates::today();
-    for todo in todos {
-        let mark = if todo.done { "☑" } else { "☐" };
-        let mut line = format!("#{} {mark} {}", todo.id, todo.title);
-        if let Some(place) = &todo.place {
-            line.push_str(" · at ");
-            line.push_str(place);
+    for todo in todos.iter().filter(|t| t.parent_id.is_none()) {
+        let subs: Vec<&Todo> = todos
+            .iter()
+            .filter(|t| t.parent_id == Some(todo.id))
+            .collect();
+        lines.push(line(todo, &subs, today));
+        for sub in subs {
+            lines.push(line(sub, &[], today));
         }
-        // When it's due, as on the web: "· 30 Dec", ", overdue" if not done.
-        if let Some(due) = todo.due.as_deref().and_then(dates::parse) {
-            line.push_str(" · ");
-            line.push_str(&dates::label(due, today));
-            if !todo.done && due < today {
-                line.push_str(", overdue");
-            }
-        }
-        lines.push(if todo.done {
-            Line::styled(line, dim.add_modifier(Modifier::CROSSED_OUT))
-        } else {
-            Line::from(line)
-        });
     }
     Ok(Text::from(lines))
+}
+
+// One todo's line: a sub-task's indented, a todo with sub-tasks saying how
+// many are done.
+fn line(todo: &Todo, subs: &[&Todo], today: Date) -> Line<'static> {
+    let dim = Style::default().add_modifier(Modifier::DIM);
+    let mark = if todo.done { "☑" } else { "☐" };
+    let indent = if todo.parent_id.is_some() { "    " } else { "" };
+    let mut line = format!("{indent}#{} {mark} {}", todo.id, todo.title);
+    if let Some(place) = &todo.place {
+        line.push_str(" · at ");
+        line.push_str(place);
+    }
+    // When it's due, as on the web: "· 30 Dec", ", overdue" if not done.
+    if let Some(due) = todo.due.as_deref().and_then(dates::parse) {
+        line.push_str(" · ");
+        line.push_str(&dates::label(due, today));
+        if !todo.done && due < today {
+            line.push_str(", overdue");
+        }
+    }
+    if !subs.is_empty() {
+        let done = subs.iter().filter(|sub| sub.done).count();
+        line.push_str(" · ");
+        line.push_str(&done.to_string());
+        line.push_str(" of ");
+        line.push_str(&subs.len().to_string());
+        line.push_str(" done");
+    }
+    if todo.done {
+        Line::styled(line, dim.add_modifier(Modifier::CROSSED_OUT))
+    } else {
+        Line::from(line)
+    }
 }
 
 // `a`: the input is the new todo's title.
@@ -55,6 +81,29 @@ pub async fn add(pool: SqlitePool, input: String) -> Result<Outcome, sqlx::Error
             .await
             .map(|()| Outcome::Done),
         Err(problem) => Ok(Outcome::Rejected(problem.to_owned())),
+    }
+}
+
+// `s`: a sub-task. The input is its todo's id and the title (`17 Milk`).
+pub async fn subtask(pool: SqlitePool, input: String) -> Result<Outcome, sqlx::Error> {
+    let input = input.trim();
+    let input = input.strip_prefix('#').map_or(input, str::trim_start);
+    let (number, title) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
+    let title = match todos::validate(title) {
+        Ok(title) => title,
+        Err(_) if number.parse::<i64>().is_err() => {
+            return Ok(Outcome::Rejected(
+                "Type a todo's #number, then the sub-task (17 Milk).".to_owned(),
+            ));
+        }
+        Err(problem) => return Ok(Outcome::Rejected(problem.to_owned())),
+    };
+    match pick(&pool, number).await? {
+        Ok(id) if todos::insert_subtask(&pool, id, &title).await? => Ok(Outcome::Done),
+        Ok(id) => Ok(Outcome::Rejected(format!(
+            "#{id} is a sub-task: add to its todo instead."
+        ))),
+        Err(rejected) => Ok(rejected),
     }
 }
 
@@ -152,7 +201,7 @@ async fn pick(pool: &SqlitePool, input: &str) -> Result<Result<i64, Outcome>, sq
 #[cfg(test)]
 #[allow(clippy::panic_in_result_fn)]
 mod tests {
-    use super::{add, delete, done, move_by, text};
+    use super::{add, delete, done, move_by, subtask, text};
     use crate::todos::Direction;
     use sherwood::Outcome;
     use sherwood::ratatui::style::Modifier;
@@ -282,6 +331,43 @@ mod tests {
                 "{input}"
             );
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_terminal_shows_sub_tasks_under_their_todo() -> TestResult {
+        let pool = crate::connect("sqlite::memory:").await?;
+        crate::todos::insert(&pool, "Groceries", None).await?;
+        assert!(matches!(
+            subtask(pool.clone(), "#1 Milk".to_owned()).await?,
+            Outcome::Done
+        ));
+        assert!(matches!(
+            subtask(pool.clone(), "1 Bread".to_owned()).await?,
+            Outcome::Done
+        ));
+        crate::todos::toggle_done(&pool, 2).await?;
+        assert_eq!(
+            lines(&pool).await?,
+            [
+                "#1 ☐ Groceries · 1 of 2 done",
+                "    #2 ☑ Milk",
+                "    #3 ☐ Bread"
+            ]
+        );
+        // One level; a title is needed.
+        assert!(matches!(
+            subtask(pool.clone(), "2 Oat".to_owned()).await?,
+            Outcome::Rejected(_)
+        ));
+        assert!(matches!(
+            subtask(pool.clone(), "1".to_owned()).await?,
+            Outcome::Rejected(_)
+        ));
+        assert!(matches!(
+            subtask(pool.clone(), "Milk".to_owned()).await?,
+            Outcome::Rejected(_)
+        ));
         Ok(())
     }
 

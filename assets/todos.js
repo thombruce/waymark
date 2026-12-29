@@ -55,6 +55,16 @@ function save(event) {
 }
 
 htmx.onLoad(setUp);
+// A swap replaces the <details> holding a todo's sub-tasks, which would
+// close it: reopen the ones that were open (the server opens the one acted
+// on).
+let opened = [];
+htmx.on("htmx:beforeSwap", () => {
+  opened = [...document.querySelectorAll("#todos details[open]")].map((d) => d.id);
+});
+htmx.on("htmx:afterSwap", () => {
+  for (const id of opened) document.getElementById(id)?.setAttribute("open", "");
+});
 // Sortable keeps every list it set up; release one htmx swaps out.
 htmx.on("htmx:beforeCleanupElement", (event) => {
   Sortable?.get(event.detail.elt)?.destroy();
