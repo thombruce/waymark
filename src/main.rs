@@ -1484,4 +1484,82 @@ mod tests {
         );
         Ok(())
     }
+
+    #[tokio::test]
+    async fn only_a_todo_has_sub_tasks_to_order() -> TestResult {
+        let app = groceries().await?;
+        // A sub-task, a gone todo, or nonsense as the parent: nothing
+        // changes, and htmx gets the list as it is.
+        for parent in ["2", "99"] {
+            let form = format!("order=3,2&parent={parent}");
+            let res = app
+                .clone()
+                .oneshot(post("/todos/order", &form, true)?)
+                .await?;
+            let retarget = res.headers().get("hx-retarget").map(HeaderValue::as_bytes);
+            assert_eq!(retarget, Some(&b"#todos"[..]), "{parent}");
+            assert!(
+                body_string(res)
+                    .await?
+                    .starts_with(r#"<section id="todos">"#),
+                "{parent}"
+            );
+        }
+        // Nonsense is the list's own order: these ids aren't the list's.
+        app.clone()
+            .oneshot(post("/todos/order", "order=3,2&parent=abc", true)?)
+            .await?;
+        assert_eq!(
+            titles(&app).await?,
+            ["Pick up groceries", "Milk", "Bread", "Post the letter"]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn other_views_list_sub_tasks_after_their_todo() -> TestResult {
+        let pool = connect("sqlite::memory:").await?;
+        let app = app_on(pool.clone()).await?;
+        let today = crate::dates::today().to_string();
+        for (title, due) in [
+            ("Groceries", Some(today.as_str())),
+            ("Post", Some(today.as_str())),
+        ] {
+            sqlx::query("INSERT INTO todos (title, due, position) VALUES (?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM todos))")
+                .bind(title)
+                .bind(due)
+                .execute(&pool)
+                .await?;
+        }
+        crate::todos::insert_subtask(&pool, 1, "Milk").await?;
+        crate::todos::insert_subtask(&pool, 1, "Bread").await?;
+        // Post first, then the sub-tasks reordered: ranks 1 and 2 now
+        // repeat across the two sets.
+        app.clone()
+            .oneshot(post("/todos/order", "order=2,1", false)?)
+            .await?;
+        app.clone()
+            .oneshot(post("/todos/order", "order=4,3&parent=1", false)?)
+            .await?;
+        let date = crate::dates::today();
+        let month = format!("{:04}-{:02}", date.year(), u8::from(date.month()));
+        let page = body_string(
+            app.clone()
+                .oneshot(get(&format!("/calendar?month={month}"))?)
+                .await?,
+        )
+        .await?;
+        let at = |text: &str| page.find(text).ok_or_else(|| format!("{text} missing"));
+        assert!(at(">Post</a>")? < at(">Groceries</a>")?, "{page}");
+        assert!(
+            at(">Groceries</a>")? < at(">Bread (Groceries)</a>")?,
+            "{page}"
+        );
+        assert!(
+            at(">Bread (Groceries)</a>")? < at(">Milk (Groceries)</a>")?,
+            "{page}"
+        );
+        assert_eq!(titles(&app).await?, ["Post", "Groceries", "Bread", "Milk"]);
+        Ok(())
+    }
 }

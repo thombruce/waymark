@@ -254,6 +254,19 @@ pub async fn order(
         .filter_map(|id| id.trim().parse().ok())
         .collect();
     let parent = order.parent.trim().parse::<i64>().ok();
+    // Only a todo has sub-tasks to order: for anything else (a sub-task, one
+    // that's gone), change nothing and answer with the list as it is.
+    if let Some(parent) = parent {
+        match find(&pool, parent).await {
+            Ok(Some(todo)) if todo.parent_id.is_none() => {}
+            Ok(_) if hx.fragment() => {
+                let draft = Draft::default();
+                return list_fragment(&pool, &content, StatusCode::OK, &draft, None, false).await;
+            }
+            Ok(_) => return Redirect::to("/todos").into_response(),
+            Err(err) => return unavailable(&hx, &content, "reordering todos", &err),
+        }
+    }
     if let Err(err) = set_order(&pool, parent, &ids).await {
         return unavailable(&hx, &content, "reordering todos", &err);
     }
@@ -574,7 +587,8 @@ pub async fn due_between(
 ) -> Result<Vec<Todo>, sqlx::Error> {
     sqlx::query_as(select_todos!(
         "WHERE COALESCE(t.due, pt.due) BETWEEN ? AND ?
-         ORDER BY effective_due, t.position, t.id"
+         ORDER BY effective_due, COALESCE(pt.position, t.position), t.parent_id IS NOT NULL,
+             t.position, t.id"
     ))
     .bind(first.to_string())
     .bind(last.to_string())
@@ -582,12 +596,15 @@ pub async fn due_between(
     .await
 }
 
-// Every todo, sub-tasks included, in list order (sub-tasks in their order
-// among siblings).
+// Every todo, sub-tasks included, in list order: each todo, then its
+// sub-tasks. (Positions rank siblings, so a sub-task sorts by its parent's
+// first, then its own.)
 pub async fn todos(pool: &SqlitePool) -> Result<Vec<Todo>, sqlx::Error> {
-    sqlx::query_as(select_todos!("ORDER BY t.position, t.id"))
-        .fetch_all(pool)
-        .await
+    sqlx::query_as(select_todos!(
+        "ORDER BY COALESCE(pt.position, t.position), t.parent_id IS NOT NULL, t.position, t.id"
+    ))
+    .fetch_all(pool)
+    .await
 }
 
 // How a todo's sub-tasks show: closed, open, open with the cursor in its

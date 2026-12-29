@@ -38,7 +38,15 @@ async function setUp(elt) {
 async function create(list) {
   try {
     ({ default: Sortable } = await import(list.dataset.sortable));
-    Sortable.create(list, { handle: handleOf(list), animation: 150, onEnd: save });
+    Sortable.create(list, {
+      handle: handleOf(list),
+      animation: 150,
+      onEnd(event) {
+        save(event);
+        // After this drop has finished: destroying inside it would cut it short.
+        setTimeout(release);
+      },
+    });
     return true;
   } catch (err) {
     console.error("drag to reorder unavailable:", err);
@@ -73,10 +81,20 @@ htmx.on("htmx:beforeSwap", () => {
 htmx.on("htmx:afterSwap", () => {
   for (const id of opened) document.getElementById(id)?.setAttribute("open", "");
 });
-// Sortable keeps every list it set up; release one htmx swaps out.
+// Sortable keeps every list it set up; release one htmx swaps out. But
+// not while another list is being dragged: SortableJS's drag state is
+// shared, so destroying any list ends that drag too (unsaved, though it
+// looks done). Those wait for the drag to end.
+const doomed = [];
 htmx.on("htmx:beforeCleanupElement", (event) => {
-  Sortable?.get(event.detail.elt)?.destroy();
+  const sortable = Sortable?.get(event.detail.elt);
+  if (!sortable) return;
+  if (Sortable.active && Sortable.active !== sortable) doomed.push(sortable);
+  else sortable.destroy();
 });
+function release() {
+  for (const sortable of doomed.splice(0)) sortable.destroy();
+}
 // Arriving by a boosted link, this module can run after htmx has already
 // fired its load event for the new page, so set up what's there now too.
 setUp(document.body);
