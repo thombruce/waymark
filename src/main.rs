@@ -23,6 +23,7 @@ mod geocode;
 mod kinds;
 mod map;
 mod places;
+mod repeat;
 mod terminal;
 mod todos;
 
@@ -2108,6 +2109,249 @@ mod tests {
         assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
         let retarget = res.headers().get("hx-retarget").map(HeaderValue::as_bytes);
         assert_eq!(retarget, Some(&b"#here-status"[..]));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn repeating_todos_come_again_when_ticked() -> TestResult {
+        let pool = connect("sqlite::memory:").await?;
+        let app = app_on(pool.clone()).await?;
+        let today = crate::dates::today();
+        let next_week = crate::dates::parse(&{
+            let julian = today.to_julian_day().checked_add(7).ok_or("date")?;
+            time::Date::from_julian_day(julian)?.to_string()
+        })
+        .ok_or("date")?;
+        app.clone()
+            .oneshot(post("/todos", &format!("title=Bins&due={today}"), false)?)
+            .await?;
+        let form = format!(
+            "title=Bins&due={today}&place=&repeat_from=due&repeat_every=1&repeat_unit=week"
+        );
+        let res = app
+            .clone()
+            .oneshot(post("/todos/1/edit", &form, false)?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+        assert!(
+            list.contains(r#"<span id="repeat-1" data-repeat>↻ every week</span>"#),
+            "{list}"
+        );
+        assert!(
+            list.contains(r#"aria-describedby="due-1 repeat-1""#),
+            "{list}"
+        );
+
+        // Ticked: the list again, the done one gone (history), the next a
+        // week on.
+        let res = app
+            .clone()
+            .oneshot(post("/todos/1/done", "done=on", true)?)
+            .await?;
+        let list = body_string(res).await?;
+        assert!(list.starts_with(r#"<section id="todos">"#), "{list}");
+        // The cursor on the next one's checkbox (the ticked one's is gone).
+        assert!(
+            list.contains(r#"id="done-2" name="done" autocomplete="off" autofocus"#),
+            "{list}"
+        );
+        assert_eq!(titles(&app).await?, ["Bins"]);
+        assert!(
+            list.contains(&format!(r#"<time datetime="{next_week}">"#)),
+            "{list}"
+        );
+        // A second tick of the same one makes no second copy.
+        app.clone()
+            .oneshot(post("/todos/1/done", "done=on", true)?)
+            .await?;
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM todos")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(count, 2);
+        // The next one's page: the rule, and when it was done before.
+        let form = body_string(app.clone().oneshot(get("/todos/2/edit")?).await?).await?;
+        assert!(form.contains(r#"<option value="due" selected>"#), "{form}");
+        assert!(
+            form.contains(&format!(
+                "<p data-history>Done before: {}</p>",
+                crate::dates::label(today, today)
+            )),
+            "{form}"
+        );
+
+        // "Every" needs a date; a bad count is refused at its field.
+        let res = app
+            .clone()
+            .oneshot(post(
+                "/todos/2/edit",
+                "title=Bins&due=&place=&repeat_from=due&repeat_every=1&repeat_unit=week",
+                false,
+            )?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            body_string(res)
+                .await?
+                .contains("Give it a date to repeat from.")
+        );
+        let form = format!(
+            "title=Bins&due={today}&place=&repeat_from=due&repeat_every=0&repeat_unit=week"
+        );
+        let res = app
+            .clone()
+            .oneshot(post("/todos/2/edit", &form, false)?)
+            .await?;
+        let page = body_string(res).await?;
+        assert!(
+            page.contains(r#"<legend>Repeat</legend><div id="repeat_every-error" role="alert">"#),
+            "{page}"
+        );
+        // The database refuses half a rule.
+        let half = sqlx::query("UPDATE todos SET repeat_from = NULL WHERE id = 2")
+            .execute(&pool)
+            .await;
+        assert!(half.is_err(), "{half:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn after_done_repeats_carry_their_sub_tasks() -> TestResult {
+        let app = groceries().await?;
+        let today = crate::dates::today();
+        let soon =
+            time::Date::from_julian_day(today.to_julian_day().checked_add(3).ok_or("date")?)?;
+        // Three days after done; one of its sub-tasks already ticked.
+        app.clone()
+            .oneshot(post("/todos/1/edit", "title=Pick+up+groceries&due=&place=&repeat_from=done&repeat_every=3&repeat_unit=day", false)?)
+            .await?;
+        app.clone()
+            .oneshot(post("/todos/2/done", "done=on", false)?)
+            .await?;
+        // Sub-tasks can't repeat themselves: no fieldset.
+        let form = body_string(app.clone().oneshot(get("/todos/2/edit")?).await?).await?;
+        assert!(!form.contains("<legend>Repeat</legend>"), "{form}");
+        app.clone()
+            .oneshot(post("/todos/1/done", "done=on", false)?)
+            .await?;
+        // The next: due in three days, its sub-tasks back, none ticked;
+        // the done one and its sub-tasks are history.
+        assert_eq!(
+            titles(&app).await?,
+            ["Pick up groceries", "Milk", "Bread", "Post the letter"]
+        );
+        let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+        assert!(
+            list.contains(&format!(r#"<time datetime="{soon}">"#)),
+            "{list}"
+        );
+        assert!(
+            list.contains(r#"<summary aria-label="Sub-tasks: 0 of 2 done">"#),
+            "{list}"
+        );
+        assert!(list.contains("↻ 3 days after done"), "{list}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_places_checklist_shows_a_repeating_todos_next_not_its_history() -> TestResult {
+        let (app, pool) = shops().await?;
+        crate::todos::insert(&pool, "Stamps", None).await?;
+        sqlx::query(
+            "UPDATE todos SET place_id = 1, repeat_every = 1, repeat_unit = 'month', repeat_from = 'done'",
+        )
+        .execute(&pool)
+        .await?;
+        app.clone()
+            .oneshot(post("/places/1/tick", "todo=1&done=on", true)?)
+            .await?;
+        let page = body_string(app.oneshot(get("/places/1")?).await?).await?;
+        assert_eq!(here_labels(&page), ["Stamps"]);
+        assert!(
+            page.contains(r#"id="here-done-2" name="done" data-todo="2""#),
+            "{page}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn history_stays_out_of_the_way() -> TestResult {
+        let pool = connect("sqlite::memory:").await?;
+        let app = app_on(pool.clone()).await?;
+        let today = crate::dates::today();
+        for title in ["X", "S", "Y"] {
+            app.clone()
+                .oneshot(post(
+                    "/todos",
+                    &format!("title={title}&due={today}"),
+                    false,
+                )?)
+                .await?;
+        }
+        let form =
+            format!("title=S&due={today}&place=&repeat_from=due&repeat_every=1&repeat_unit=week");
+        app.clone()
+            .oneshot(post("/todos/2/edit", &form, false)?)
+            .await?;
+        app.clone()
+            .oneshot(post("/todos/2/done", "done=on", false)?)
+            .await?;
+        assert_eq!(titles(&app).await?, ["X", "S", "Y"]);
+        // Moves skip the hidden history (it shares the new copy's place).
+        app.clone()
+            .oneshot(post("/todos/1/down", "", false)?)
+            .await?;
+        assert_eq!(titles(&app).await?, ["S", "X", "Y"]);
+        app.clone()
+            .oneshot(post("/todos/4/down", "", false)?)
+            .await?;
+        assert_eq!(titles(&app).await?, ["X", "S", "Y"]);
+
+        // History can't be unticked, from a stale page or over SSH.
+        app.clone()
+            .oneshot(post("/todos/2/done", "", false)?)
+            .await?;
+        assert_eq!(titles(&app).await?, ["X", "S", "Y"]);
+        let open: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM todos WHERE series_id = 2 AND NOT done")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(open, 1);
+        let refused = crate::terminal::done(pool.clone(), "2".to_owned()).await?;
+        assert!(matches!(refused, sherwood::Outcome::Rejected(_)));
+
+        // A repeating todo's sub-task left open stays with its history: off
+        // the map and the calendar (whose history it still shows).
+        sqlx::query("INSERT INTO places (name, lat, lon) VALUES ('Shop', 54.3, -2.7)")
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE todos SET place_id = 1, repeat_from = 'done', due = NULL WHERE id = 4")
+            .execute(&pool)
+            .await?;
+        crate::todos::insert_subtask(&pool, 4, "Milk").await?;
+        // Dated today itself: on today's map and this month's calendar, but
+        // for the filters.
+        sqlx::query("UPDATE todos SET due = ? WHERE id = 5")
+            .bind(today.to_string())
+            .execute(&pool)
+            .await?;
+        app.clone()
+            .oneshot(post("/todos/4/done", "done=on", false)?)
+            .await?;
+        let map = body_string(app.clone().oneshot(get("/map")?).await?).await?;
+        // (Milk is 5: X 1, S 2, Y 3, S's next 4, Milk 5, then their next 6
+        // and 7.)
+        assert!(!map.contains("/todos/5/edit"), "{map}");
+        let month = format!("{:04}-{:02}", today.year(), u8::from(today.month()));
+        let calendar = body_string(
+            app.oneshot(get(&format!("/calendar?month={month}"))?)
+                .await?,
+        )
+        .await?;
+        assert!(
+            calendar.contains(">S</a>") && !calendar.contains("/todos/5/edit"),
+            "{calendar}"
+        );
         Ok(())
     }
 }

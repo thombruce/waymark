@@ -97,7 +97,7 @@ main > form {
    first keeps the checkbox, title and controls; the open sub-tasks follow
    (order 2). Indented to the title. */
 @media (width < 36rem) {
-  #todos li:has(> details, > [data-place], > [data-due])::before {
+  #todos li:has(> details, > [data-place], > [data-due], > [data-repeat])::before {
     content: "";
     order: 1;
     flex-basis: 100%;
@@ -105,14 +105,16 @@ main > form {
 
   #todos li > details > summary,
   #todos li > [data-place],
-  #todos li > [data-due] {
+  #todos li > [data-due],
+  #todos li > [data-repeat] {
     order: 1;
   }
 
   /* Whichever comes first: place, else date, else the count. */
   #todos li > label + [data-place],
   #todos li > label + [data-due],
-  #todos li:not(:has(> [data-place], > [data-due])) > details > summary {
+  #todos li > label + [data-repeat],
+  #todos li:not(:has(> [data-place], > [data-due], > [data-repeat])) > details > summary {
     margin-left: var(--gutter-lg);
   }
 
@@ -141,8 +143,9 @@ main > form {
   margin: 0;
 }
 
-/* Where it is: quiet beside the title, like its date. */
-#todos li > [data-place] {
+/* Where it is, and how it repeats: quiet beside the title, like its date. */
+#todos li > [data-place],
+#todos li > [data-repeat] {
   font-size: var(--font-size-sm);
   color: var(--color-muted);
   white-space: nowrap;

@@ -14,6 +14,7 @@ use sqlx::SqlitePool;
 
 use crate::kinds::{self, Kind};
 use crate::places::{self, Place};
+use crate::repeat::{self, Repeat};
 use crate::todos::{self, Draft, Refusal, Todo, Where};
 
 // `?adding=1`: back from adding a sub-task, so the cursor goes to the next.
@@ -73,10 +74,16 @@ fn saved_draft(todo: &Todo) -> Draft {
         (None, Some(kind)) => format!("kind:{kind}"),
         (None, None) => String::new(),
     };
+    let repeat = todo.repeat();
     Draft {
         title: todo.title.clone(),
         due: todo.due.clone().unwrap_or_default(),
         place: at,
+        repeat_from: repeat
+            .map(|r| r.from.column().to_owned())
+            .unwrap_or_default(),
+        repeat_every: repeat.map_or_else(|| "1".to_owned(), |r| r.every.to_string()),
+        repeat_unit: repeat.map_or("week", |r| r.unit.column()).to_owned(),
     }
 }
 
@@ -100,6 +107,44 @@ fn pick(value: &str, loaded: &Loaded) -> Result<Where, Refusal> {
     }
 }
 
+// The repeat rule as drafted: none, or a whole rule; "every" counts from a
+// date, so needs one. A sub-task has none (it comes again with its todo).
+fn repeat_rule(
+    draft: &Draft,
+    due: Option<time::Date>,
+    todo: &Todo,
+) -> Result<Option<Repeat>, Refusal> {
+    let from = draft.repeat_from.trim();
+    if from.is_empty() || todo.parent_id.is_some() {
+        return Ok(None);
+    }
+    let from = repeat::From::parse(from).ok_or(Refusal {
+        field: "repeat_from",
+        message: "Pick how it repeats from the list.",
+    })?;
+    let every = draft
+        .repeat_every
+        .trim()
+        .parse::<i64>()
+        .ok()
+        .filter(|every| (1..=repeat::MAX_EVERY).contains(every))
+        .ok_or(Refusal {
+            field: "repeat_every",
+            message: "Repeat every 1 to 999.",
+        })?;
+    let unit = repeat::Unit::parse(draft.repeat_unit.trim()).ok_or(Refusal {
+        field: "repeat_unit",
+        message: "Pick days, weeks, months or years.",
+    })?;
+    if from == repeat::From::Due && due.is_none() {
+        return Err(Refusal {
+            field: "due",
+            message: "Give it a date to repeat from.",
+        });
+    }
+    Ok(Some(Repeat { every, unit, from }))
+}
+
 // POST /todos/{id}/edit: save, then back to the list (post/redirect/get).
 // The page's own URL, so after a refusal (shown at the URL posted to) a
 // reload or Back gets the page, not a 405.
@@ -115,8 +160,11 @@ pub async fn save(
         Err(err) => return unavailable(&content, &err),
     };
     let at = pick(&draft.place, &loaded);
-    let checked = todos::check(&draft).and_then(|(title, due)| Ok((title, due, at?)));
-    let (title, due, at) = match checked {
+    let checked = todos::check(&draft).and_then(|(title, due)| {
+        let repeat = repeat_rule(&draft, due, &loaded.todo)?;
+        Ok((title, due, at?, repeat))
+    });
+    let (title, due, at, repeat) = match checked {
         Ok(checked) => checked,
         Err(refusal) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
@@ -130,7 +178,7 @@ pub async fn save(
             );
         }
     };
-    match todos::update(&pool, id, &title, due, at).await {
+    match todos::update(&pool, id, &title, due, at, repeat).await {
         Ok(true) => Redirect::to(&back_to(&loaded.todo)).into_response(),
         Ok(false) => gone(&content),
         // The place or kind was deleted after the check above: the foreign
@@ -173,6 +221,8 @@ struct Loaded {
     places: Vec<Place>,
     kinds: Vec<Kind>,
     titles: Vec<String>,
+    // A repeating todo's series' done copies: when each was done.
+    history: Vec<String>,
 }
 
 // None if it's gone.
@@ -181,11 +231,15 @@ async fn read(pool: &SqlitePool, id: i64) -> Result<Option<Loaded>, sqlx::Error>
         return Ok(None);
     };
     Ok(Some(Loaded {
-        todo,
         subs: todos::subtasks(pool, id).await?,
         places: places::all(pool).await?,
         kinds: kinds::all(pool).await?,
         titles: todos::suggestions(pool).await?,
+        history: match todo.series_id {
+            Some(series) => todos::history(pool, series).await?,
+            None => Vec::new(),
+        },
+        todo,
     }))
 }
 
@@ -214,6 +268,7 @@ fn edit_page(
         places,
         kinds,
         titles,
+        history,
     } = loaded;
     let (sub_title, sub_problem) = match adding {
         SubForm::Refused { title, message } => (title, Some(message)),
@@ -237,6 +292,8 @@ fn edit_page(
             (todos::fields("Todo", draft, problem, matches!(adding, SubForm::Idle)))
             (where_picker(todo, places, kinds, draft, problem))
             p { a href="/places" { "Add or change places" } }
+            // A todo repeats (its sub-tasks come again with it).
+            @if parent.is_none() { (repeat_fields(draft, problem, history)) }
             button { "Save" }
             " "
             a href=(back) { "Cancel" }
@@ -328,6 +385,71 @@ fn where_picker(
                     }
                 }
             }
+    }
+}
+
+// The repeat rule's fields: how it repeats (not, every N units from its
+// date, or N units after it's done), then N and the unit; and when its
+// series was done before.
+fn repeat_fields(draft: &Draft, problem: Option<Refusal>, history: &[String]) -> Markup {
+    let refused = |field: &str| problem.filter(|p| p.field == field);
+    let marked = |field: &'static str| {
+        let refusal = refused(field);
+        (
+            refusal.is_some(),
+            refusal.map(|_| "true"),
+            refusal.map(|_| format!("{field}-error")),
+        )
+    };
+    let (from_focus, from_invalid, from_described) = marked("repeat_from");
+    let (every_focus, every_invalid, every_described) = marked("repeat_every");
+    let (unit_focus, unit_invalid, unit_described) = marked("repeat_unit");
+    let from = draft.repeat_from.trim();
+    let unit = draft.repeat_unit.trim();
+    let message = problem.filter(|p| p.field.starts_with("repeat_"));
+    // "22 Dec, 15 Dec" (an unreadable date as stored).
+    let today = crate::dates::today();
+    let done_before = history
+        .iter()
+        .map(|date| {
+            crate::dates::parse(date)
+                .map_or_else(|| date.clone(), |d| crate::dates::label(d, today))
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    html! {
+        fieldset {
+            legend { "Repeat" }
+            @if let Some(problem) = message {
+                div id=(format!("{}-error", problem.field)) role="alert" {
+                    ul { li { (problem.message) } }
+                }
+            }
+            label for="repeat_from" { "Repeats" }
+            select id="repeat_from" name="repeat_from" autofocus[from_focus]
+                aria-invalid=[from_invalid] aria-describedby=[from_described] {
+                option value="" selected[from.is_empty()] { "Doesn't repeat" }
+                option value="due" selected[from == "due"] { "Every…, from its date" }
+                option value="done" selected[from == "done"] { "…after it's done" }
+            }
+            label for="repeat_every" { "How many" }
+            input id="repeat_every" name="repeat_every" type="number" min="1"
+                max=(repeat::MAX_EVERY) value=(draft.repeat_every) autofocus[every_focus]
+                aria-invalid=[every_invalid] aria-describedby=[every_described];
+            label for="repeat_unit" { "Of" }
+            select id="repeat_unit" name="repeat_unit" autofocus[unit_focus]
+                aria-invalid=[unit_invalid] aria-describedby=[unit_described] {
+                @for option in repeat::Unit::ALL {
+                    @let value = option.column();
+                    option value=(value) selected[unit == value] { (value) "s" }
+                }
+            }
+            @if !history.is_empty() {
+                p data-history {
+                    "Done before: " (done_before)
+                }
+            }
+        }
     }
 }
 

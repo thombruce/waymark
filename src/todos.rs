@@ -12,10 +12,11 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use maud::{Markup, html};
 use serde::Deserialize;
 use sherwood::{Htmx, SiteContent, page};
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 use time::Date;
 
 use crate::dates;
+use crate::repeat::Repeat;
 
 // Longest accepted title, in characters.
 const MAX_TITLE: usize = 200;
@@ -45,6 +46,12 @@ pub struct Todo {
     pub effective_place_id: Option<i64>,
     pub parent_place: Option<String>,
     pub parent_kind: Option<String>,
+    // Repeating: the rule's columns (`Todo::repeat`) and the series its
+    // copies share.
+    pub repeat_every: Option<i64>,
+    pub repeat_unit: Option<String>,
+    pub repeat_from: Option<String>,
+    pub series_id: Option<i64>,
 }
 
 // Where a todo is: a place, a kind of place (any place of it), or neither.
@@ -56,6 +63,15 @@ pub enum Where {
 }
 
 impl Todo {
+    // Its rule, if it repeats.
+    pub fn repeat(&self) -> Option<Repeat> {
+        Repeat::from_columns(
+            self.repeat_every,
+            self.repeat_unit.as_deref(),
+            self.repeat_from.as_deref(),
+        )
+    }
+
     // The kind of place it's at, its own or (having no place or kind of its
     // own) its parent's.
     pub fn effective_kind(&self) -> Option<&str> {
@@ -86,20 +102,56 @@ impl Todo {
 // The query reading `Todo`s, with their place's name and their parent; the
 // rest of the statement (WHERE, ORDER BY) appended.
 macro_rules! select_todos {
-    ($rest:literal) => {
+    ($($rest:tt)*) => {
         concat!(
             "SELECT t.id, t.title, t.done, t.due, t.place_id, p.name AS place,
                     t.parent_id, pt.title AS parent, COALESCE(t.due, pt.due) AS effective_due,
                     t.kind_id, k.name AS kind,
                     CASE WHEN t.place_id IS NULL AND t.kind_id IS NULL THEN pt.place_id
                         ELSE t.place_id END AS effective_place_id,
-                    pp.name AS parent_place, pk.name AS parent_kind
+                    pp.name AS parent_place, pk.name AS parent_kind,
+                    t.repeat_every, t.repeat_unit, t.repeat_from, t.series_id
              FROM todos t LEFT JOIN places p ON p.id = t.place_id
                  LEFT JOIN kinds k ON k.id = t.kind_id
                  LEFT JOIN todos pt ON pt.id = t.parent_id
                  LEFT JOIN places pp ON pp.id = pt.place_id
                  LEFT JOIN kinds pk ON pk.id = pt.kind_id ",
-            $rest
+            $($rest)*
+        )
+    };
+}
+
+// Whether the todo aliased `$t` is a repeating todo's history: a done copy
+// with a newer copy in its series (copies' ids grow). The one definition,
+// for every query that leaves history out.
+macro_rules! is_history {
+    ($t:literal) => {
+        concat!(
+            "(",
+            $t,
+            ".done AND ",
+            $t,
+            ".series_id IS NOT NULL AND EXISTS (SELECT 1 FROM todos n
+              WHERE n.series_id = ",
+            $t,
+            ".series_id AND n.id > ",
+            $t,
+            ".id))"
+        )
+    };
+}
+pub(crate) use is_history;
+
+// What's current: not history, nor a sub-task of history. (For
+// `select_todos!`, whose todo is `t` and parent `pt`.)
+macro_rules! current {
+    () => {
+        concat!(
+            "NOT ",
+            is_history!("t"),
+            " AND NOT (pt.id IS NOT NULL AND ",
+            is_history!("pt"),
+            ")"
         )
     };
 }
@@ -115,6 +167,11 @@ pub struct Draft {
     // The edit page's place, a place's id or empty for none (the add form
     // doesn't send it).
     pub place: String,
+    // The edit page's repeat rule: from (`due`, `done`, or empty for
+    // none), every, unit.
+    pub repeat_from: String,
+    pub repeat_every: String,
+    pub repeat_unit: String,
 }
 
 // A refused add or edit: which field, and why.
@@ -217,15 +274,24 @@ pub async fn done(
     match set_done(&pool, id, form.done.is_some()).await {
         Err(err) => unavailable(&hx, &content, "marking a todo", &err),
         // A sub-task answers with its parent, open, so "2 of 5" stays true;
-        // a todo that's gone (deleted elsewhere), with the list as it is.
-        Ok(todo) if hx.fragment() => match todo.map(|t| t.parent_id) {
-            Some(Some(parent)) => item_fragment(&pool, &content, parent, Open::Yes).await,
-            Some(None) => item_fragment(&pool, &content, id, Open::No).await,
-            None => {
-                let draft = Draft::default();
-                list_fragment(&pool, &content, StatusCode::OK, &draft, None, false).await
+        // a repeating todo ticked, or one that's gone (deleted elsewhere),
+        // with the list (its next copy in its place).
+        Ok(todo) if hx.fragment() => {
+            match todo.map(|t| (t.parent_id, t.done && t.repeat().is_some())) {
+                Some((Some(parent), _)) => item_fragment(&pool, &content, parent, Open::Yes).await,
+                Some((None, false)) => item_fragment(&pool, &content, id, Open::No).await,
+                Some((None, true)) => {
+                    let next = next_copy(&pool, id).await.ok().flatten();
+                    let focus = next.map_or(Focus::None, Focus::Todo);
+                    let draft = Draft::default();
+                    list_fragment(&pool, &content, StatusCode::OK, &draft, None, focus).await
+                }
+                None => {
+                    let draft = Draft::default();
+                    list_fragment(&pool, &content, StatusCode::OK, &draft, None, false).await
+                }
             }
-        },
+        }
         Ok(todo) => back_to(todo.and_then(|t| t.parent_id)),
     }
 }
@@ -478,21 +544,28 @@ pub async fn update(
     title: &str,
     due: Option<Date>,
     at: Where,
+    repeat: Option<Repeat>,
 ) -> Result<bool, sqlx::Error> {
     let (place, kind) = match at {
         Where::Nowhere => (None, None),
         Where::Place(place) => (Some(place), None),
         Where::Kind(kind) => (None, Some(kind)),
     };
-    sqlx::query("UPDATE todos SET title = ?, due = ?, place_id = ?, kind_id = ? WHERE id = ?")
-        .bind(title)
-        .bind(due.map(|due| due.to_string()))
-        .bind(place)
-        .bind(kind)
-        .bind(id)
-        .execute(pool)
-        .await
-        .map(|done| done.rows_affected() > 0)
+    sqlx::query(
+        "UPDATE todos SET title = ?, due = ?, place_id = ?, kind_id = ?,
+             repeat_every = ?, repeat_unit = ?, repeat_from = ? WHERE id = ?",
+    )
+    .bind(title)
+    .bind(due.map(|due| due.to_string()))
+    .bind(place)
+    .bind(kind)
+    .bind(repeat.map(|r| r.every))
+    .bind(repeat.map(|r| r.unit.column()))
+    .bind(repeat.map(|r| r.from.column()))
+    .bind(id)
+    .execute(pool)
+    .await
+    .map(|done| done.rows_affected() > 0)
 }
 
 // Just its due date (the terminal's `w`), so it can't undo a title edited
@@ -508,22 +581,166 @@ pub async fn set_due(pool: &SqlitePool, id: i64, due: Option<Date>) -> Result<bo
 
 // Ticked or not; None if it's gone.
 // (Read back rather than RETURNING, which can't join the place's name.)
+// Ticking a repeating one makes its next copy, in the same transaction.
 pub async fn set_done(pool: &SqlitePool, id: i64, done: bool) -> Result<Option<Todo>, sqlx::Error> {
-    sqlx::query("UPDATE todos SET done = ? WHERE id = ?")
-        .bind(done)
-        .bind(id)
-        .execute(pool)
-        .await?;
+    let today = dates::today();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    sqlx::query(
+        // History stays done: unticking it would open a second copy.
+        concat!(
+            "UPDATE todos AS t SET done = ?1, done_on = CASE WHEN ?1 THEN COALESCE(done_on, ?2) END
+             WHERE t.id = ?3 AND NOT ",
+            is_history!("t")
+        ),
+    )
+    .bind(done)
+    .bind(today.to_string())
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    if done {
+        roll(&mut tx, id, today).await?;
+    }
+    tx.commit().await?;
     find(pool, id).await
 }
 
 // Done, or not done again; false if it's gone. (The terminal's `d`.)
 pub async fn toggle_done(pool: &SqlitePool, id: i64) -> Result<bool, sqlx::Error> {
-    sqlx::query("UPDATE todos SET done = NOT done WHERE id = ?")
+    let today = dates::today();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    // The right-hand sides read the row as it was.
+    let now: Option<bool> = sqlx::query_scalar(
+        // History stays done (nothing to toggle).
+        concat!(
+            "UPDATE todos AS t SET done = NOT done, done_on = CASE WHEN done THEN NULL ELSE ? END
+             WHERE t.id = ? AND NOT ",
+            is_history!("t"),
+            " RETURNING done"
+        ),
+    )
+    .bind(today.to_string())
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if now == Some(true) {
+        roll(&mut tx, id, today).await?;
+    }
+    tx.commit().await?;
+    Ok(now.is_some())
+}
+
+// A repeating todo just ticked: its next copy (same title, place or kind,
+// rule and series, at the next date), with its sub-tasks again, unticked.
+// Not for a sub-task, nor if the series already has an open copy (a second
+// tick of the same one).
+async fn roll(tx: &mut SqliteConnection, id: i64, today: Date) -> Result<(), sqlx::Error> {
+    #[derive(sqlx::FromRow)]
+    struct Ticked {
+        title: String,
+        due: Option<String>,
+        place_id: Option<i64>,
+        kind_id: Option<i64>,
+        parent_id: Option<i64>,
+        position: i64,
+        repeat_every: Option<i64>,
+        repeat_unit: Option<String>,
+        repeat_from: Option<String>,
+        series_id: Option<i64>,
+    }
+    let ticked: Option<Ticked> = sqlx::query_as(
+        "SELECT title, due, place_id, kind_id, parent_id, position,
+                repeat_every, repeat_unit, repeat_from, series_id
+         FROM todos WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(ticked) = ticked.filter(|t| t.parent_id.is_none()) else {
+        return Ok(());
+    };
+    let rule = Repeat::from_columns(
+        ticked.repeat_every,
+        ticked.repeat_unit.as_deref(),
+        ticked.repeat_from.as_deref(),
+    );
+    let Some(rule) = rule else {
+        return Ok(());
+    };
+    let series = ticked.series_id.unwrap_or(id);
+    let open: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM todos WHERE series_id = ? AND id != ? AND NOT done LIMIT 1",
+    )
+    .bind(series)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if open.is_some() {
+        return Ok(());
+    }
+    // Months keep the series' day: its first copy's, else this one's.
+    let first: Option<Option<String>> = sqlx::query_scalar("SELECT due FROM todos WHERE id = ?")
+        .bind(series)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let due = ticked.due.as_deref().and_then(dates::parse);
+    let first = first.flatten().as_deref().and_then(dates::parse);
+    let day = crate::repeat::series_day(due, first, today);
+    let Some(next) = rule.next(due, day, today) else {
+        return Ok(());
+    };
+    sqlx::query("UPDATE todos SET series_id = ? WHERE id = ?")
+        .bind(series)
         .bind(id)
-        .execute(pool)
-        .await
-        .map(|done| done.rows_affected() > 0)
+        .execute(&mut *tx)
+        .await?;
+    let copy: i64 = sqlx::query_scalar(
+        "INSERT INTO todos (title, due, place_id, kind_id, position,
+                            repeat_every, repeat_unit, repeat_from, series_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+    )
+    .bind(&ticked.title)
+    .bind(next.to_string())
+    .bind(ticked.place_id)
+    .bind(ticked.kind_id)
+    .bind(ticked.position)
+    .bind(rule.every)
+    .bind(rule.unit.column())
+    .bind(rule.from.column())
+    .bind(series)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO todos (title, place_id, kind_id, parent_id, position)
+         SELECT title, place_id, kind_id, ?, position FROM todos WHERE parent_id = ?",
+    )
+    .bind(copy)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    Ok(())
+}
+
+// A repeating todo's open copy (its next, once it's ticked).
+async fn next_copy(pool: &SqlitePool, id: i64) -> Result<Option<i64>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT n.id FROM todos t JOIN todos n ON n.series_id = t.series_id
+         WHERE t.id = ? AND NOT n.done ORDER BY n.id DESC LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+}
+
+// A series' done copies, the latest first: when each was done (or due).
+pub async fn history(pool: &SqlitePool, series: i64) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT COALESCE(done_on, due, '') FROM todos
+         WHERE (series_id = ?1 OR id = ?1) AND done ORDER BY id DESC LIMIT 12",
+    )
+    .bind(series)
+    .fetch_all(pool)
+    .await
 }
 
 pub async fn remove(pool: &SqlitePool, id: i64) -> Result<(), sqlx::Error> {
@@ -556,12 +773,20 @@ pub async fn swap_with_neighbour(
     // Among its siblings: the list's todos, or one parent's sub-tasks.
     let neighbour = match direction {
         Direction::Up => {
-            "SELECT id, position FROM todos WHERE position < ? AND parent_id IS ?
-             ORDER BY position DESC LIMIT 1"
+            concat!(
+                "SELECT t.id, t.position FROM todos t WHERE t.position < ? AND t.parent_id IS ?
+                 AND NOT ",
+                is_history!("t"),
+                " ORDER BY t.position DESC, t.id DESC LIMIT 1"
+            )
         }
         Direction::Down => {
-            "SELECT id, position FROM todos WHERE position > ? AND parent_id IS ?
-             ORDER BY position ASC LIMIT 1"
+            concat!(
+                "SELECT t.id, t.position FROM todos t WHERE t.position > ? AND t.parent_id IS ?
+                 AND NOT ",
+                is_history!("t"),
+                " ORDER BY t.position ASC, t.id ASC LIMIT 1"
+            )
         }
     };
     let Some((other, other_position)) = sqlx::query_as::<_, (i64, i64)>(neighbour)
@@ -626,8 +851,10 @@ pub async fn due_between(
     last: Date,
 ) -> Result<Vec<Todo>, sqlx::Error> {
     sqlx::query_as(select_todos!(
-        "WHERE COALESCE(t.due, pt.due) BETWEEN ? AND ?
-         ORDER BY effective_due, COALESCE(pt.position, t.position), t.parent_id IS NOT NULL,
+        // History shows (when it was due), but not its sub-tasks.
+        "WHERE COALESCE(t.due, pt.due) BETWEEN ? AND ? AND NOT (pt.id IS NOT NULL AND ",
+        is_history!("pt"),
+        ") ORDER BY effective_due, COALESCE(pt.position, t.position), t.parent_id IS NOT NULL,
              t.position, t.id"
     ))
     .bind(first.to_string())
@@ -669,11 +896,13 @@ pub fn suggestions_list(titles: &[String], oob: bool) -> Markup {
 // the place's page sinks them).
 pub async fn at_place(pool: &SqlitePool, place: i64) -> Result<Vec<Todo>, sqlx::Error> {
     sqlx::query_as(select_todos!(
-        "WHERE ?1 = CASE WHEN t.place_id IS NULL AND t.kind_id IS NULL THEN pt.place_id
+        "WHERE (?1 = CASE WHEN t.place_id IS NULL AND t.kind_id IS NULL THEN pt.place_id
                 ELSE t.place_id END
             OR CASE WHEN t.place_id IS NULL AND t.kind_id IS NULL THEN pt.kind_id
-                ELSE t.kind_id END IN (SELECT kind_id FROM place_kinds WHERE place_id = ?1)
-         ORDER BY COALESCE(pt.position, t.position), t.parent_id IS NOT NULL, t.position, t.id"
+                ELSE t.kind_id END IN (SELECT kind_id FROM place_kinds WHERE place_id = ?1))
+         AND ",
+        current!(),
+        " ORDER BY COALESCE(pt.position, t.position), t.parent_id IS NOT NULL, t.position, t.id"
     ))
     .bind(place)
     .fetch_all(pool)
@@ -685,7 +914,9 @@ pub async fn at_place(pool: &SqlitePool, place: i64) -> Result<Vec<Todo>, sqlx::
 // first, then its own.)
 pub async fn todos(pool: &SqlitePool) -> Result<Vec<Todo>, sqlx::Error> {
     sqlx::query_as(select_todos!(
-        "ORDER BY COALESCE(pt.position, t.position), t.parent_id IS NOT NULL, t.position, t.id"
+        "WHERE ",
+        current!(),
+        " ORDER BY COALESCE(pt.position, t.position), t.parent_id IS NOT NULL, t.position, t.id"
     ))
     .fetch_all(pool)
     .await
@@ -725,7 +956,7 @@ async fn item_fragment(
         Ok((Some(todo), subs, titles)) => {
             let subs: Vec<&Todo> = subs.iter().collect();
             let markup = html! {
-                (item(&todo, &subs, open, content, dates::today()))
+                (item(&todo, &subs, open, false, content, dates::today()))
                 // Out of band: a sub-task just added is suggested next time.
                 (suggestions_list(&titles, true))
             };
@@ -814,9 +1045,10 @@ async fn list_page(
     status: StatusCode,
     draft: &Draft,
     problem: Option<Refusal>,
-    focus: bool,
+    focus: impl Into<Focus>,
     open: Option<(i64, Open<'_>)>,
 ) -> Response {
+    let focus = focus.into();
     match read_list(pool).await {
         Ok((todos, titles)) => {
             let body = html! {
@@ -853,8 +1085,9 @@ async fn list_fragment(
     status: StatusCode,
     draft: &Draft,
     problem: Option<Refusal>,
-    focus: bool,
+    focus: impl Into<Focus>,
 ) -> Response {
+    let focus = focus.into();
     // Retargeted, as a request about a row (a sub-task that's gone, say)
     // can fall back to the whole list: it replaces the list, never the row.
     match read_list(pool).await {
@@ -900,16 +1133,30 @@ fn fragment_error() -> Response {
         .into_response()
 }
 
-// The add form and the list: what an add or a move swaps. `focus` puts the
-// cursor in the form (after an add, for the next one; after a refusal);
-// otherwise htmx keeps focus on the button pressed, by its id.
+// Where the cursor goes when the list is drawn: the add form (after an
+// add, a delete, a refusal), a todo's checkbox (a repeating one's next,
+// after ticking it), or nowhere (htmx keeps it on the control used).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    None,
+    Form,
+    Todo(i64),
+}
+
+impl From<bool> for Focus {
+    fn from(form: bool) -> Self {
+        if form { Self::Form } else { Self::None }
+    }
+}
+
+// The add form and the list: what an add or a move swaps.
 fn list(
     todos: &[Todo],
     titles: &[String],
     content: &SiteContent,
     draft: &Draft,
     problem: Option<Refusal>,
-    focus: bool,
+    focus: Focus,
     open: Option<(i64, Open<'_>)>,
 ) -> Markup {
     let today = dates::today();
@@ -930,7 +1177,7 @@ fn list(
             (suggestions_list(titles, false))
             form method="post" action="/todos"
                 hx-post="/todos" hx-target="#todos" hx-swap="outerHTML" {
-                (fields("New todo", draft, problem, focus))
+                (fields("New todo", draft, problem, focus == Focus::Form))
                 button { "Add" }
             }
             @if top.is_empty() {
@@ -941,7 +1188,8 @@ fn list(
                 ul data-sortable=(content.asset_href("vendor/sortable.esm.js")) {
                     @for todo in top {
                         @let todo_subs = subs.get(&todo.id).map_or(&[][..], Vec::as_slice);
-                        (item(todo, todo_subs, open_for(todo.id), content, today))
+                        @let focused = focus == Focus::Todo(todo.id);
+                        (item(todo, todo_subs, open_for(todo.id), focused, content, today))
                     }
                 }
             }
@@ -957,7 +1205,8 @@ pub fn fields(title_label: &str, draft: &Draft, problem: Option<Refusal>, focus:
     let refused = |field: &str| problem.filter(|p| p.field == field).map(|p| p.field);
     let focused = |field: &str| focus && problem.map_or("title", |p| p.field) == field;
     html! {
-        @if let Some(problem) = problem {
+        // The repeat fields' messages are shown in their fieldset.
+        @if let Some(problem) = problem.filter(|p| !p.field.starts_with("repeat_")) {
             div id=(format!("{}-error", problem.field)) role="alert" {
                 ul { li { (problem.message) } }
             }
@@ -987,7 +1236,16 @@ pub fn fields(title_label: &str, draft: &Draft, problem: Option<Refusal>, focus:
 // row, then, below it, the sub-tasks (rows like this, dragged within it)
 // and a form to add one. A sub-task's actions answer with its parent's item, so they
 // target that.
-fn item(todo: &Todo, subs: &[&Todo], open: Open<'_>, content: &SiteContent, today: Date) -> Markup {
+// `focused`: the cursor on its checkbox when drawn (a repeating todo's next,
+// just made by ticking the last).
+fn item(
+    todo: &Todo,
+    subs: &[&Todo],
+    open: Open<'_>,
+    focused: bool,
+    content: &SiteContent,
+    today: Date,
+) -> Markup {
     let action = |verb: &str| format!("/todos/{}/{verb}", todo.id);
     let checkbox = format!("done-{}", todo.id);
     let is_sub = todo.parent_id.is_some();
@@ -1013,7 +1271,7 @@ fn item(todo: &Todo, subs: &[&Todo], open: Open<'_>, content: &SiteContent, toda
                 // by position, which puts ticks on the wrong rows if the list
                 // changed elsewhere.
                 input type="checkbox" id=(checkbox) name="done" checked[todo.done]
-                    autocomplete="off"
+                    autocomplete="off" autofocus[focused]
                     aria-describedby=[described_by(todo)];
                 noscript { button aria-label=(format!("Save: {}", todo.title)) { "Save" } }
             }
@@ -1023,6 +1281,9 @@ fn item(todo: &Todo, subs: &[&Todo], open: Open<'_>, content: &SiteContent, toda
             }
             @if let Some(due) = &todo.due {
                 (due_date(todo.id, due, todo.done, today))
+            }
+            @if let Some(rule) = todo.repeat() {
+                span id=(format!("repeat-{}", todo.id)) data-repeat { "↻ " (rule.label()) }
             }
             a href=(format!("/todos/{}/edit", todo.id))
                 aria-label=(format!("Edit: {}", todo.title)) {
@@ -1094,7 +1355,7 @@ fn subtask_list(
             @if !subs.is_empty() {
                 // Draggable within the todo only (assets/todos.js).
                 ul data-sortable=(content.asset_href("vendor/sortable.esm.js")) data-parent=(todo.id) {
-                    @for sub in subs { (item(sub, &[], Open::No, content, today)) }
+                    @for sub in subs { (item(sub, &[], Open::No, false, content, today)) }
                 }
             }
             form method="post" action=(action)
@@ -1121,6 +1382,7 @@ fn described_by(todo: &Todo) -> Option<String> {
     let ids: Vec<String> = [
         todo.at().map(|_| format!("place-{}", todo.id)),
         todo.due.as_ref().map(|_| format!("due-{}", todo.id)),
+        todo.repeat().map(|_| format!("repeat-{}", todo.id)),
     ]
     .into_iter()
     .flatten()
@@ -1170,7 +1432,8 @@ mod tests {
     {
         let pool = crate::connect("sqlite::memory:").await?;
         super::insert(&pool, "Milk", None).await?;
-        let Err(err) = super::update(&pool, 1, "Milk", None, super::Where::Place(99)).await else {
+        let Err(err) = super::update(&pool, 1, "Milk", None, super::Where::Place(99), None).await
+        else {
             return Err("a missing place was accepted".into());
         };
         assert!(super::is_foreign_key_violation(&err), "{err}");

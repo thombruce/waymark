@@ -1,0 +1,303 @@
+// Repeating todos: a rule ("every 2 weeks", "a week after done") and the
+// date it gives the next copy, made when one is ticked (`todos::set_done`).
+// "Every" counts from the due date, skipping slots missed while late, and
+// months keep the series' day (the 31st, clamped in shorter months, never
+// drifting); "after done" counts from the day it's ticked.
+use time::{Date, Month};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unit {
+    Day,
+    Week,
+    Month,
+    Year,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum From {
+    // Every N units from the due date.
+    Due,
+    // N units after it's done.
+    Done,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Repeat {
+    pub every: i64,
+    pub unit: Unit,
+    pub from: From,
+}
+
+// The longest interval offered: a little under three years of days.
+pub const MAX_EVERY: i64 = 999;
+
+impl Unit {
+    pub const ALL: [Self; 4] = [Self::Day, Self::Week, Self::Month, Self::Year];
+
+    pub const fn column(self) -> &'static str {
+        match self {
+            Self::Day => "day",
+            Self::Week => "week",
+            Self::Month => "month",
+            Self::Year => "year",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|unit| unit.column() == text)
+    }
+}
+
+impl From {
+    pub const fn column(self) -> &'static str {
+        match self {
+            Self::Due => "due",
+            Self::Done => "done",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::Due, Self::Done]
+            .into_iter()
+            .find(|from| from.column() == text)
+    }
+}
+
+impl Repeat {
+    // From the stored columns; None unless all three are there and make
+    // sense.
+    pub fn from_columns(
+        every: Option<i64>,
+        unit: Option<&str>,
+        from: Option<&str>,
+    ) -> Option<Self> {
+        let every = every.filter(|every| (1..=MAX_EVERY).contains(every))?;
+        Some(Self {
+            every,
+            unit: Unit::parse(unit?)?,
+            from: From::parse(from?)?,
+        })
+    }
+
+    // "every week", "every 2 months", "a week after done", "3 days after
+    // done".
+    pub fn label(self) -> String {
+        let unit = self.unit.column();
+        let amount = if self.every == 1 {
+            match self.from {
+                From::Due => unit.to_owned(),
+                From::Done => format!("a {unit}"),
+            }
+        } else {
+            format!("{} {unit}s", self.every)
+        };
+        match self.from {
+            From::Due => format!("every {amount}"),
+            From::Done => format!("{amount} after done"),
+        }
+    }
+
+    // The next copy's due date. `due` is the copy ticked's (none, for
+    // "every", counts as today), `day` the series' day of the month (for
+    // months and years), `today` when it's ticked. None only past the end
+    // of the calendar.
+    pub fn next(self, due: Option<Date>, day: u8, today: Date) -> Option<Date> {
+        match self.from {
+            From::Done => self.step(today, 1, today.day()),
+            From::Due => {
+                let due = due.unwrap_or(today);
+                // The first slot after the due date that's also after today:
+                // early, the next one; late, missed ones skipped.
+                (1..=100_000_i64)
+                    .map_while(|k| self.step(due, k, day))
+                    .find(|slot| *slot > due && *slot > today)
+            }
+        }
+    }
+
+    // `k` intervals on from `from`, months and years on `day` (clamped).
+    fn step(self, from: Date, k: i64, day: u8) -> Option<Date> {
+        let count = self.every.checked_mul(k)?;
+        match self.unit {
+            Unit::Day => add_days(from, count),
+            Unit::Week => add_days(from, count.checked_mul(7)?),
+            Unit::Month => add_months(from, count, day),
+            Unit::Year => add_months(from, count.checked_mul(12)?, day),
+        }
+    }
+}
+
+// The day of the month a series keeps (for months and years): the ticked
+// copy's, so a date moved by hand sticks; but a copy on its month's last
+// day, when the series' first was later in the month, was clamped (the
+// 31st in February) and goes back to the first's day.
+pub fn series_day(due: Option<Date>, first: Option<Date>, today: Date) -> u8 {
+    let Some(due) = due else {
+        return first.map_or_else(|| today.day(), Date::day);
+    };
+    let last = due.month().length(due.year());
+    match first.map(Date::day) {
+        Some(day) if due.day() == last && day > last => day,
+        _ => due.day(),
+    }
+}
+
+fn add_days(date: Date, days: i64) -> Option<Date> {
+    let julian = i64::from(date.to_julian_day()).checked_add(days)?;
+    Date::from_julian_day(i32::try_from(julian).ok()?).ok()
+}
+
+// `months` on from `date`'s month, on `day` or the month's last if shorter.
+fn add_months(date: Date, months: i64, day: u8) -> Option<Date> {
+    let index = i64::from(date.year())
+        .checked_mul(12)?
+        .checked_add(i64::from(u8::from(date.month())))?
+        .checked_sub(1)?
+        .checked_add(months)?;
+    let year = i32::try_from(index.div_euclid(12)).ok()?;
+    let month = Month::try_from(u8::try_from(index.rem_euclid(12)).ok()?.checked_add(1)?).ok()?;
+    let day = day.min(month.length(year)).max(1);
+    Date::from_calendar_date(year, month, day).ok()
+}
+
+// Tests are allowed to panic (asserts); the panic-restriction lints target the
+// long-running server, not the test harness.
+#[cfg(test)]
+#[allow(clippy::panic_in_result_fn)]
+mod tests {
+    use super::{From, Repeat, Unit};
+    use crate::dates::parse;
+
+    type TestResult = Result<(), &'static str>;
+
+    fn every(every: i64, unit: Unit) -> Repeat {
+        Repeat {
+            every,
+            unit,
+            from: From::Due,
+        }
+    }
+
+    #[test]
+    fn every_counts_from_the_due_date_skipping_missed_slots() -> TestResult {
+        let d = |text| parse(text).ok_or("date");
+        let weekly = every(1, Unit::Week);
+        // On time, or early: the next slot.
+        assert_eq!(
+            weekly.next(Some(d("2026-12-29")?), 29, d("2026-12-29")?),
+            Some(d("2027-01-05")?)
+        );
+        assert_eq!(
+            weekly.next(Some(d("2026-12-29")?), 29, d("2026-12-27")?),
+            Some(d("2027-01-05")?)
+        );
+        // Two weeks late: the first slot after today, on the same weekday.
+        assert_eq!(
+            weekly.next(Some(d("2026-12-01")?), 1, d("2026-12-16")?),
+            Some(d("2026-12-22")?)
+        );
+        // Undated: from today.
+        assert_eq!(
+            every(3, Unit::Day).next(None, 1, d("2026-12-29")?),
+            Some(d("2027-01-01")?)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn months_keep_the_series_day() -> TestResult {
+        let d = |text| parse(text).ok_or("date");
+        let monthly = every(1, Unit::Month);
+        // The 31st: clamped in February, back on the 31st in March.
+        assert_eq!(
+            monthly.next(Some(d("2027-01-31")?), 31, d("2027-01-31")?),
+            Some(d("2027-02-28")?)
+        );
+        assert_eq!(
+            monthly.next(Some(d("2027-02-28")?), 31, d("2027-02-28")?),
+            Some(d("2027-03-31")?)
+        );
+        // Years: 29 Feb on 28 Feb in common years.
+        let yearly = every(1, Unit::Year);
+        assert_eq!(
+            yearly.next(Some(d("2028-02-29")?), 29, d("2028-02-29")?),
+            Some(d("2029-02-28")?)
+        );
+        // Across the year's end.
+        assert_eq!(
+            every(2, Unit::Month).next(Some(d("2026-11-15")?), 15, d("2026-11-15")?),
+            Some(d("2027-01-15")?)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn after_done_counts_from_today() -> TestResult {
+        let d = |text| parse(text).ok_or("date");
+        let after = Repeat {
+            every: 1,
+            unit: Unit::Week,
+            from: From::Done,
+        };
+        assert_eq!(
+            after.next(Some(d("2026-12-01")?), 1, d("2026-12-29")?),
+            Some(d("2027-01-05")?)
+        );
+        assert_eq!(
+            after.next(None, 1, d("2026-12-29")?),
+            Some(d("2027-01-05")?)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_series_keeps_its_day_unless_moved() -> TestResult {
+        let d = |text| parse(text).ok_or("date");
+        let today = d("2026-12-29")?;
+        // Moved by hand from the 15th to the 20th: the 20th from now on.
+        assert_eq!(
+            super::series_day(Some(d("2027-01-20")?), Some(d("2026-12-15")?), today),
+            20
+        );
+        // Clamped to February's last day: back to the 31st.
+        assert_eq!(
+            super::series_day(Some(d("2027-02-28")?), Some(d("2027-01-31")?), today),
+            31
+        );
+        // On a month's last day by choice (the first was earlier): kept.
+        assert_eq!(
+            super::series_day(Some(d("2027-02-28")?), Some(d("2027-01-15")?), today),
+            28
+        );
+        // No first (deleted): its own; undated: the first's, else today's.
+        assert_eq!(super::series_day(Some(d("2027-03-31")?), None, today), 31);
+        assert_eq!(super::series_day(None, Some(d("2027-01-15")?), today), 15);
+        assert_eq!(super::series_day(None, None, today), 29);
+        Ok(())
+    }
+
+    #[test]
+    fn rules_read_naturally() {
+        assert_eq!(every(1, Unit::Week).label(), "every week");
+        assert_eq!(every(2, Unit::Month).label(), "every 2 months");
+        let after = |every| Repeat {
+            every,
+            unit: Unit::Day,
+            from: From::Done,
+        };
+        assert_eq!(after(1).label(), "a day after done");
+        assert_eq!(after(3).label(), "3 days after done");
+        assert_eq!(
+            Repeat::from_columns(Some(0), Some("week"), Some("due")),
+            None
+        );
+        assert_eq!(
+            Repeat::from_columns(Some(1), Some("fortnight"), Some("due")),
+            None
+        );
+        assert_eq!(
+            Repeat::from_columns(Some(2), Some("week"), Some("due")),
+            Some(every(2, Unit::Week))
+        );
+    }
+}
