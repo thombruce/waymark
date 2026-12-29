@@ -1005,6 +1005,41 @@ pub async fn tagged(pool: &SqlitePool, tag: i64) -> Result<Vec<Todo>, sqlx::Erro
     .await
 }
 
+// A saved view's todos, current, in list order: with any of its tags (or
+// their todo's), or every todo if it has none; due as its filter says (by
+// their own date or their todo's: today or before, by `week_end`, or
+// undated); done ones too unless it hides them.
+pub async fn in_view(
+    pool: &SqlitePool,
+    view: i64,
+    due: &str,
+    done: &str,
+    today: Date,
+    week_end: Date,
+) -> Result<Vec<Todo>, sqlx::Error> {
+    sqlx::query_as(select_todos!(
+        "WHERE (NOT EXISTS (SELECT 1 FROM view_tags WHERE view_id = ?1)
+            OR EXISTS (SELECT 1 FROM todo_tags tt JOIN view_tags vt ON vt.tag_id = tt.tag_id
+                       WHERE vt.view_id = ?1 AND tt.todo_id IN (t.id, pt.id)))
+         AND CASE ?2
+             WHEN 'soon' THEN COALESCE(t.due, pt.due) <= ?3
+             WHEN 'week' THEN COALESCE(t.due, pt.due) <= ?4
+             WHEN 'undated' THEN COALESCE(t.due, pt.due) IS NULL
+             ELSE 1 END
+         AND (?5 = 'sink' OR NOT t.done)
+         AND ",
+        current!(),
+        " ORDER BY COALESCE(pt.position, t.position), t.parent_id IS NOT NULL, t.position, t.id"
+    ))
+    .bind(view)
+    .bind(due)
+    .bind(today.to_string())
+    .bind(week_end.to_string())
+    .bind(done)
+    .fetch_all(pool)
+    .await
+}
+
 // Every todo, sub-tasks included, in list order: each todo, then its
 // sub-tasks. (Positions rank siblings, so a sub-task sorts by its parent's
 // first, then its own.)

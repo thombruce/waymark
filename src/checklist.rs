@@ -101,9 +101,10 @@ fn row(
             // Without JS, this form posts the tick; with it, the checklist
             // does (`section#here`), from the checkbox's change.
             form method="post" action=(tick) {
-                input type="hidden" name="todo" value=(todo.id);
+                // The checkbox first: Drizzle's checklist shape.
                 input type="checkbox" id=(checkbox) name="done" checked[todo.done]
                     data-todo=(todo.id) autocomplete="off" aria-describedby=[described];
+                input type="hidden" name="todo" value=(todo.id);
                 noscript { button aria-label=(format!("Save: {title}")) { "Save" } }
             }
             label for=(checkbox) { (title) }
