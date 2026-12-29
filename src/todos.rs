@@ -597,10 +597,13 @@ pub async fn due_between(
 }
 
 // Titles to suggest as one's typed (`<datalist>`): every title kept (done
-// or not; a deleted todo's goes with it), once each ignoring case, as last
-// written, the most recent first.
-// ponytail: the latest 100; ranking by how often (for staples), and picking
-// one copying its place and sub-tasks (templates), later.
+// or not; a deleted todo's goes with it), once each ignoring case, spelled
+// as its most recently added todo spells it (an older one edited since
+// doesn't count), the most recently added first.
+// ponytail: the latest 100, by a scan and group-by on every list read and
+// row action; an index on `title COLLATE NOCASE` if that ever shows.
+// Ranking by how often (for staples), and picking one copying its place
+// and sub-tasks (templates), later.
 pub async fn suggestions(pool: &SqlitePool) -> Result<Vec<String>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT title FROM todos
