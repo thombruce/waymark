@@ -83,7 +83,7 @@ pub(super) fn bounds(stops: &[Stop]) -> Option<String> {
 // A place on a day: where, its todos showing, and how urgent the most
 // urgent is (overdue, due, any time), which colours its pin.
 pub(super) struct Pin<'a> {
-    pub(super) id: i64,
+    id: i64,
     pub(super) name: &'a str,
     pub(super) lat: f64,
     pub(super) lon: f64,
@@ -139,39 +139,6 @@ mod tests {
         // On its own day, past: overdue too.
         let past = parse("2026-12-20").ok_or("date")?;
         assert_eq!(shows(Some("2026-12-20"), past, today), Some(When::Overdue));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn the_terminal_lists_places_with_their_open_todos()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let pool = crate::connect("sqlite::memory:").await?;
-        sqlx::query(
-            "INSERT INTO places (name, lat, lon) VALUES ('Tesco', 54.3, -2.7), ('Nowhere', NULL, NULL)",
-        )
-        .execute(&pool)
-        .await?;
-        crate::todos::insert(&pool, "Milk", None).await?;
-        crate::todos::insert(&pool, "Bread", None).await?;
-        crate::todos::insert(&pool, "Lost", None).await?;
-        sqlx::query("UPDATE todos SET place_id = CASE id WHEN 3 THEN 2 ELSE 1 END")
-            .execute(&pool)
-            .await?;
-        sqlx::query("UPDATE todos SET done = 1 WHERE id = 2")
-            .execute(&pool)
-            .await?;
-        let text = crate::map::ssh::text(pool).await?;
-        let lines: Vec<String> = text.lines.iter().map(ToString::to_string).collect();
-        assert_eq!(
-            lines,
-            [
-                "Map",
-                "Open todos at places on the map.",
-                "",
-                "Tesco",
-                "  #1 ☐ Milk · any time"
-            ]
-        );
         Ok(())
     }
 }

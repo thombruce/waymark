@@ -9,9 +9,9 @@ use sqlx::SqlitePool;
 
 use super::html::{edit_page, fields};
 use super::model::{Checked, DONES, DUES, DUPLICATE, Draft, is_duplicate, next_focus, summary};
+use super::store::{all, insert, remove, update};
 use super::store::{find, tag_names, todos_of};
 use crate::todos::{self, Refusal, TextProblem};
-use crate::views::store::{all, insert, remove, update};
 use crate::{checklist, tags};
 
 // The draft checked: a name, existing tags (an unknown one is refused, so a

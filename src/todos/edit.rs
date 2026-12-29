@@ -21,7 +21,7 @@ use crate::todos::{self, Draft, Refusal, Todo, Where};
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Adding {
-    pub(super) adding: String,
+    adding: String,
 }
 
 // GET /todos/{id}/edit[?adding=1]

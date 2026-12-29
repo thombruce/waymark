@@ -46,3 +46,42 @@ pub async fn text(pool: SqlitePool) -> Result<Text<'static>, sqlx::Error> {
     }
     Ok(Text::from(lines))
 }
+
+// Tests are allowed to panic (asserts); the panic-restriction lints target the
+// long-running server, not the test harness.
+#[cfg(test)]
+#[allow(clippy::panic_in_result_fn)]
+mod tests {
+    #[tokio::test]
+    async fn the_terminal_lists_places_with_their_open_todos()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let pool = crate::connect("sqlite::memory:").await?;
+        sqlx::query(
+            "INSERT INTO places (name, lat, lon) VALUES ('Tesco', 54.3, -2.7), ('Nowhere', NULL, NULL)",
+        )
+        .execute(&pool)
+        .await?;
+        crate::todos::insert(&pool, "Milk", None).await?;
+        crate::todos::insert(&pool, "Bread", None).await?;
+        crate::todos::insert(&pool, "Lost", None).await?;
+        sqlx::query("UPDATE todos SET place_id = CASE id WHEN 3 THEN 2 ELSE 1 END")
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE todos SET done = 1 WHERE id = 2")
+            .execute(&pool)
+            .await?;
+        let text = crate::map::ssh::text(pool).await?;
+        let lines: Vec<String> = text.lines.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            lines,
+            [
+                "Map",
+                "Open todos at places on the map.",
+                "",
+                "Tesco",
+                "  #1 ☐ Milk · any time"
+            ]
+        );
+        Ok(())
+    }
+}

@@ -25,7 +25,7 @@ use crate::dates;
 #[serde(default)]
 pub struct Opened {
     // Text, so a bad value is ignored rather than refused.
-    pub(super) open: String,
+    open: String,
 }
 
 // GET /todos[?open=17]
@@ -94,7 +94,7 @@ pub async fn add(
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Done {
-    pub(super) done: Option<String>,
+    done: Option<String>,
 }
 
 // POST /todos/{id}/done — ticked or not, as the checkbox says. Set, not
@@ -163,9 +163,9 @@ pub async fn delete(
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Order {
-    pub(super) order: String,
+    order: String,
     // Whose sub-tasks these are; empty for the list's todos.
-    pub(super) parent: String,
+    parent: String,
 }
 
 // POST /todos/order — the list's todos, or one todo's sub-tasks (`parent`),
@@ -328,8 +328,8 @@ fn back_to(parent: Option<i64>) -> Response {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct SubDraft {
-    pub(super) title: String,
-    pub(super) back: String,
+    title: String,
+    back: String,
 }
 
 // POST /todos/{id}/subtasks — add one to the end of a todo's sub-tasks.

@@ -26,14 +26,14 @@ pub struct Found {
 
 #[derive(Clone)]
 pub struct Geocoder {
-    pub(super) client: reqwest::Client,
-    pub(super) url: String,
+    client: reqwest::Client,
+    url: String,
     // When the last request was answered, so the next waits its turn. Held across
     // the request, so requests also go one at a time.
     // ponytail: one process-wide queue; a slow geocoder stalls every save
     // with an address (bounded by the timeout). Fine for one user.
-    pub(super) last: Arc<Mutex<Option<Instant>>>,
-    pub(super) gap: Duration,
+    last: Arc<Mutex<Option<Instant>>>,
+    gap: Duration,
 }
 
 impl Geocoder {

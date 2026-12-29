@@ -204,7 +204,6 @@ async fn pick(pool: &SqlitePool, input: &str) -> Result<Result<i64, Outcome>, sq
     else {
         return Ok(Err(Outcome::Rejected("Type a todo's #number.".to_owned())));
     };
-    // Not a repeating todo's history: it's not on the screen to pick.
     if todos::is_current(pool, id).await? {
         Ok(Ok(id))
     } else {

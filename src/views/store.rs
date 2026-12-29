@@ -2,10 +2,10 @@
 use sqlx::{SqliteConnection, SqlitePool};
 use time::Date;
 
+use super::model::Checked;
 use super::model::View;
 use crate::dates;
 use crate::todos;
-use crate::views::model::Checked;
 
 pub(super) async fn find(pool: &SqlitePool, id: i64) -> Result<Option<View>, sqlx::Error> {
     sqlx::query_as("SELECT id, name, due, done FROM views WHERE id = ?")
@@ -25,6 +25,9 @@ pub(super) async fn tag_names(pool: &SqlitePool, view: i64) -> Result<Vec<String
     .await
 }
 
+// ponytail: nothing deletes tags yet. When something does, it must deal
+// with views using them first (refuse, or say so): `view_tags` cascades, so
+// a view whose tags all go would quietly show everything.
 // A view's tags, made exactly these.
 async fn set_tags(conn: &mut SqliteConnection, view: i64, tags: &[i64]) -> Result<(), sqlx::Error> {
     sqlx::query("DELETE FROM view_tags WHERE view_id = ?")

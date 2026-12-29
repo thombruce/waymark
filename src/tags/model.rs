@@ -5,7 +5,6 @@ use crate::todos;
 // Longest tag name (in ASCII, bytes are characters), and most tags on one
 // todo.
 const MAX_NAME: usize = 50;
-
 const MAX_TAGS: usize = 20;
 
 // A tag name as typed (with or without its `+`), if it's one.

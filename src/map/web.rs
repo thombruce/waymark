@@ -16,7 +16,7 @@ use crate::{calendar, dates, todos};
 #[serde(default)]
 pub struct Day {
     // `2026-12-30`; anything else (or nothing) is today.
-    pub(super) day: String,
+    day: String,
 }
 
 // GET /map[?day=2026-12-30]

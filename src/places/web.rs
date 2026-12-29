@@ -11,11 +11,12 @@ use sherwood::{SiteContent, page};
 use sqlx::SqlitePool;
 
 use super::html::{credit, edit_page, fields, osm, which_one};
+use super::kinds;
 use super::model::{DUPLICATE, Draft, Pick, check, is_duplicate};
 use super::store::{all, find, set_point};
+use super::store::{insert, remove, update};
 use crate::checklist;
 use crate::places::geocode::{self, Geocoder};
-use crate::places::{insert, kinds, remove, update};
 use crate::todos::{self, Refusal, Todo};
 
 // GET /places

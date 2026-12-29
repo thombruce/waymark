@@ -22,7 +22,7 @@ fn page_url(name: &str) -> String {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Again {
-    pub(super) adding: String,
+    adding: String,
 }
 
 // GET /tags/{name}[?adding=1] — the tag's todos as a checklist (its
@@ -81,7 +81,7 @@ async fn tag_page(
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Adding {
-    pub(super) title: String,
+    title: String,
 }
 
 // POST /tags/{name} — a todo with the tag (and any others typed), then back

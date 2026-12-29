@@ -1,6 +1,7 @@
 // Router tests: requests through the whole site, on a fresh database.
 // Then unit tests of the model and store.
-// Tests are allowed to panic (asserts).
+// Tests are allowed to panic (asserts); the panic-restriction lints target the
+// long-running server, not the test harness.
 #![allow(clippy::panic_in_result_fn)]
 
 use axum::http::header::{CONTENT_TYPE, LOCATION};
