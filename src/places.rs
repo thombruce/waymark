@@ -15,10 +15,10 @@ use serde::Deserialize;
 use sherwood::{SiteContent, page};
 use sqlx::SqlitePool;
 
+use crate::checklist;
 use crate::geocode::{self, Found, Geocoder};
 use crate::kinds::{self, Kind};
 use crate::todos::{self, Refusal, TextProblem, Todo};
-use time::Date;
 
 #[derive(sqlx::FromRow)]
 pub struct Place {
@@ -433,164 +433,34 @@ pub async fn here(
             p data-kinds { "Kinds: " (kinds.join(", ")) }
         }
         h2 { "Everything here" }
-        // Where a failed tick's message goes, outside the checklist.
-        div id="here-status" role="alert" {}
-        // Ticks are posted from here, one at a time in order (`queue all`:
-        // each waits for the one before), each answer swapping the contents
-        // (the section kept, so the queue is). So the last answer to land
-        // is the newest, however slow the connection.
-        section id="here"
-            hx-post=(format!("/places/{id}/tick")) hx-trigger="change" hx-target="this"
-            hx-swap="innerHTML" hx-sync="this:queue all"
-            // An object literal: htmx wraps anything else in braces.
-            hx-vals="js:{todo: event.target.dataset.todo, done: event.target.checked ? 'on' : ''}" {
-            (checklist(&content, id, &todos))
-        }
+        (checklist::section(&content, &format!("/places/{id}/tick"), &todos))
         // Geocoded data shown: credited.
         @if place.address.is_some() { (credit()) }
     };
     Html(page(&place.name, &body, &content)).into_response()
 }
 
-// The place's checklist, the contents of `section#here` (what a tick swaps): each todo with, under it, its
-// sub-tasks that are here too (a sub-task here whose todo isn't stands on
-// its own, labelled with it). Open ones first, done ones sinking, at each
-// level.
-fn checklist(content: &SiteContent, place: i64, todos: &[Todo]) -> Markup {
-    let today = crate::dates::today();
-    let here: std::collections::HashSet<i64> = todos.iter().map(|t| t.id).collect();
-    let top = sinking(
-        todos
-            .iter()
-            .filter(|t| t.parent_id.is_none_or(|parent| !here.contains(&parent)))
-            .collect(),
-    );
-    html! {
-        @if top.is_empty() {
-            p { "Nothing to do here." }
-        } @else {
-            ul {
-                @for todo in top {
-                    @let subs = sinking(todos.iter().filter(|t| t.parent_id == Some(todo.id)).collect());
-                    (row(content, place, todo, &subs, false, today))
-                }
-            }
-        }
-    }
-}
-
-// Open ones first, done ones after, each in list order (a stable sort).
-fn sinking(mut todos: Vec<&Todo>) -> Vec<&Todo> {
-    todos.sort_by_key(|todo| todo.done);
-    todos
-}
-
-// One checklist row: a checkbox (ticked here, the checklist answers), the
-// title, why it's here when it's by a kind, when it's due, and an edit
-// link; its sub-tasks under it.
-fn row(
-    content: &SiteContent,
-    place: i64,
-    todo: &Todo,
-    subs: &[&Todo],
-    nested: bool,
-    today: Date,
-) -> Markup {
-    let action = format!("/places/{place}/tick");
-    let checkbox = format!("here-done-{}", todo.id);
-    // Its kind and date describe the checkbox, as on the list.
-    let via = format!("here-via-{}", todo.id);
-    let described: Vec<String> = [
-        todo.effective_kind().map(|_| via.clone()),
-        todo.effective_due
-            .as_ref()
-            .map(|_| format!("due-{}", todo.id)),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let described = (!described.is_empty()).then(|| described.join(" "));
-    // On its own here (not under its todo), a sub-task says whose it is.
-    let title = if !nested && todo.parent_id.is_some() {
-        todo.label()
-    } else {
-        todo.title.clone()
-    };
-    html! {
-        li {
-            // Without JS, this form posts the tick; with it, the checklist
-            // does (`section#here`), from the checkbox's change.
-            form method="post" action=(action) {
-                input type="hidden" name="todo" value=(todo.id);
-                input type="checkbox" id=(checkbox) name="done" checked[todo.done]
-                    data-todo=(todo.id) autocomplete="off" aria-describedby=[described];
-                noscript { button aria-label=(format!("Save: {title}")) { "Save" } }
-            }
-            label for=(checkbox) { (title) }
-            @if let Some(kind) = todo.effective_kind() {
-                " " span id=(via) data-via { "any " (kind) }
-            }
-            @if let Some(due) = &todo.effective_due {
-                " " (todos::due_date(todo.id, due, todo.done, today))
-            }
-            a href=(format!("/todos/{}/edit", todo.id)) aria-label=(format!("Edit: {title}")) {
-                (todos::icon(content, "pencil"))
-            }
-            @if !subs.is_empty() {
-                ul {
-                    @for sub in subs { (row(content, place, sub, &[], true, today)) }
-                }
-            }
-        }
-    }
-}
-
-// The checkbox as submitted: present when ticked.
-#[derive(Default, Deserialize)]
-#[serde(default)]
-pub struct Tick {
-    todo: String,
-    // `on` when ticked; absent (the form) or empty (htmx's) when not.
-    done: Option<String>,
-}
-
-// POST /places/{id}/tick (`todo`, and `done` when ticked) — tick on a
-// place's checklist; htmx gets the checklist's contents again (re-sorted),
-// a plain post the page.
+// POST /places/{id}/tick — tick on a place's checklist; htmx gets its
+// contents again (re-sorted), a plain post the page.
 pub async fn tick(
     State(pool): State<SqlitePool>,
     hx: sherwood::Htmx,
     content: SiteContent,
     Path(id): Path<i64>,
-    Form(form): Form<Tick>,
+    Form(form): Form<checklist::Tick>,
 ) -> Response {
-    // For htmx, a failure goes to the status line, the checklist kept.
-    let failed = |err: &sqlx::Error| {
-        if hx.fragment() {
-            tracing::error!("ticking at a place: {err}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                [("hx-retarget", "#here-status"), ("hx-reswap", "innerHTML")],
-                Html(todos::UNAVAILABLE),
-            )
-                .into_response()
-        } else {
-            unavailable(&content, err)
-        }
-    };
-    // Not a todo's id: nothing to tick; the checklist as it is.
-    if let Ok(todo) = form.todo.trim().parse::<i64>()
-        && let Err(err) =
-            todos::set_done(&pool, todo, form.done.is_some_and(|d| !d.is_empty())).await
-    {
-        return failed(&err);
+    if let Err(err) = checklist::apply(&pool, &form).await {
+        return checklist::failed(&hx, &content, &err);
     }
     if !hx.fragment() {
         return Redirect::to(&page_url(id)).into_response();
     }
     match todos::at_place(&pool, id).await {
-        Ok(todos) => Html(checklist(&content, id, &todos).into_string()).into_response(),
-        Err(err) => failed(&err),
+        Ok(todos) => {
+            let tick = format!("/places/{id}/tick");
+            Html(checklist::contents(&content, &tick, &todos).into_string()).into_response()
+        }
+        Err(err) => checklist::failed(&hx, &content, &err),
     }
 }
 
