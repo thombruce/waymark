@@ -465,7 +465,10 @@ mod tests {
             "{library}"
         );
         // The handle needs the script, so it starts hidden.
-        assert!(body.contains("<span data-handle hidden"), "{body}");
+        assert!(
+            body.contains(r#"<span data-handle="list" hidden"#),
+            "{body}"
+        );
         // Icons come from the sprite, fingerprinted; the stylesheet follows
         // Drizzle's.
         assert!(
@@ -1163,9 +1166,15 @@ mod tests {
             list.contains(r#"aria-label="Delete: Pick up groceries and its 2 sub-tasks""#),
             "{list}"
         );
-        // A sub-task's row answers with its parent, and has no drag handle.
+        // A sub-task's row answers with its parent; its handle is the
+        // sub-list's, which is sortable within the todo.
         assert!(list.contains(r##"hx-post="/todos/2/done" hx-trigger="change" hx-sync="this:replace" hx-target="#todo-1""##), "{list}");
-        assert_eq!(list.matches("data-handle").count(), 2, "{list}");
+        assert_eq!(list.matches(r#"data-handle="list""#).count(), 2, "{list}");
+        assert_eq!(list.matches(r#"data-handle="sub""#).count(), 2, "{list}");
+        assert!(
+            list.contains(r#"data-parent="1"><li id="todo-2""#),
+            "{list}"
+        );
         let list = body_string(app.clone().oneshot(get("/todos?open=1")?).await?).await?;
         assert!(list.contains(r#"<details id="subtasks-1" open>"#), "{list}");
 
@@ -1421,6 +1430,58 @@ mod tests {
             "{page}"
         );
         assert!(page.contains("<h1>Edit todo</h1>"), "{page}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sub_tasks_are_dragged_within_their_todo() -> TestResult {
+        let app = groceries().await?;
+        // htmx gets the todo's item, open.
+        let res = app
+            .clone()
+            .oneshot(post("/todos/order", "order=3,2&parent=1", true)?)
+            .await?;
+        let item = body_string(res).await?;
+        assert!(item.starts_with(r#"<li id="todo-1""#), "{item}");
+        assert!(item.contains(r#"<details id="subtasks-1" open>"#), "{item}");
+        assert_eq!(
+            titles(&app).await?,
+            ["Pick up groceries", "Bread", "Milk", "Post the letter"]
+        );
+        // Ids from another list are ignored either way: a todo among the
+        // sub-tasks, a sub-task among the todos.
+        app.clone()
+            .oneshot(post("/todos/order", "order=4,2&parent=1", false)?)
+            .await?;
+        assert_eq!(
+            titles(&app).await?,
+            ["Pick up groceries", "Milk", "Bread", "Post the letter"]
+        );
+        let res = app
+            .clone()
+            .oneshot(post("/todos/order", "order=3,4", false)?)
+            .await?;
+        assert_eq!(
+            res.headers().get(LOCATION).map(HeaderValue::as_bytes),
+            Some(&b"/todos"[..])
+        );
+        assert_eq!(
+            titles(&app).await?,
+            ["Post the letter", "Pick up groceries", "Milk", "Bread"]
+        );
+        // A plain post about sub-tasks returns to their todo, open.
+        let res = app
+            .clone()
+            .oneshot(post("/todos/order", "order=3&parent=1", false)?)
+            .await?;
+        assert_eq!(
+            res.headers().get(LOCATION).map(HeaderValue::as_bytes),
+            Some(&b"/todos?open=1"[..])
+        );
+        assert_eq!(
+            titles(&app).await?,
+            ["Post the letter", "Pick up groceries", "Bread", "Milk"]
+        );
         Ok(())
     }
 }
