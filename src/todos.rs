@@ -56,6 +56,15 @@ pub enum Where {
 }
 
 impl Todo {
+    // The kind of place it's at, its own or (having no place or kind of its
+    // own) its parent's.
+    pub fn effective_kind(&self) -> Option<&str> {
+        match (self.place_id, &self.kind) {
+            (None, None) => self.parent_kind.as_deref(),
+            (_, kind) => kind.as_deref(),
+        }
+    }
+
     // Where it says it is ("at Tesco", "at any supermarket"), its own.
     pub fn at(&self) -> Option<String> {
         self.place
@@ -655,6 +664,22 @@ pub fn suggestions_list(titles: &[String], oob: bool) -> Markup {
     }
 }
 
+// Everything that can be done at a place, in list order: todos at it, at a
+// kind it is, and sub-tasks taking either from their todo (done ones too;
+// the place's page sinks them).
+pub async fn at_place(pool: &SqlitePool, place: i64) -> Result<Vec<Todo>, sqlx::Error> {
+    sqlx::query_as(select_todos!(
+        "WHERE ?1 = CASE WHEN t.place_id IS NULL AND t.kind_id IS NULL THEN pt.place_id
+                ELSE t.place_id END
+            OR CASE WHEN t.place_id IS NULL AND t.kind_id IS NULL THEN pt.kind_id
+                ELSE t.kind_id END IN (SELECT kind_id FROM place_kinds WHERE place_id = ?1)
+         ORDER BY COALESCE(pt.position, t.position), t.parent_id IS NOT NULL, t.position, t.id"
+    ))
+    .bind(place)
+    .fetch_all(pool)
+    .await
+}
+
 // Every todo, sub-tasks included, in list order: each todo, then its
 // sub-tasks. (Positions rank siblings, so a sub-task sorts by its parent's
 // first, then its own.)
@@ -1107,7 +1132,7 @@ fn described_by(todo: &Todo) -> Option<String> {
 // words rather than only colour (data-overdue styles it), beside the
 // <time>, whose content is the date alone. The id lets the checkbox be
 // described by it, so a screen reader hears the date with the title.
-fn due_date(todo_id: i64, due: &str, done: bool, today: Date) -> Markup {
+pub fn due_date(todo_id: i64, due: &str, done: bool, today: Date) -> Markup {
     let date = dates::parse(due);
     let overdue = !done && date.is_some_and(|date| date < today);
     let text = date.map_or_else(|| due.to_owned(), |date| dates::label(date, today));

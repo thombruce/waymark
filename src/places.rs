@@ -18,6 +18,7 @@ use sqlx::SqlitePool;
 use crate::geocode::{self, Found, Geocoder};
 use crate::kinds::{self, Kind};
 use crate::todos::{self, Refusal, TextProblem, Todo};
+use time::Date;
 
 #[derive(sqlx::FromRow)]
 pub struct Place {
@@ -232,12 +233,18 @@ pub async fn save(
     } {
         return unavailable(&content, &err);
     }
-    // An address not yet located (new, or not found before): try.
+    // An address not yet located (new, or not found before): try; else
+    // back to the place's page.
     if address.is_some() && !located {
         Redirect::to(&locate_url(id)).into_response()
     } else {
-        Redirect::to("/places").into_response()
+        Redirect::to(&page_url(id)).into_response()
     }
+}
+
+// A place's own page, where locating it (after an add or an edit) ends.
+fn page_url(id: i64) -> String {
+    format!("/places/{id}")
 }
 
 fn locate_url(id: i64) -> String {
@@ -263,7 +270,7 @@ pub async fn locate(
     };
     let (Some(geocoder), Some(address), None) = (geocoder, place.address.as_deref(), place.lat)
     else {
-        return Redirect::to("/places").into_response();
+        return Redirect::to(&page_url(id)).into_response();
     };
     let found = match geocoder.search(address).await {
         Ok(found) => found,
@@ -275,10 +282,10 @@ pub async fn locate(
     };
     match found.as_slice() {
         [one] => match set_point(&pool, id, Some((one.lat, one.lon))).await {
-            Ok(_) => Redirect::to("/places").into_response(),
+            Ok(_) => Redirect::to(&page_url(id)).into_response(),
             Err(err) => unavailable(&content, &err),
         },
-        [] => Redirect::to("/places").into_response(),
+        [] => Redirect::to(&page_url(id)).into_response(),
         several => which_one(&content, id, &place.name, address, several),
     }
 }
@@ -364,7 +371,7 @@ pub async fn pick(
         Some(point)
     };
     match set_point(&pool, id, point).await {
-        Ok(true) => Redirect::to("/places").into_response(),
+        Ok(true) => Redirect::to(&page_url(id)).into_response(),
         Ok(false) => gone(&content),
         Err(err) => unavailable(&content, &err),
     }
@@ -385,6 +392,205 @@ fn credit() -> Markup {
                 ", ODbL."
             }
         }
+    }
+}
+
+// GET /places/{id} — the place, and everything that can be done there (the
+// shopping list): its todos and its kinds', open first, done ones sinking.
+pub async fn here(
+    State(pool): State<SqlitePool>,
+    content: SiteContent,
+    Path(id): Path<i64>,
+) -> Response {
+    let read = async {
+        let Some(place) = find(&pool, id).await? else {
+            return Ok(None);
+        };
+        let kinds = kinds::names_of(&pool, id).await?;
+        Ok::<_, sqlx::Error>(Some((place, kinds, todos::at_place(&pool, id).await?)))
+    };
+    let (place, kinds, todos) = match read.await {
+        Ok(Some(read)) => read,
+        Ok(None) => return gone(&content),
+        Err(err) => return unavailable(&content, &err),
+    };
+    let body = html! {
+        h1 { (place.name) }
+        p {
+            @if let Some(address) = &place.address {
+                span data-address { (address) }
+                @match (place.lat, place.lon) {
+                    (Some(lat), Some(lon)) => {
+                        " · " a href=(osm(lat, lon)) aria-label=(format!("Map of {}", place.name)) { "Map" }
+                    },
+                    _ => { " · " span data-unlocated { "Not found on the map" } },
+                }
+                " · "
+            }
+            a href=(format!("/places/{id}/edit")) { "Edit place" }
+        }
+        @if !kinds.is_empty() {
+            p data-kinds { "Kinds: " (kinds.join(", ")) }
+        }
+        h2 { "Everything here" }
+        // Where a failed tick's message goes, outside the checklist.
+        div id="here-status" role="alert" {}
+        // Ticks are posted from here, one at a time in order (`queue all`:
+        // each waits for the one before), each answer swapping the contents
+        // (the section kept, so the queue is). So the last answer to land
+        // is the newest, however slow the connection.
+        section id="here"
+            hx-post=(format!("/places/{id}/tick")) hx-trigger="change" hx-target="this"
+            hx-swap="innerHTML" hx-sync="this:queue all"
+            // An object literal: htmx wraps anything else in braces.
+            hx-vals="js:{todo: event.target.dataset.todo, done: event.target.checked ? 'on' : ''}" {
+            (checklist(&content, id, &todos))
+        }
+        // Geocoded data shown: credited.
+        @if place.address.is_some() { (credit()) }
+    };
+    Html(page(&place.name, &body, &content)).into_response()
+}
+
+// The place's checklist, the contents of `section#here` (what a tick swaps): each todo with, under it, its
+// sub-tasks that are here too (a sub-task here whose todo isn't stands on
+// its own, labelled with it). Open ones first, done ones sinking, at each
+// level.
+fn checklist(content: &SiteContent, place: i64, todos: &[Todo]) -> Markup {
+    let today = crate::dates::today();
+    let here: std::collections::HashSet<i64> = todos.iter().map(|t| t.id).collect();
+    let top = sinking(
+        todos
+            .iter()
+            .filter(|t| t.parent_id.is_none_or(|parent| !here.contains(&parent)))
+            .collect(),
+    );
+    html! {
+        @if top.is_empty() {
+            p { "Nothing to do here." }
+        } @else {
+            ul {
+                @for todo in top {
+                    @let subs = sinking(todos.iter().filter(|t| t.parent_id == Some(todo.id)).collect());
+                    (row(content, place, todo, &subs, false, today))
+                }
+            }
+        }
+    }
+}
+
+// Open ones first, done ones after, each in list order (a stable sort).
+fn sinking(mut todos: Vec<&Todo>) -> Vec<&Todo> {
+    todos.sort_by_key(|todo| todo.done);
+    todos
+}
+
+// One checklist row: a checkbox (ticked here, the checklist answers), the
+// title, why it's here when it's by a kind, when it's due, and an edit
+// link; its sub-tasks under it.
+fn row(
+    content: &SiteContent,
+    place: i64,
+    todo: &Todo,
+    subs: &[&Todo],
+    nested: bool,
+    today: Date,
+) -> Markup {
+    let action = format!("/places/{place}/tick");
+    let checkbox = format!("here-done-{}", todo.id);
+    // Its kind and date describe the checkbox, as on the list.
+    let via = format!("here-via-{}", todo.id);
+    let described: Vec<String> = [
+        todo.effective_kind().map(|_| via.clone()),
+        todo.effective_due
+            .as_ref()
+            .map(|_| format!("due-{}", todo.id)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let described = (!described.is_empty()).then(|| described.join(" "));
+    // On its own here (not under its todo), a sub-task says whose it is.
+    let title = if !nested && todo.parent_id.is_some() {
+        todo.label()
+    } else {
+        todo.title.clone()
+    };
+    html! {
+        li {
+            // Without JS, this form posts the tick; with it, the checklist
+            // does (`section#here`), from the checkbox's change.
+            form method="post" action=(action) {
+                input type="hidden" name="todo" value=(todo.id);
+                input type="checkbox" id=(checkbox) name="done" checked[todo.done]
+                    data-todo=(todo.id) autocomplete="off" aria-describedby=[described];
+                noscript { button aria-label=(format!("Save: {title}")) { "Save" } }
+            }
+            label for=(checkbox) { (title) }
+            @if let Some(kind) = todo.effective_kind() {
+                " " span id=(via) data-via { "any " (kind) }
+            }
+            @if let Some(due) = &todo.effective_due {
+                " " (todos::due_date(todo.id, due, todo.done, today))
+            }
+            a href=(format!("/todos/{}/edit", todo.id)) aria-label=(format!("Edit: {title}")) {
+                (todos::icon(content, "pencil"))
+            }
+            @if !subs.is_empty() {
+                ul {
+                    @for sub in subs { (row(content, place, sub, &[], true, today)) }
+                }
+            }
+        }
+    }
+}
+
+// The checkbox as submitted: present when ticked.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Tick {
+    todo: String,
+    // `on` when ticked; absent (the form) or empty (htmx's) when not.
+    done: Option<String>,
+}
+
+// POST /places/{id}/tick (`todo`, and `done` when ticked) — tick on a
+// place's checklist; htmx gets the checklist's contents again (re-sorted),
+// a plain post the page.
+pub async fn tick(
+    State(pool): State<SqlitePool>,
+    hx: sherwood::Htmx,
+    content: SiteContent,
+    Path(id): Path<i64>,
+    Form(form): Form<Tick>,
+) -> Response {
+    // For htmx, a failure goes to the status line, the checklist kept.
+    let failed = |err: &sqlx::Error| {
+        if hx.fragment() {
+            tracing::error!("ticking at a place: {err}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                [("hx-retarget", "#here-status"), ("hx-reswap", "innerHTML")],
+                Html(todos::UNAVAILABLE),
+            )
+                .into_response()
+        } else {
+            unavailable(&content, err)
+        }
+    };
+    // Not a todo's id: nothing to tick; the checklist as it is.
+    if let Ok(todo) = form.todo.trim().parse::<i64>()
+        && let Err(err) =
+            todos::set_done(&pool, todo, form.done.is_some_and(|d| !d.is_empty())).await
+    {
+        return failed(&err);
+    }
+    if !hx.fragment() {
+        return Redirect::to(&page_url(id)).into_response();
+    }
+    match todos::at_place(&pool, id).await {
+        Ok(todos) => Html(checklist(&content, id, &todos).into_string()).into_response(),
+        Err(err) => failed(&err),
     }
 }
 
@@ -439,7 +645,7 @@ async fn places_page(
             ul id="places" {
                 @for place in &places {
                     li {
-                        a href=(format!("/places/{}/edit", place.id)) { (place.name) }
+                        a href=(format!("/places/{}", place.id)) { (place.name) }
                         @if let Some(address) = &place.address {
                             " " span data-address { (address) }
                             @match (place.lat, place.lon) {
@@ -513,7 +719,7 @@ fn edit_page(
             }
             button { "Save" }
             " "
-            a href="/places" { "Cancel" }
+            a href=(format!("/places/{id}")) { "Cancel" }
         }
         form method="post" action=(action("delete")) {
             button aria-describedby="delete-note" { "Delete this place" }
