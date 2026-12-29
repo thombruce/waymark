@@ -121,14 +121,38 @@ macro_rules! select_todos {
     };
 }
 
-// What's current, not a repeating todo's history: not a done copy with a
-// newer copy in its series, nor a sub-task of one. (For `select_todos!`.)
+// Whether the todo aliased `$t` is a repeating todo's history: a done copy
+// with a newer copy in its series (copies' ids grow). The one definition,
+// for every query that leaves history out.
+macro_rules! is_history {
+    ($t:literal) => {
+        concat!(
+            "(",
+            $t,
+            ".done AND ",
+            $t,
+            ".series_id IS NOT NULL AND EXISTS (SELECT 1 FROM todos n
+              WHERE n.series_id = ",
+            $t,
+            ".series_id AND n.id > ",
+            $t,
+            ".id))"
+        )
+    };
+}
+pub(crate) use is_history;
+
+// What's current: not history, nor a sub-task of history. (For
+// `select_todos!`, whose todo is `t` and parent `pt`.)
 macro_rules! current {
     () => {
-        "NOT (t.done AND t.series_id IS NOT NULL
-             AND EXISTS (SELECT 1 FROM todos n WHERE n.series_id = t.series_id AND n.id > t.id))
-         AND NOT (pt.id IS NOT NULL AND pt.done AND pt.series_id IS NOT NULL
-             AND EXISTS (SELECT 1 FROM todos n WHERE n.series_id = pt.series_id AND n.id > pt.id))"
+        concat!(
+            "NOT ",
+            is_history!("t"),
+            " AND NOT (pt.id IS NOT NULL AND ",
+            is_history!("pt"),
+            ")"
+        )
     };
 }
 
@@ -562,8 +586,12 @@ pub async fn set_done(pool: &SqlitePool, id: i64, done: bool) -> Result<Option<T
     let today = dates::today();
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query(
-        "UPDATE todos SET done = ?1, done_on = CASE WHEN ?1 THEN COALESCE(done_on, ?2) END
-         WHERE id = ?3",
+        // History stays done: unticking it would open a second copy.
+        concat!(
+            "UPDATE todos AS t SET done = ?1, done_on = CASE WHEN ?1 THEN COALESCE(done_on, ?2) END
+             WHERE t.id = ?3 AND NOT ",
+            is_history!("t")
+        ),
     )
     .bind(done)
     .bind(today.to_string())
@@ -583,8 +611,13 @@ pub async fn toggle_done(pool: &SqlitePool, id: i64) -> Result<bool, sqlx::Error
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     // The right-hand sides read the row as it was.
     let now: Option<bool> = sqlx::query_scalar(
-        "UPDATE todos SET done = NOT done, done_on = CASE WHEN done THEN NULL ELSE ? END
-         WHERE id = ? RETURNING done",
+        // History stays done (nothing to toggle).
+        concat!(
+            "UPDATE todos AS t SET done = NOT done, done_on = CASE WHEN done THEN NULL ELSE ? END
+             WHERE t.id = ? AND NOT ",
+            is_history!("t"),
+            " RETURNING done"
+        ),
     )
     .bind(today.to_string())
     .bind(id)
@@ -651,12 +684,8 @@ async fn roll(tx: &mut SqliteConnection, id: i64, today: Date) -> Result<(), sql
         .fetch_optional(&mut *tx)
         .await?;
     let due = ticked.due.as_deref().and_then(dates::parse);
-    let day = first
-        .flatten()
-        .as_deref()
-        .and_then(dates::parse)
-        .or(due)
-        .map_or_else(|| today.day(), Date::day);
+    let first = first.flatten().as_deref().and_then(dates::parse);
+    let day = crate::repeat::series_day(due, first, today);
     let Some(next) = rule.next(due, day, today) else {
         return Ok(());
     };
@@ -744,12 +773,20 @@ pub async fn swap_with_neighbour(
     // Among its siblings: the list's todos, or one parent's sub-tasks.
     let neighbour = match direction {
         Direction::Up => {
-            "SELECT id, position FROM todos WHERE position < ? AND parent_id IS ?
-             ORDER BY position DESC LIMIT 1"
+            concat!(
+                "SELECT t.id, t.position FROM todos t WHERE t.position < ? AND t.parent_id IS ?
+                 AND NOT ",
+                is_history!("t"),
+                " ORDER BY t.position DESC, t.id DESC LIMIT 1"
+            )
         }
         Direction::Down => {
-            "SELECT id, position FROM todos WHERE position > ? AND parent_id IS ?
-             ORDER BY position ASC LIMIT 1"
+            concat!(
+                "SELECT t.id, t.position FROM todos t WHERE t.position > ? AND t.parent_id IS ?
+                 AND NOT ",
+                is_history!("t"),
+                " ORDER BY t.position ASC, t.id ASC LIMIT 1"
+            )
         }
     };
     let Some((other, other_position)) = sqlx::query_as::<_, (i64, i64)>(neighbour)
@@ -814,8 +851,10 @@ pub async fn due_between(
     last: Date,
 ) -> Result<Vec<Todo>, sqlx::Error> {
     sqlx::query_as(select_todos!(
-        "WHERE COALESCE(t.due, pt.due) BETWEEN ? AND ?
-         ORDER BY effective_due, COALESCE(pt.position, t.position), t.parent_id IS NOT NULL,
+        // History shows (when it was due), but not its sub-tasks.
+        "WHERE COALESCE(t.due, pt.due) BETWEEN ? AND ? AND NOT (pt.id IS NOT NULL AND ",
+        is_history!("pt"),
+        ") ORDER BY effective_due, COALESCE(pt.position, t.position), t.parent_id IS NOT NULL,
              t.position, t.id"
     ))
     .bind(first.to_string())
@@ -1094,9 +1133,6 @@ fn fragment_error() -> Response {
         .into_response()
 }
 
-// The add form and the list: what an add or a move swaps. `focus` puts the
-// cursor in the form (after an add, for the next one; after a refusal);
-// otherwise htmx keeps focus on the button pressed, by its id.
 // Where the cursor goes when the list is drawn: the add form (after an
 // add, a delete, a refusal), a todo's checkbox (a repeating one's next,
 // after ticking it), or nowhere (htmx keeps it on the control used).
@@ -1113,6 +1149,7 @@ impl From<bool> for Focus {
     }
 }
 
+// The add form and the list: what an add or a move swaps.
 fn list(
     todos: &[Todo],
     titles: &[String],

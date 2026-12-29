@@ -127,6 +127,21 @@ impl Repeat {
     }
 }
 
+// The day of the month a series keeps (for months and years): the ticked
+// copy's, so a date moved by hand sticks; but a copy on its month's last
+// day, when the series' first was later in the month, was clamped (the
+// 31st in February) and goes back to the first's day.
+pub fn series_day(due: Option<Date>, first: Option<Date>, today: Date) -> u8 {
+    let Some(due) = due else {
+        return first.map_or_else(|| today.day(), Date::day);
+    };
+    let last = due.month().length(due.year());
+    match first.map(Date::day) {
+        Some(day) if due.day() == last && day > last => day,
+        _ => due.day(),
+    }
+}
+
 fn add_days(date: Date, days: i64) -> Option<Date> {
     let julian = i64::from(date.to_julian_day()).checked_add(days)?;
     Date::from_julian_day(i32::try_from(julian).ok()?).ok()
@@ -232,6 +247,32 @@ mod tests {
             after.next(None, 1, d("2026-12-29")?),
             Some(d("2027-01-05")?)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_series_keeps_its_day_unless_moved() -> TestResult {
+        let d = |text| parse(text).ok_or("date");
+        let today = d("2026-12-29")?;
+        // Moved by hand from the 15th to the 20th: the 20th from now on.
+        assert_eq!(
+            super::series_day(Some(d("2027-01-20")?), Some(d("2026-12-15")?), today),
+            20
+        );
+        // Clamped to February's last day: back to the 31st.
+        assert_eq!(
+            super::series_day(Some(d("2027-02-28")?), Some(d("2027-01-31")?), today),
+            31
+        );
+        // On a month's last day by choice (the first was earlier): kept.
+        assert_eq!(
+            super::series_day(Some(d("2027-02-28")?), Some(d("2027-01-15")?), today),
+            28
+        );
+        // No first (deleted): its own; undated: the first's, else today's.
+        assert_eq!(super::series_day(Some(d("2027-03-31")?), None, today), 31);
+        assert_eq!(super::series_day(None, Some(d("2027-01-15")?), today), 15);
+        assert_eq!(super::series_day(None, None, today), 29);
         Ok(())
     }
 

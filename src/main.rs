@@ -2273,4 +2273,85 @@ mod tests {
         );
         Ok(())
     }
+
+    #[tokio::test]
+    async fn history_stays_out_of_the_way() -> TestResult {
+        let pool = connect("sqlite::memory:").await?;
+        let app = app_on(pool.clone()).await?;
+        let today = crate::dates::today();
+        for title in ["X", "S", "Y"] {
+            app.clone()
+                .oneshot(post(
+                    "/todos",
+                    &format!("title={title}&due={today}"),
+                    false,
+                )?)
+                .await?;
+        }
+        let form =
+            format!("title=S&due={today}&place=&repeat_from=due&repeat_every=1&repeat_unit=week");
+        app.clone()
+            .oneshot(post("/todos/2/edit", &form, false)?)
+            .await?;
+        app.clone()
+            .oneshot(post("/todos/2/done", "done=on", false)?)
+            .await?;
+        assert_eq!(titles(&app).await?, ["X", "S", "Y"]);
+        // Moves skip the hidden history (it shares the new copy's place).
+        app.clone()
+            .oneshot(post("/todos/1/down", "", false)?)
+            .await?;
+        assert_eq!(titles(&app).await?, ["S", "X", "Y"]);
+        app.clone()
+            .oneshot(post("/todos/4/down", "", false)?)
+            .await?;
+        assert_eq!(titles(&app).await?, ["X", "S", "Y"]);
+
+        // History can't be unticked, from a stale page or over SSH.
+        app.clone()
+            .oneshot(post("/todos/2/done", "", false)?)
+            .await?;
+        assert_eq!(titles(&app).await?, ["X", "S", "Y"]);
+        let open: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM todos WHERE series_id = 2 AND NOT done")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(open, 1);
+        let refused = crate::terminal::done(pool.clone(), "2".to_owned()).await?;
+        assert!(matches!(refused, sherwood::Outcome::Rejected(_)));
+
+        // A repeating todo's sub-task left open stays with its history: off
+        // the map and the calendar (whose history it still shows).
+        sqlx::query("INSERT INTO places (name, lat, lon) VALUES ('Shop', 54.3, -2.7)")
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE todos SET place_id = 1, repeat_from = 'done', due = NULL WHERE id = 4")
+            .execute(&pool)
+            .await?;
+        crate::todos::insert_subtask(&pool, 4, "Milk").await?;
+        // Dated today itself: on today's map and this month's calendar, but
+        // for the filters.
+        sqlx::query("UPDATE todos SET due = ? WHERE id = 5")
+            .bind(today.to_string())
+            .execute(&pool)
+            .await?;
+        app.clone()
+            .oneshot(post("/todos/4/done", "done=on", false)?)
+            .await?;
+        let map = body_string(app.clone().oneshot(get("/map")?).await?).await?;
+        // (Milk is 5: X 1, S 2, Y 3, S's next 4, Milk 5, then their next 6
+        // and 7.)
+        assert!(!map.contains("/todos/5/edit"), "{map}");
+        let month = format!("{:04}-{:02}", today.year(), u8::from(today.month()));
+        let calendar = body_string(
+            app.oneshot(get(&format!("/calendar?month={month}"))?)
+                .await?,
+        )
+        .await?;
+        assert!(
+            calendar.contains(">S</a>") && !calendar.contains("/todos/5/edit"),
+            "{calendar}"
+        );
+        Ok(())
+    }
 }

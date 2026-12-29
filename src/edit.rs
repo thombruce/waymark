@@ -407,6 +407,16 @@ fn repeat_fields(draft: &Draft, problem: Option<Refusal>, history: &[String]) ->
     let from = draft.repeat_from.trim();
     let unit = draft.repeat_unit.trim();
     let message = problem.filter(|p| p.field.starts_with("repeat_"));
+    // "22 Dec, 15 Dec" (an unreadable date as stored).
+    let today = crate::dates::today();
+    let done_before = history
+        .iter()
+        .map(|date| {
+            crate::dates::parse(date)
+                .map_or_else(|| date.clone(), |d| crate::dates::label(d, today))
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
     html! {
         fieldset {
             legend { "Repeat" }
@@ -436,8 +446,7 @@ fn repeat_fields(draft: &Draft, problem: Option<Refusal>, history: &[String]) ->
             }
             @if !history.is_empty() {
                 p data-history {
-                    "Done before: "
-                    (history.iter().map(|date| crate::dates::parse(date).map_or_else(|| date.clone(), |d| crate::dates::label(d, crate::dates::today()))).collect::<Vec<_>>().join(", "))
+                    "Done before: " (done_before)
                 }
             }
         }

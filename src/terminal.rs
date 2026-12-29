@@ -193,10 +193,14 @@ async fn pick(pool: &SqlitePool, input: &str) -> Result<Result<i64, Outcome>, sq
     else {
         return Ok(Err(Outcome::Rejected("Type a todo's #number.".to_owned())));
     };
-    let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM todos WHERE id = ?")
-        .bind(id)
-        .fetch_optional(pool)
-        .await?;
+    // Not a repeating todo's history: it's not on the screen to pick.
+    let exists: Option<i64> = sqlx::query_scalar(concat!(
+        "SELECT id FROM todos t WHERE t.id = ? AND NOT ",
+        crate::todos::is_history!("t")
+    ))
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
     Ok(exists.ok_or_else(|| Outcome::Rejected(format!("There's no todo #{id}."))))
 }
 
