@@ -12,9 +12,9 @@ use serde::Deserialize;
 use sherwood::{SiteContent, page};
 use sqlx::SqlitePool;
 
-use crate::kinds::{self, Kind};
+use crate::places::kinds::{self, Kind};
 use crate::places::{self, Place};
-use crate::repeat::{self, Repeat};
+use crate::todos::repeat::{self, Repeat};
 use crate::todos::{self, Draft, Refusal, Todo, Where};
 
 // `?adding=1`: back from adding a sub-task, so the cursor goes to the next.
