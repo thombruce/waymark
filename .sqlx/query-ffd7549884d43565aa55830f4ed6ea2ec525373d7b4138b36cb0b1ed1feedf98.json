@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO view_tags (view_id, tag_id) SELECT $1, tag FROM UNNEST($2::bigint[]) AS tag\n         ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ffd7549884d43565aa55830f4ed6ea2ec525373d7b4138b36cb0b1ed1feedf98"
+}

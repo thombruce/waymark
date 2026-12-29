@@ -110,7 +110,7 @@ async fn the_map_shows_a_days_todos_by_place() -> TestResult {
     );
 
     // A failed read answers in #map-day, so a step's swap shows it.
-    pool.close();
+    pool.close().await;
     let res = app.oneshot(get("/map")?).await?;
     assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let page = body_string(res).await?;

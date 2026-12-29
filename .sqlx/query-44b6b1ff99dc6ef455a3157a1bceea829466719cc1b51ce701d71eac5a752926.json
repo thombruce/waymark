@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO todo_tags (todo_id, tag_id)\n             SELECT $1, id FROM tags WHERE name = $2::text::citext ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "44b6b1ff99dc6ef455a3157a1bceea829466719cc1b51ce701d71eac5a752926"
+}

@@ -3,9 +3,9 @@
 
 use serde::Deserialize;
 
+use crate::db::Refused;
 use crate::todos::{self, Refusal, TextProblem};
 
-#[derive(diesel::Queryable)]
 pub struct Place {
     pub id: i64,
     pub name: String,
@@ -52,7 +52,7 @@ pub(super) const DUPLICATE: Refusal = Refusal {
     message: "You already have a place with that name.",
 };
 
-pub(super) const fn is_duplicate(err: &crate::db::Error) -> bool {
+pub(super) fn is_duplicate(err: &crate::db::Error) -> bool {
     err.is_unique_violation()
 }
 

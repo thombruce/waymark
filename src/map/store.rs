@@ -1,18 +1,9 @@
 // The map's data: open todos at located places (`stops`).
-use diesel::dsl::{case_when, exists, not};
-use diesel::prelude::*;
-use diesel_async::RunQueryDsl;
 use time::Date;
 
 use crate::db::{Error, Pool};
-use crate::schema::{kinds, place_kinds, places, todos};
-use crate::todos::{
-    column, effective, either_date, either_position, is_history, list_order, newer, parents,
-    under_history,
-};
 
 // An open todo at a located place.
-#[derive(Queryable)]
 pub(super) struct Stop {
     pub(super) todo_id: i64,
     // A sub-task's labelled with its todo: "Milk (Pick up groceries)".
@@ -26,68 +17,29 @@ pub(super) struct Stop {
     pub(super) via: Option<String>,
 }
 
-// A stop as read: the todo's title and its parent's, apart.
-type Row = (
-    i64,
-    String,
-    Option<String>,
-    Option<Date>,
-    i64,
-    String,
-    f64,
-    f64,
-    Option<String>,
-);
-
 // ponytail: every open, placed todo, read whole into the page. Past a few
 // hundred places, fetch by viewport and time instead (a JSON route; the
 // plan's "Map at scale").
 pub(super) async fn stops(pool: &Pool) -> Result<Vec<Stop>, Error> {
-    let mut conn = pool.get().await?;
-    let due = either_date(todos::due, parents.field(todos::due).nullable());
     // A sub-task at its own place or kind and date, else its parent's. At a
     // kind, it's at every place of that kind (one row each).
-    let rows: Vec<Row> = todos::table
-        .left_join(parents.on(parents.field(todos::id).nullable().eq(todos::parent_id)))
-        .left_join(kinds::table.on(kinds::id.nullable().eq(effective!(kind_id))))
-        .inner_join(
-            places::table.on(places::id.nullable().eq(effective!(place_id)).or(exists(
-                place_kinds::table
-                    .filter(place_kinds::place_id.eq(places::id))
-                    .filter(place_kinds::kind_id.nullable().eq(kinds::id.nullable())),
-            ))),
-        )
-        .filter(not(todos::done))
-        .filter(places::lat.is_not_null().and(places::lon.is_not_null()))
-        // Not a sub-task left open under a repeating todo's history.
-        .filter(not(under_history!()))
-        .order(list_order!(places::name, places::id, due.is_null(), due))
-        .select((
-            todos::id,
-            todos::title,
-            parents.field(todos::title).nullable(),
-            due,
-            places::id,
-            places::name,
-            places::lat.assume_not_null(),
-            places::lon.assume_not_null(),
-            kinds::name.nullable(),
-        ))
-        .load(&mut conn)
-        .await?;
-    Ok(rows
-        .into_iter()
-        .map(
-            |(todo_id, title, parent, due, place_id, place, lat, lon, via)| Stop {
-                todo_id,
-                title: parent.map_or_else(|| title.clone(), |parent| format!("{title} ({parent})")),
-                due,
-                place_id,
-                place,
-                lat,
-                lon,
-                via,
-            },
-        )
-        .collect())
+    sqlx::query_as!(
+        Stop,
+        r#"SELECT t.id AS "todo_id!",
+                  CASE WHEN t.parent IS NULL THEN t.title ELSE t.title || ' (' || t.parent || ')' END
+                      AS "title!",
+                  t.effective_due AS "due?", p.id AS "place_id!", p.name::text AS "place!",
+                  p.lat AS "lat!", p.lon AS "lon!", k.name::text AS "via?"
+           FROM todo_rows t
+               LEFT JOIN kinds k ON k.id = t.effective_kind_id
+               JOIN places p ON p.id = t.effective_place_id
+                   OR p.id IN (SELECT place_id FROM place_kinds WHERE kind_id = k.id)
+           WHERE NOT t.done AND p.lat IS NOT NULL AND p.lon IS NOT NULL
+               -- Not a sub-task left open under a repeating todo's history.
+               AND NOT t.under_history
+           ORDER BY p.name, p.id, t.effective_due IS NULL, t.effective_due,
+               t.list_position, t.parent_id IS NOT NULL, t.position, t.id"#
+    )
+    .fetch_all(pool)
+    .await
 }

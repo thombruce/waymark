@@ -20,7 +20,6 @@ mod dates;
 mod db;
 mod map;
 mod places;
-mod schema;
 mod tags;
 mod todos;
 mod views;
@@ -132,10 +131,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("waymark: locating places is off: {err}{cause}");
         })
         .ok();
-    let pool = db::connect(&url)
-        .await
-        .map_err(|err| -> Box<dyn std::error::Error> { err })?;
-    site(pool, geocoder).serve().await?;
+    site(db::connect(&url).await?, geocoder).serve().await?;
     Ok(())
 }
 

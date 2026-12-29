@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO kinds (name) VALUES ($1::text) ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b7501904e3cf54157bde21ffd4baacb5a73f6b43b34192304ce039bd5e1d7f9c"
+}

@@ -1,56 +1,49 @@
 // Saved views in the database.
-use diesel::prelude::*;
-use diesel_async::{AsyncConnection, RunQueryDsl};
+use sqlx::PgConnection;
 use time::Date;
 
 use super::model::{Checked, View};
 use crate::dates;
-use crate::db::{Conn, Error, Pool};
-use crate::schema::{tags, view_tags, views};
+use crate::db::{self, Error, Pool};
 use crate::todos;
 
-const VIEW: (views::id, views::name, views::due, views::done) =
-    (views::id, views::name, views::due, views::done);
-
 pub(super) async fn find(pool: &Pool, id: i64) -> Result<Option<View>, Error> {
-    let mut conn = pool.get().await?;
-    Ok(views::table
-        .find(id)
-        .select(VIEW)
-        .first(&mut conn)
-        .await
-        .optional()?)
+    sqlx::query_as!(
+        View,
+        r#"SELECT id, name::text AS "name!", due, done FROM views WHERE id = $1"#,
+        id
+    )
+    .fetch_optional(pool)
+    .await
 }
 
 // A view's tags' names, by name.
 pub(super) async fn tag_names(pool: &Pool, view: i64) -> Result<Vec<String>, Error> {
-    let mut conn = pool.get().await?;
-    Ok(view_tags::table
-        .inner_join(tags::table)
-        .filter(view_tags::view_id.eq(view))
-        .order(tags::name)
-        .select(tags::name)
-        .load(&mut conn)
-        .await?)
+    sqlx::query_scalar!(
+        r#"SELECT g.name::text AS "name!" FROM view_tags vt JOIN tags g ON g.id = vt.tag_id
+           WHERE vt.view_id = $1 ORDER BY g.name"#,
+        view
+    )
+    .fetch_all(pool)
+    .await
 }
 
 // ponytail: nothing deletes tags yet. When something does, it must deal
 // with views using them first (refuse, or say so): `view_tags` cascades, so
 // a view whose tags all go would quietly show everything.
 // A view's tags, made exactly these.
-async fn set_tags(conn: &mut Conn, view: i64, tags: &[i64]) -> QueryResult<()> {
-    diesel::delete(view_tags::table.filter(view_tags::view_id.eq(view)))
-        .execute(conn)
+async fn set_tags(conn: &mut PgConnection, view: i64, tags: &[i64]) -> Result<(), Error> {
+    sqlx::query!("DELETE FROM view_tags WHERE view_id = $1", view)
+        .execute(&mut *conn)
         .await?;
-    let rows: Vec<_> = tags
-        .iter()
-        .map(|tag| (view_tags::view_id.eq(view), view_tags::tag_id.eq(tag)))
-        .collect();
-    diesel::insert_into(view_tags::table)
-        .values(rows)
-        .on_conflict_do_nothing()
-        .execute(conn)
-        .await?;
+    sqlx::query!(
+        "INSERT INTO view_tags (view_id, tag_id) SELECT $1, tag FROM UNNEST($2::bigint[]) AS tag
+         ON CONFLICT DO NOTHING",
+        view,
+        tags
+    )
+    .execute(&mut *conn)
+    .await?;
     Ok(())
 }
 
@@ -63,14 +56,12 @@ pub(super) async fn todos_of(pool: &Pool, view: &View) -> Result<Vec<todos::Todo
 
 // Every view with its tags' names, by name.
 pub(super) async fn all(pool: &Pool) -> Result<Vec<(View, Vec<String>)>, Error> {
-    let views: Vec<View> = {
-        let mut conn = pool.get().await?;
-        views::table
-            .order((views::name, views::id))
-            .select(VIEW)
-            .load(&mut conn)
-            .await?
-    };
+    let views = sqlx::query_as!(
+        View,
+        r#"SELECT id, name::text AS "name!", due, done FROM views ORDER BY name, id"#
+    )
+    .fetch_all(pool)
+    .await?;
     let mut listed = Vec::new();
     for view in views {
         let tags = tag_names(pool, view.id).await?;
@@ -81,50 +72,45 @@ pub(super) async fn all(pool: &Pool) -> Result<Vec<(View, Vec<String>)>, Error> 
 
 // A new view and its tags, in one transaction; its id.
 pub(super) async fn insert(pool: &Pool, checked: &Checked) -> Result<i64, Error> {
-    let mut conn = pool.get().await?;
-    conn.transaction(async |conn| {
-        crate::db::write_lock(conn).await?;
-        let id: i64 = diesel::insert_into(views::table)
-            .values((
-                views::name.eq(&checked.name),
-                views::due.eq(checked.due),
-                views::done.eq(checked.done),
-            ))
-            .returning(views::id)
-            .get_result(conn)
-            .await?;
-        set_tags(conn, id, &checked.tags).await?;
-        Ok(id)
-    })
-    .await
+    let mut tx = pool.begin().await?;
+    db::write_lock(&mut tx).await?;
+    let id = sqlx::query_scalar!(
+        "INSERT INTO views (name, due, done) VALUES ($1::text, $2, $3) RETURNING id",
+        checked.name,
+        checked.due,
+        checked.done
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    set_tags(&mut tx, id, &checked.tags).await?;
+    tx.commit().await?;
+    Ok(id)
 }
 
 // A view and its tags saved, in one transaction; false if it's gone.
 pub(super) async fn update(pool: &Pool, id: i64, checked: &Checked) -> Result<bool, Error> {
-    let mut conn = pool.get().await?;
-    conn.transaction(async |conn| {
-        crate::db::write_lock(conn).await?;
-        let saved = diesel::update(views::table.find(id))
-            .set((
-                views::name.eq(&checked.name),
-                views::due.eq(checked.due),
-                views::done.eq(checked.done),
-            ))
-            .execute(conn)
-            .await?;
-        if saved == 0 {
-            return Ok(false);
-        }
-        set_tags(conn, id, &checked.tags).await?;
-        Ok(true)
-    })
-    .await
+    let mut tx = pool.begin().await?;
+    db::write_lock(&mut tx).await?;
+    let saved = sqlx::query!(
+        "UPDATE views SET name = $1::text, due = $2, done = $3 WHERE id = $4",
+        checked.name,
+        checked.due,
+        checked.done,
+        id
+    )
+    .execute(&mut *tx)
+    .await?;
+    if saved.rows_affected() == 0 {
+        return Ok(false);
+    }
+    set_tags(&mut tx, id, &checked.tags).await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 pub(super) async fn remove(pool: &Pool, id: i64) -> Result<(), Error> {
-    let mut conn = pool.get().await?;
-    diesel::delete(views::table.find(id))
-        .execute(&mut conn)
+    sqlx::query!("DELETE FROM views WHERE id = $1", id)
+        .execute(pool)
         .await?;
     Ok(())
 }

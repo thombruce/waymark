@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE todos SET title = $1, due = $2, place_id = $3, kind_id = $4,\n             repeat_every = $5, repeat_unit = $6, repeat_from = $7 WHERE id = $8",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Date",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7443a7a63fa3b926f50042b40633463841ae77d48b4be1079a27db117b694e81"
+}

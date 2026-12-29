@@ -2,8 +2,7 @@
 // database, requests as a browser sends them, and fixtures.
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use diesel::sql_types::BigInt;
-use diesel_async::{AsyncConnection, AsyncPgConnection, RunQueryDsl, SimpleAsyncConnection};
+use sqlx::{AssertSqlSafe, Connection, PgConnection};
 use tokio::sync::OnceCell;
 
 use crate::db::{self, Pool};
@@ -43,61 +42,63 @@ pub async fn database() -> Result<Pool, BoxError> {
             let (server, _) = path
                 .rsplit_once('/')
                 .ok_or("DATABASE_URL names no database")?;
-            let mut admin = AsyncPgConnection::establish(&url).await?;
-            let exists: i64 = diesel::select(diesel::dsl::sql::<BigInt>(
-                "(SELECT COUNT(*) FROM pg_database WHERE datname = 'waymark_test')",
-            ))
-            .get_result(&mut admin)
+            let mut admin = PgConnection::connect(&url).await?;
+            let exists: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM pg_database WHERE datname = 'waymark_test'",
+            )
+            .fetch_one(&mut admin)
             .await?;
             if exists == 0 {
-                admin.batch_execute("CREATE DATABASE waymark_test").await?;
+                sqlx::raw_sql("CREATE DATABASE waymark_test")
+                    .execute(&mut admin)
+                    .await?;
             }
             let test_db = format!("{server}/waymark_test{params}");
-            let mut conn = AsyncPgConnection::establish(&test_db).await?;
+            let mut conn = PgConnection::connect(&test_db).await?;
             // citext in public, so every schema sees it (the migration's
             // CREATE EXTENSION IF NOT EXISTS then does nothing).
-            conn.batch_execute("CREATE EXTENSION IF NOT EXISTS citext SCHEMA public")
+            sqlx::raw_sql("CREATE EXTENSION IF NOT EXISTS citext SCHEMA public")
+                .execute(&mut conn)
                 .await?;
-            let old: Vec<Named> = diesel::sql_query(
-                "SELECT nspname AS name FROM pg_namespace WHERE nspname LIKE 'test\\_%'",
+            let old: Vec<String> = sqlx::query_scalar(
+                "SELECT nspname::text FROM pg_namespace WHERE nspname LIKE 'test\\_%'",
             )
-            .load(&mut conn)
+            .fetch_all(&mut conn)
             .await?;
-            for Named { name } in old {
-                conn.batch_execute(&format!("DROP SCHEMA {name} CASCADE"))
+            for name in old {
+                sqlx::raw_sql(AssertSqlSafe(format!("DROP SCHEMA {name} CASCADE")))
+                    .execute(&mut conn)
                     .await?;
             }
             Ok::<_, BoxError>(test_db)
         })
         .await?;
     let schema = format!("test_{}", NEXT.fetch_add(1, Ordering::Relaxed));
-    let mut conn = AsyncPgConnection::establish(test_db).await?;
-    conn.batch_execute(&format!("CREATE SCHEMA {schema}"))
+    let mut conn = PgConnection::connect(test_db).await?;
+    sqlx::raw_sql(AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+        .execute(&mut conn)
         .await?;
     let join = if test_db.contains('?') { '&' } else { '?' };
-    db::connect(&format!(
+    Ok(db::connect(&format!(
         "{test_db}{join}options=-csearch_path%3D{schema}%2Cpublic"
     ))
-    .await
+    .await?)
 }
 
-#[derive(diesel::QueryableByName)]
-struct Named {
-    #[diesel(sql_type = diesel::sql_types::Text)]
-    name: String,
-}
-
-// Run fixture SQL (statements separated by `;`).
+// Run fixture SQL (statements separated by `;`). The tests' own text, so
+// safe to run as given.
 pub async fn exec(pool: &Pool, sql: &str) -> Result<(), BoxError> {
-    pool.get().await?.batch_execute(sql).await?;
+    sqlx::raw_sql(AssertSqlSafe(sql.to_owned()))
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
 // A count, by a query like "SELECT COUNT(*) FROM tags".
 pub async fn count(pool: &Pool, query: &str) -> Result<i64, BoxError> {
-    let mut conn = pool.get().await?;
-    let sql = diesel::dsl::sql::<BigInt>(&format!("({query})"));
-    Ok(diesel::select(sql).get_result(&mut conn).await?)
+    Ok(sqlx::query_scalar(AssertSqlSafe(query.to_owned()))
+        .fetch_one(pool)
+        .await?)
 }
 
 pub async fn test_app() -> Result<Router, BoxError> {

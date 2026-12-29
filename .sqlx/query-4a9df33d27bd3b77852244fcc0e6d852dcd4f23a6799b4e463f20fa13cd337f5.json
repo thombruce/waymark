@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM view_tags WHERE view_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4a9df33d27bd3b77852244fcc0e6d852dcd4f23a6799b4e463f20fa13cd337f5"
+}

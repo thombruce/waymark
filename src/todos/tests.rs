@@ -1249,7 +1249,7 @@ async fn a_missing_place_is_a_foreign_key_violation() -> crate::testing::TestRes
     else {
         return Err("a missing place was accepted".into());
     };
-    assert!(err.is_foreign_key_violation(), "{err}");
+    assert!(crate::db::Refused::is_foreign_key_violation(&err), "{err}");
     Ok(())
 }
 

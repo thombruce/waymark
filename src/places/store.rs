@@ -1,45 +1,27 @@
 // Places in the database.
-use diesel::dsl::case_when;
-use diesel::prelude::*;
-use diesel_async::{AsyncConnection, RunQueryDsl};
+use crate::db::{self, Error, Pool};
+use crate::places::kinds;
 
 use super::model::Place;
-use crate::db::{Error, Pool};
-use crate::places::kinds;
-use crate::schema::places;
-
-const PLACE: (
-    places::id,
-    places::name,
-    places::address,
-    places::lat,
-    places::lon,
-) = (
-    places::id,
-    places::name,
-    places::address,
-    places::lat,
-    places::lon,
-);
 
 // Every place, by name (citext: ignoring case).
 pub async fn all(pool: &Pool) -> Result<Vec<Place>, Error> {
-    let mut conn = pool.get().await?;
-    Ok(places::table
-        .order((places::name, places::id))
-        .select(PLACE)
-        .load(&mut conn)
-        .await?)
+    sqlx::query_as!(
+        Place,
+        r#"SELECT id, name::text AS "name!", address, lat, lon FROM places ORDER BY name, id"#
+    )
+    .fetch_all(pool)
+    .await
 }
 
 pub async fn find(pool: &Pool, id: i64) -> Result<Option<Place>, Error> {
-    let mut conn = pool.get().await?;
-    Ok(places::table
-        .find(id)
-        .select(PLACE)
-        .first(&mut conn)
-        .await
-        .optional()?)
+    sqlx::query_as!(
+        Place,
+        r#"SELECT id, name::text AS "name!", address, lat, lon FROM places WHERE id = $1"#,
+        id
+    )
+    .fetch_optional(pool)
+    .await
 }
 
 // False if the place is gone.
@@ -48,25 +30,26 @@ pub(super) async fn set_point(
     id: i64,
     point: Option<(f64, f64)>,
 ) -> Result<bool, Error> {
-    let mut conn = pool.get().await?;
-    let saved = diesel::update(places::table.find(id))
-        .set((
-            places::lat.eq(point.map(|(lat, _)| lat)),
-            places::lon.eq(point.map(|(_, lon)| lon)),
-        ))
-        .execute(&mut conn)
-        .await?;
-    Ok(saved > 0)
+    let saved = sqlx::query!(
+        "UPDATE places SET lat = $1, lon = $2 WHERE id = $3",
+        point.map(|(lat, _)| lat),
+        point.map(|(_, lon)| lon),
+        id
+    )
+    .execute(pool)
+    .await?;
+    Ok(saved.rows_affected() > 0)
 }
 
 // A new place; its id.
 pub(super) async fn insert(pool: &Pool, name: &str, address: Option<&str>) -> Result<i64, Error> {
-    let mut conn = pool.get().await?;
-    Ok(diesel::insert_into(places::table)
-        .values((places::name.eq(name), places::address.eq(address)))
-        .returning(places::id)
-        .get_result(&mut conn)
-        .await?)
+    sqlx::query_scalar!(
+        "INSERT INTO places (name, address) VALUES ($1::text, $2) RETURNING id",
+        name,
+        address
+    )
+    .fetch_one(pool)
+    .await
 }
 
 // A place and its kinds saved together, or neither: whether it's still
@@ -80,35 +63,31 @@ pub(super) async fn update(
     kinds: &[i64],
     new_kind: Option<&str>,
 ) -> Result<Option<bool>, Error> {
-    let mut conn = pool.get().await?;
-    conn.transaction(async |conn| {
-        crate::db::write_lock(conn).await?;
-        let same_address = places::address.is_not_distinct_from(address);
-        let lat: Option<Option<f64>> = diesel::update(places::table.find(id))
-            .set((
-                places::name.eq(name),
-                places::address.eq(address),
-                places::lat.eq(case_when(same_address, places::lat)),
-                places::lon.eq(case_when(same_address, places::lon)),
-            ))
-            .returning(places::lat)
-            .get_result(conn)
-            .await
-            .optional()?;
-        let Some(lat) = lat else {
-            return Ok(None);
-        };
-        kinds::set_for_place(conn, id, kinds, new_kind).await?;
-        Ok(Some(lat.is_some()))
-    })
-    .await
+    let mut tx = pool.begin().await?;
+    db::write_lock(&mut tx).await?;
+    let saved = sqlx::query!(
+        "UPDATE places SET name = $1::text, address = $2,
+             lat = CASE WHEN address IS NOT DISTINCT FROM $2 THEN lat END,
+             lon = CASE WHEN address IS NOT DISTINCT FROM $2 THEN lon END
+         WHERE id = $3 RETURNING lat",
+        name,
+        address,
+        id
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(saved) = saved else {
+        return Ok(None);
+    };
+    kinds::set_for_place(&mut tx, id, kinds, new_kind).await?;
+    tx.commit().await?;
+    Ok(Some(saved.lat.is_some()))
 }
 
 // Its todos stay, placeless (ON DELETE SET NULL).
 pub(super) async fn remove(pool: &Pool, id: i64) -> Result<(), Error> {
-    let mut conn = pool.get().await?;
-    diesel::delete(places::table.find(id))
-        .execute(&mut conn)
+    sqlx::query!("DELETE FROM places WHERE id = $1", id)
+        .execute(pool)
         .await?;
     Ok(())
 }

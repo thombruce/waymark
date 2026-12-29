@@ -1,49 +1,46 @@
 // Tags in the database.
-use diesel::prelude::*;
-use diesel_async::RunQueryDsl;
+use sqlx::PgConnection;
 
-use crate::db::{Conn, Error, Pool};
-use crate::schema::{tags, todo_tags};
+use crate::db::{Error, Pool};
 
 // Give a todo these tags (as well as any it has), creating new ones (or
 // reusing one by name: names are citext, so ignoring case). On the
-// caller's transaction.
-pub async fn add(conn: &mut Conn, todo: i64, names: &[String]) -> QueryResult<()> {
-    for name in names {
-        // On a clash, a no-op update (keeping the stored spelling), so
-        // RETURNING gives the existing id.
-        let tag: i64 = diesel::insert_into(tags::table)
-            .values(tags::name.eq(name))
-            .on_conflict(tags::name)
-            .do_update()
-            .set(tags::name.eq(tags::name))
-            .returning(tags::id)
-            .get_result(conn)
-            .await?;
-        diesel::insert_into(todo_tags::table)
-            .values((todo_tags::todo_id.eq(todo), todo_tags::tag_id.eq(tag)))
-            .on_conflict_do_nothing()
-            .execute(conn)
-            .await?;
+// caller's transaction, under its write lock.
+pub async fn add(conn: &mut PgConnection, todo: i64, tags: &[String]) -> Result<(), Error> {
+    for tag in tags {
+        sqlx::query!(
+            "INSERT INTO tags (name) VALUES ($1::text) ON CONFLICT DO NOTHING",
+            tag
+        )
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query!(
+            "INSERT INTO todo_tags (todo_id, tag_id)
+             SELECT $1, id FROM tags WHERE name = $2::text::citext ON CONFLICT DO NOTHING",
+            todo,
+            tag
+        )
+        .execute(&mut *conn)
+        .await?;
     }
     Ok(())
 }
 
 // Make a todo's tags exactly these.
-pub async fn set(conn: &mut Conn, todo: i64, names: &[String]) -> QueryResult<()> {
-    diesel::delete(todo_tags::table.filter(todo_tags::todo_id.eq(todo)))
-        .execute(conn)
+pub async fn set(conn: &mut PgConnection, todo: i64, tags: &[String]) -> Result<(), Error> {
+    sqlx::query!("DELETE FROM todo_tags WHERE todo_id = $1", todo)
+        .execute(&mut *conn)
         .await?;
-    add(conn, todo, names).await
+    add(conn, todo, tags).await
 }
 
 // A tag by name (ignoring case): its id and name as stored.
 pub async fn find(pool: &Pool, name: &str) -> Result<Option<(i64, String)>, Error> {
-    let mut conn = pool.get().await?;
-    Ok(tags::table
-        .filter(tags::name.eq(name))
-        .select((tags::id, tags::name))
-        .first(&mut conn)
-        .await
-        .optional()?)
+    let found = sqlx::query!(
+        r#"SELECT id, name::text AS "name!" FROM tags WHERE name = $1::text::citext"#,
+        name
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(found.map(|tag| (tag.id, tag.name)))
 }

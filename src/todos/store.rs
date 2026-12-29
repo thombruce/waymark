@@ -1,200 +1,66 @@
-// Todos in the database: every query and write (none in handlers). Reads
-// start from `todo_rows!` (a todo with its place, kind, parent and the
-// parent's place and kind joined) and compose filters onto it: `current!`
-// keeps a repeating todo's history out, `effective!` is a sub-task's place
-// or kind falling back to its parent's, `list_order!` is the list's order.
-// Macros, not functions, because the joined query's type can't be named;
-// each expansion is checked by the compiler like any Diesel query.
+// Todos in the database: every query and write (none in handlers), in SQL
+// checked against the schema at compile time (`query!`). Reads go through
+// the `todo_rows` view (the migration), which joins a todo's place, kind
+// and parent and says what's shared: its effective date, place and kind,
+// whether it's history (`is_history`, one definition) or `current`, and
+// its `list_position`. `select_todos!` reads `Todo`s from it.
 use std::collections::HashSet;
 
-use diesel::dsl::{case_when, exists, max, not};
-use diesel::prelude::*;
-use diesel::sql_types::{BigInt, Date as SqlDate, Nullable, Text};
-use diesel_async::{AsyncConnection, RunQueryDsl};
+use sqlx::PgConnection;
 use time::Date;
 
 use super::model::{Direction, Todo, Where};
 use crate::dates;
-use crate::db::{Conn, Error, Pool};
-use crate::schema::{kinds, place_kinds, places, todo_tags, todos, view_tags};
+use crate::db::{self, Error, Pool};
 use crate::todos::repeat::Repeat;
 
-diesel::alias!(
-    // A sub-task's todo, and its place and kind.
-    todos as parents: Parents,
-    places as parent_places: ParentPlaces,
-    kinds as parent_kinds: ParentKinds,
-    // Another todo, for subqueries on todos: a later copy in a series
-    // (`is_history!`), a series' copies, the latest of each title.
-    todos as newer: Newer,
-);
-
-define_sql_function! {
-    #[sql_name = "coalesce"]
-    fn either_date(x: Nullable<SqlDate>, y: Nullable<SqlDate>) -> Nullable<SqlDate>
-}
-
-define_sql_function! {
-    #[sql_name = "coalesce"]
-    fn either_position(x: Nullable<BigInt>, y: BigInt) -> BigInt
-}
-
-define_sql_function! {
-    fn lower(x: Text) -> Text
-}
-
-// The todos with everything `Todo` reads, as `Todo`'s fields.
-macro_rules! todo_rows {
-    () => {
-        todos::table
-            .left_join(places::table)
-            .left_join(kinds::table)
-            .left_join(parents.on(parents.field(todos::id).nullable().eq(todos::parent_id)))
-            .left_join(
-                parent_places.on(parent_places
-                    .field(places::id)
-                    .nullable()
-                    .eq(parents.field(todos::place_id))),
-            )
-            .left_join(
-                parent_kinds.on(parent_kinds
-                    .field(kinds::id)
-                    .nullable()
-                    .eq(parents.field(todos::kind_id))),
-            )
-            .select((
-                todos::id,
-                todos::title,
-                todos::done,
-                todos::due,
-                todos::place_id,
-                places::name.nullable(),
-                todos::kind_id,
-                kinds::name.nullable(),
-                todos::parent_id,
-                parents.field(todos::title).nullable(),
-                either_date(todos::due, parents.field(todos::due).nullable()),
-                effective!(place_id),
-                parent_places.field(places::name).nullable(),
-                parent_kinds.field(kinds::name).nullable(),
-                todos::repeat_every,
-                todos::repeat_unit,
-                todos::repeat_from,
-                todos::series_id,
-                // ponytail: the one untyped fragment, its own tags as one
-                // string; a second query by ids if this ever needs typing.
-                diesel::dsl::sql::<Nullable<Text>>(
-                    "(SELECT string_agg(g.name::text, ' ') FROM todo_tags tt
-                      JOIN tags g ON g.id = tt.tag_id WHERE tt.todo_id = todos.id)",
-                ),
-            ))
-    };
-}
-
-// A sub-task's place or kind (`$column`): its own if it has either, else its
-// parent's. (Within `todo_rows!`.)
-macro_rules! effective {
-    ($column:ident) => {
-        case_when(
-            todos::place_id.is_null().and(todos::kind_id.is_null()),
-            parents.field(todos::$column).nullable(),
-        )
-        .otherwise(todos::$column)
-    };
-}
-
-// A todo's column (`own`) or its parent's (`parent`).
-macro_rules! column {
-    (own, $column:ident) => {
-        todos::$column
-    };
-    (parent, $column:ident) => {
-        parents.field(todos::$column)
-    };
-}
-
-// Whether a todo (`own`) or its parent (`parent`) is a repeating todo's
-// history: a done copy with a newer copy in its series (copies' ids grow).
-// The one definition.
-macro_rules! is_history {
-    ($t:ident) => {
-        column!($t, done)
-            .and(column!($t, series_id).is_not_null())
-            .and(exists(
-                newer
-                    .filter(newer.field(todos::series_id).eq(column!($t, series_id)))
-                    .filter(newer.field(todos::id).gt(column!($t, id))),
-            ))
-    };
-}
-
-// Whether a todo is a sub-task of history (`is_history!(parent)` with the
-// guard a left join needs: no parent, no history).
-macro_rules! under_history {
-    () => {
-        parents
-            .field(todos::id)
-            .nullable()
-            .is_not_null()
-            .and(is_history!(parent))
-    };
-}
-
-// What's current: not history, nor a sub-task of history. (Within
-// `todo_rows!`.)
-macro_rules! current {
-    () => {
-        not(is_history!(own)).and(not(under_history!()))
-    };
-}
-
-// The list's order: each todo, then its sub-tasks. (Positions rank
-// siblings, so a sub-task sorts by its parent's first, then its own.)
-macro_rules! list_order {
-    ($($first:expr),* $(,)?) => {
-        (
-            $($first,)*
-            either_position(parents.field(todos::position).nullable(), todos::position),
-            todos::parent_id.is_not_null(),
-            todos::position,
-            todos::id,
+// `Todo`s from `todo_rows`, the rest of the statement (a literal: WHERE,
+// ORDER BY) and its arguments given. The list's order is
+// `ORDER BY list_position, parent_id IS NOT NULL, position, id`.
+macro_rules! select_todos {
+    ($rest:tt $(, $arg:expr)* $(,)?) => {
+        sqlx::query_as!(
+            Todo,
+            r#"SELECT id AS "id!", title AS "title!", done AS "done!", due AS "due?",
+                   place_id AS "place_id?", place AS "place?", kind_id AS "kind_id?",
+                   kind AS "kind?", parent_id AS "parent_id?", parent AS "parent?",
+                   effective_due AS "effective_due?", effective_place_id AS "effective_place_id?",
+                   parent_place AS "parent_place?", parent_kind AS "parent_kind?",
+                   repeat_every AS "repeat_every?", repeat_unit AS "repeat_unit?",
+                   repeat_from AS "repeat_from?", series_id AS "series_id?", tags AS "tags?"
+               FROM todo_rows "# + $rest
+            $(, $arg)*
         )
     };
 }
-
-pub(crate) use {column, effective, is_history, list_order, under_history};
 
 // Renumber one set of siblings (the list's todos, or one todo's
 // sub-tasks): the ids given first, in that order, then any the page didn't
 // know of (added elsewhere since), in their current order. Unknown and
 // repeated ids, and ids from another set, are ignored.
 pub(super) async fn set_order(pool: &Pool, parent: Option<i64>, ids: &[i64]) -> Result<(), Error> {
-    let mut conn = pool.get().await?;
-    conn.transaction(async |conn| {
-        crate::db::write_lock(conn).await?;
-        let current: Vec<i64> = todos::table
-            .filter(todos::parent_id.is_not_distinct_from(parent))
-            .order((todos::position, todos::id))
-            .select(todos::id)
-            .load(conn)
+    let mut tx = pool.begin().await?;
+    db::write_lock(&mut tx).await?;
+    let current = sqlx::query_scalar!(
+        "SELECT id FROM todos WHERE parent_id IS NOT DISTINCT FROM $1 ORDER BY position, id",
+        parent
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let known: HashSet<i64> = current.iter().copied().collect();
+    let mut placed = HashSet::new();
+    let given = ids
+        .iter()
+        .copied()
+        .filter(|id| known.contains(id) && placed.insert(*id));
+    let order: Vec<i64> = given.collect();
+    let rest = current.into_iter().filter(|id| !placed.contains(id));
+    for (position, id) in (1_i64..).zip(order.into_iter().chain(rest)) {
+        sqlx::query!("UPDATE todos SET position = $1 WHERE id = $2", position, id)
+            .execute(&mut *tx)
             .await?;
-        let known: HashSet<i64> = current.iter().copied().collect();
-        let mut placed = HashSet::new();
-        let given = ids
-            .iter()
-            .copied()
-            .filter(|id| known.contains(id) && placed.insert(*id));
-        let order: Vec<i64> = given.collect();
-        let rest = current.into_iter().filter(|id| !placed.contains(id));
-        for (position, id) in (1_i64..).zip(order.into_iter().chain(rest)) {
-            diesel::update(todos::table.find(id))
-                .set(todos::position.eq(position))
-                .execute(conn)
-                .await?;
-        }
-        Ok(())
-    })
-    .await
+    }
+    tx.commit().await
 }
 
 // The list's writes, shared by the web handlers and the terminal.
@@ -205,41 +71,28 @@ pub async fn insert(pool: &Pool, title: &str, due: Option<Date>) -> Result<i64, 
     insert_tagged(pool, title, due, &[]).await
 }
 
-// The next position, past every todo's (positions only rank siblings, so
-// any number past them all will do). Under the write lock, so two adds
-// can't take the same one: a tie would stop ↑/↓, which compare positions.
-async fn next_position(conn: &mut Conn) -> QueryResult<i64> {
-    let last: Option<i64> = todos::table
-        .select(max(todos::position))
-        .get_result(conn)
-        .await?;
-    Ok(last.unwrap_or(0).saturating_add(1))
-}
-
-// Add to the end of the list with these tags, together.
+// Add to the end of the list with these tags, together. Under the write
+// lock, so two adds can't take the same position (a tie would stop ↑/↓,
+// which compare positions).
 pub async fn insert_tagged(
     pool: &Pool,
     title: &str,
     due: Option<Date>,
     tags: &[String],
 ) -> Result<i64, Error> {
-    let mut conn = pool.get().await?;
-    conn.transaction(async |conn| {
-        crate::db::write_lock(conn).await?;
-        let position = next_position(conn).await?;
-        let id: i64 = diesel::insert_into(todos::table)
-            .values((
-                todos::title.eq(title),
-                todos::due.eq(due),
-                todos::position.eq(position),
-            ))
-            .returning(todos::id)
-            .get_result(conn)
-            .await?;
-        crate::tags::add(conn, id, tags).await?;
-        Ok(id)
-    })
-    .await
+    let mut tx = pool.begin().await?;
+    db::write_lock(&mut tx).await?;
+    let id = sqlx::query_scalar!(
+        "INSERT INTO todos (title, due, position)
+         VALUES ($1, $2, (SELECT COALESCE(MAX(position), 0) + 1 FROM todos)) RETURNING id",
+        title,
+        due
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    crate::tags::add(&mut tx, id, tags).await?;
+    tx.commit().await?;
+    Ok(id)
 }
 
 // Add a sub-task to the end of a parent's; None if the parent is gone or is
@@ -257,53 +110,36 @@ pub async fn insert_subtask_tagged(
     title: &str,
     tags: &[String],
 ) -> Result<Option<i64>, Error> {
-    let mut conn = pool.get().await?;
-    conn.transaction(async |conn| {
-        crate::db::write_lock(conn).await?;
-        let found: Option<i64> = todos::table
-            .find(parent)
-            .filter(todos::parent_id.is_null())
-            .select(todos::id)
-            .first(conn)
-            .await
-            .optional()?;
-        let Some(parent) = found else {
-            return Ok(None);
-        };
-        let position = next_position(conn).await?;
-        let id: i64 = diesel::insert_into(todos::table)
-            .values((
-                todos::title.eq(title),
-                todos::parent_id.eq(parent),
-                todos::position.eq(position),
-            ))
-            .returning(todos::id)
-            .get_result(conn)
-            .await?;
-        crate::tags::add(conn, id, tags).await?;
-        Ok(Some(id))
-    })
-    .await
+    let mut tx = pool.begin().await?;
+    db::write_lock(&mut tx).await?;
+    let id = sqlx::query_scalar!(
+        "INSERT INTO todos (title, parent_id, position)
+         SELECT $1, id, (SELECT COALESCE(MAX(position), 0) + 1 FROM todos)
+         FROM todos WHERE id = $2 AND parent_id IS NULL RETURNING id",
+        title,
+        parent
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(id) = id {
+        crate::tags::add(&mut tx, id, tags).await?;
+    }
+    tx.commit().await?;
+    Ok(id)
 }
 
 // A todo's sub-tasks, in order.
 pub async fn subtasks(pool: &Pool, parent: i64) -> Result<Vec<Todo>, Error> {
-    let mut conn = pool.get().await?;
-    Ok(todo_rows!()
-        .filter(todos::parent_id.eq(parent))
-        .order((todos::position, todos::id))
-        .load(&mut conn)
-        .await?)
+    select_todos!("WHERE parent_id = $1 ORDER BY position, id", parent)
+        .fetch_all(pool)
+        .await
 }
 
 // One todo, if it exists.
 pub async fn find(pool: &Pool, id: i64) -> Result<Option<Todo>, Error> {
-    let mut conn = pool.get().await?;
-    Ok(todo_rows!()
-        .filter(todos::id.eq(id))
-        .first(&mut conn)
+    select_todos!("WHERE id = $1", id)
+        .fetch_optional(pool)
         .await
-        .optional()?)
 }
 
 // A todo's title, due date, place or kind, rule and tags; false if it's
@@ -322,145 +158,98 @@ pub async fn update(
         Where::Place(place) => (Some(place), None),
         Where::Kind(kind) => (None, Some(kind)),
     };
-    let mut conn = pool.get().await?;
     // The todo and its tags together.
-    conn.transaction(async |conn| {
-        crate::db::write_lock(conn).await?;
-        let saved = diesel::update(todos::table.find(id))
-            .set((
-                todos::title.eq(title),
-                todos::due.eq(due),
-                todos::place_id.eq(place),
-                todos::kind_id.eq(kind),
-                todos::repeat_every.eq(repeat.map(|r| r.every)),
-                todos::repeat_unit.eq(repeat.map(|r| r.unit.column())),
-                todos::repeat_from.eq(repeat.map(|r| r.from.column())),
-            ))
-            .execute(conn)
-            .await?;
-        if saved == 0 {
-            return Ok(false);
-        }
-        crate::tags::set(conn, id, tags).await?;
-        Ok(true)
-    })
-    .await
+    let mut tx = pool.begin().await?;
+    db::write_lock(&mut tx).await?;
+    let saved = sqlx::query!(
+        "UPDATE todos SET title = $1, due = $2, place_id = $3, kind_id = $4,
+             repeat_every = $5, repeat_unit = $6, repeat_from = $7 WHERE id = $8",
+        title,
+        due,
+        place,
+        kind,
+        repeat.map(|r| r.every),
+        repeat.map(|r| r.unit.column()),
+        repeat.map(|r| r.from.column()),
+        id
+    )
+    .execute(&mut *tx)
+    .await?;
+    if saved.rows_affected() == 0 {
+        return Ok(false);
+    }
+    crate::tags::set(&mut tx, id, tags).await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 // Just its due date (the terminal's `w`), so it can't undo a title edited
 // meanwhile; false if it's gone.
 pub async fn set_due(pool: &Pool, id: i64, due: Option<Date>) -> Result<bool, Error> {
-    let mut conn = pool.get().await?;
-    let saved = diesel::update(todos::table.find(id))
-        .set(todos::due.eq(due))
-        .execute(&mut conn)
+    let saved = sqlx::query!("UPDATE todos SET due = $1 WHERE id = $2", due, id)
+        .execute(pool)
         .await?;
-    Ok(saved > 0)
+    Ok(saved.rows_affected() > 0)
 }
 
 // Ticked or not; None if it's gone. Ticking a repeating one makes its next
 // copy, in the same transaction.
 pub async fn set_done(pool: &Pool, id: i64, done: bool) -> Result<Option<Todo>, Error> {
     let today = dates::today();
-    // Its connection back to the pool before `find` takes one.
-    let mut conn = pool.get().await?;
-    conn.transaction(async |conn| {
-        crate::db::write_lock(conn).await?;
-        // History stays done: unticking it would open a second copy.
-        let target = todos::table
-            .filter(todos::id.eq(id))
-            .filter(not(is_history!(own)));
-        if done {
-            diesel::update(target)
-                .set((
-                    todos::done.eq(true),
-                    todos::done_on.eq(either_date(todos::done_on, Some(today))),
-                ))
-                .execute(conn)
-                .await?;
-            roll(conn, id, today).await?;
-        } else {
-            diesel::update(target)
-                .set((todos::done.eq(false), todos::done_on.eq(None::<Date>)))
-                .execute(conn)
-                .await?;
-        }
-        QueryResult::Ok(())
-    })
+    let mut tx = pool.begin().await?;
+    db::write_lock(&mut tx).await?;
+    // History stays done: unticking it would open a second copy.
+    sqlx::query!(
+        "UPDATE todos AS t SET done = $1, done_on = CASE WHEN $1 THEN COALESCE(done_on, $2) END
+         WHERE t.id = $3 AND NOT is_history(t)",
+        done,
+        today,
+        id
+    )
+    .execute(&mut *tx)
     .await?;
-    drop(conn);
+    if done {
+        roll(&mut tx, id, today).await?;
+    }
+    tx.commit().await?;
     find(pool, id).await
 }
 
 // Done, or not done again; false if it's gone. (The terminal's `d`.)
 pub async fn toggle_done(pool: &Pool, id: i64) -> Result<bool, Error> {
     let today = dates::today();
-    let mut conn = pool.get().await?;
-    conn.transaction(async |conn| {
-        crate::db::write_lock(conn).await?;
-        // History stays done (nothing to toggle).
-        let was: Option<bool> = todos::table
-            .filter(todos::id.eq(id))
-            .filter(not(is_history!(own)))
-            .select(todos::done)
-            .first(conn)
-            .await
-            .optional()?;
-        let Some(was) = was else {
-            return Ok(false);
-        };
-        diesel::update(todos::table.find(id))
-            .set((
-                todos::done.eq(!was),
-                todos::done_on.eq((!was).then_some(today)),
-            ))
-            .execute(conn)
-            .await?;
-        if !was {
-            roll(conn, id, today).await?;
-        }
-        Ok(true)
-    })
-    .await
-}
-
-// What `roll` reads of the todo ticked.
-#[derive(Queryable)]
-struct Ticked {
-    title: String,
-    due: Option<Date>,
-    place_id: Option<i64>,
-    kind_id: Option<i64>,
-    parent_id: Option<i64>,
-    position: i64,
-    repeat_every: Option<i64>,
-    repeat_unit: Option<String>,
-    repeat_from: Option<String>,
-    series_id: Option<i64>,
+    let mut tx = pool.begin().await?;
+    db::write_lock(&mut tx).await?;
+    // The right-hand sides read the row as it was. History stays done
+    // (nothing to toggle).
+    let now = sqlx::query_scalar!(
+        "UPDATE todos AS t SET done = NOT done, done_on = CASE WHEN done THEN NULL ELSE $1::date END
+         WHERE t.id = $2 AND NOT is_history(t) RETURNING done",
+        today,
+        id
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    if now == Some(true) {
+        roll(&mut tx, id, today).await?;
+    }
+    tx.commit().await?;
+    Ok(now.is_some())
 }
 
 // A repeating todo just ticked: its next copy (same title, place or kind,
 // rule and series, at the next date), with its sub-tasks again, unticked.
 // Not for a sub-task, nor if the series already has an open copy (a second
 // tick of the same one).
-async fn roll(conn: &mut Conn, id: i64, today: Date) -> QueryResult<()> {
-    let ticked: Option<Ticked> = todos::table
-        .find(id)
-        .select((
-            todos::title,
-            todos::due,
-            todos::place_id,
-            todos::kind_id,
-            todos::parent_id,
-            todos::position,
-            todos::repeat_every,
-            todos::repeat_unit,
-            todos::repeat_from,
-            todos::series_id,
-        ))
-        .first(conn)
-        .await
-        .optional()?;
+async fn roll(conn: &mut PgConnection, id: i64, today: Date) -> Result<(), Error> {
+    let ticked = sqlx::query!(
+        "SELECT title, due, place_id, kind_id, parent_id, position,
+                repeat_every, repeat_unit, repeat_from, series_id
+         FROM todos WHERE id = $1",
+        id
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
     let Some(ticked) = ticked.filter(|t| t.parent_id.is_none()) else {
         return Ok(());
     };
@@ -473,123 +262,87 @@ async fn roll(conn: &mut Conn, id: i64, today: Date) -> QueryResult<()> {
         return Ok(());
     };
     let series = ticked.series_id.unwrap_or(id);
-    let open: Option<i64> = todos::table
-        .filter(todos::series_id.eq(series))
-        .filter(todos::id.ne(id))
-        .filter(not(todos::done))
-        .select(todos::id)
-        .first(conn)
-        .await
-        .optional()?;
+    let open = sqlx::query_scalar!(
+        "SELECT id FROM todos WHERE series_id = $1 AND id <> $2 AND NOT done LIMIT 1",
+        series,
+        id
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
     if open.is_some() {
         return Ok(());
     }
     // Months keep the series' day: its first copy's, else this one's.
-    let first: Option<Option<Date>> = todos::table
-        .find(series)
-        .select(todos::due)
-        .first(conn)
-        .await
-        .optional()?;
+    let first = sqlx::query_scalar!("SELECT due FROM todos WHERE id = $1", series)
+        .fetch_optional(&mut *conn)
+        .await?;
     let day = crate::todos::repeat::series_day(ticked.due, first.flatten(), today);
     let Some(next) = rule.next(ticked.due, day, today) else {
         return Ok(());
     };
-    insert_copy(conn, id, &ticked, rule, series, next).await
-}
-
-// The ticked todo's next copy, due `next`: into its series, with its
-// sub-tasks again (unticked, undated) and its tags.
-async fn insert_copy(
-    conn: &mut Conn,
-    id: i64,
-    ticked: &Ticked,
-    rule: Repeat,
-    series: i64,
-    next: Date,
-) -> QueryResult<()> {
-    diesel::update(todos::table.find(id))
-        .set(todos::series_id.eq(series))
-        .execute(conn)
+    sqlx::query!("UPDATE todos SET series_id = $1 WHERE id = $2", series, id)
+        .execute(&mut *conn)
         .await?;
-    let copy: i64 = diesel::insert_into(todos::table)
-        .values((
-            todos::title.eq(&ticked.title),
-            todos::due.eq(next),
-            todos::place_id.eq(ticked.place_id),
-            todos::kind_id.eq(ticked.kind_id),
-            todos::position.eq(ticked.position),
-            todos::repeat_every.eq(rule.every),
-            todos::repeat_unit.eq(rule.unit.column()),
-            todos::repeat_from.eq(rule.from.column()),
-            todos::series_id.eq(series),
-        ))
-        .returning(todos::id)
-        .get_result(conn)
-        .await?;
-    diesel::insert_into(todos::table)
-        .values(todos::table.filter(todos::parent_id.eq(id)).select((
-            todos::title,
-            todos::place_id,
-            todos::kind_id,
-            copy.into_sql::<BigInt>().nullable(),
-            todos::position,
-        )))
-        .into_columns((
-            todos::title,
-            todos::place_id,
-            todos::kind_id,
-            todos::parent_id,
-            todos::position,
-        ))
-        .execute(conn)
-        .await?;
+    let copy = sqlx::query_scalar!(
+        "INSERT INTO todos (title, due, place_id, kind_id, position,
+                            repeat_every, repeat_unit, repeat_from, series_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
+        ticked.title,
+        next,
+        ticked.place_id,
+        ticked.kind_id,
+        ticked.position,
+        rule.every,
+        rule.unit.column(),
+        rule.from.column(),
+        series
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    sqlx::query!(
+        "INSERT INTO todos (title, place_id, kind_id, parent_id, position)
+         SELECT title, place_id, kind_id, $1, position FROM todos WHERE parent_id = $2",
+        copy,
+        id
+    )
+    .execute(&mut *conn)
+    .await?;
     // Its tags too (its sub-tasks', ponytail: not yet).
-    diesel::insert_into(todo_tags::table)
-        .values(
-            todo_tags::table
-                .filter(todo_tags::todo_id.eq(id))
-                .select((copy.into_sql::<BigInt>(), todo_tags::tag_id)),
-        )
-        .into_columns((todo_tags::todo_id, todo_tags::tag_id))
-        .execute(conn)
-        .await?;
+    sqlx::query!(
+        "INSERT INTO todo_tags (todo_id, tag_id) SELECT $1, tag_id FROM todo_tags WHERE todo_id = $2",
+        copy,
+        id
+    )
+    .execute(&mut *conn)
+    .await?;
     Ok(())
 }
 
 // A repeating todo's open copy (its next, once it's ticked).
 pub(super) async fn next_copy(pool: &Pool, id: i64) -> Result<Option<i64>, Error> {
-    let mut conn = pool.get().await?;
-    let series = newer
-        .filter(newer.field(todos::id).eq(id))
-        .select(newer.field(todos::series_id));
-    Ok(todos::table
-        .filter(todos::series_id.nullable().eq_any(series))
-        .filter(not(todos::done))
-        .order(todos::id.desc())
-        .select(todos::id)
-        .first(&mut conn)
-        .await
-        .optional()?)
+    sqlx::query_scalar!(
+        "SELECT n.id FROM todos t JOIN todos n ON n.series_id = t.series_id
+         WHERE t.id = $1 AND NOT n.done ORDER BY n.id DESC LIMIT 1",
+        id
+    )
+    .fetch_optional(pool)
+    .await
 }
 
 // A series' done copies, the latest first: when each was done (or due).
 pub async fn history(pool: &Pool, series: i64) -> Result<Vec<Option<Date>>, Error> {
-    let mut conn = pool.get().await?;
-    Ok(todos::table
-        .filter(todos::series_id.eq(series).or(todos::id.eq(series)))
-        .filter(todos::done)
-        .order(todos::id.desc())
-        .limit(12)
-        .select(either_date(todos::done_on, todos::due))
-        .load(&mut conn)
-        .await?)
+    sqlx::query_scalar!(
+        "SELECT COALESCE(done_on, due) FROM todos
+         WHERE (series_id = $1 OR id = $1) AND done ORDER BY id DESC LIMIT 12",
+        series
+    )
+    .fetch_all(pool)
+    .await
 }
 
 pub async fn remove(pool: &Pool, id: i64) -> Result<(), Error> {
-    let mut conn = pool.get().await?;
-    diesel::delete(todos::table.find(id))
-        .execute(&mut conn)
+    sqlx::query!("DELETE FROM todos WHERE id = $1", id)
+        .execute(pool)
         .await?;
     Ok(())
 }
@@ -602,66 +355,61 @@ pub async fn swap_with_neighbour(
     id: i64,
     direction: Direction,
 ) -> Result<bool, Error> {
-    let mut conn = pool.get().await?;
-    conn.transaction(async |conn| {
-        crate::db::write_lock(conn).await?;
-        let found: Option<(i64, Option<i64>)> = todos::table
-            .find(id)
-            .select((todos::position, todos::parent_id))
-            .first(conn)
-            .await
-            .optional()?;
-        let Some((position, parent)) = found else {
-            return Ok(false);
-        };
-        // Among its siblings: the list's todos, or one parent's sub-tasks.
-        let siblings = todos::table
-            .filter(todos::parent_id.is_not_distinct_from(parent))
-            .filter(not(is_history!(own)))
-            .select((todos::id, todos::position));
-        let neighbour: Option<(i64, i64)> = match direction {
-            Direction::Up => {
-                siblings
-                    .filter(todos::position.lt(position))
-                    .order((todos::position.desc(), todos::id.desc()))
-                    .first(conn)
-                    .await
-            }
-            Direction::Down => {
-                siblings
-                    .filter(todos::position.gt(position))
-                    .order((todos::position, todos::id))
-                    .first(conn)
-                    .await
-            }
-        }
-        .optional()?;
-        let Some((other, other_position)) = neighbour else {
-            return Ok(false);
-        };
-        for (todo, to) in [(id, other_position), (other, position)] {
-            diesel::update(todos::table.find(todo))
-                .set(todos::position.eq(to))
-                .execute(conn)
-                .await?;
-        }
-        Ok(true)
-    })
-    .await
+    let mut tx = pool.begin().await?;
+    db::write_lock(&mut tx).await?;
+    let found = sqlx::query!("SELECT position, parent_id FROM todos WHERE id = $1", id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let Some(found) = found else {
+        return Ok(false);
+    };
+    // Among its siblings: the list's todos, or one parent's sub-tasks.
+    let neighbour = match direction {
+        Direction::Up => sqlx::query!(
+            "SELECT t.id, t.position FROM todos t
+                 WHERE t.position < $1 AND t.parent_id IS NOT DISTINCT FROM $2 AND NOT is_history(t)
+                 ORDER BY t.position DESC, t.id DESC LIMIT 1",
+            found.position,
+            found.parent_id
+        )
+        .fetch_optional(&mut *tx)
+        .await?
+        .map(|row| (row.id, row.position)),
+        Direction::Down => sqlx::query!(
+            "SELECT t.id, t.position FROM todos t
+                 WHERE t.position > $1 AND t.parent_id IS NOT DISTINCT FROM $2 AND NOT is_history(t)
+                 ORDER BY t.position, t.id LIMIT 1",
+            found.position,
+            found.parent_id
+        )
+        .fetch_optional(&mut *tx)
+        .await?
+        .map(|row| (row.id, row.position)),
+    };
+    let Some((other, other_position)) = neighbour else {
+        return Ok(false);
+    };
+    for (todo, to) in [(id, other_position), (other, found.position)] {
+        sqlx::query!("UPDATE todos SET position = $1 WHERE id = $2", to, todo)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(true)
 }
 
 // The todos due from `first` to `last` (inclusive), in due order, sub-tasks
-// by their own date or their parent's.
+// by their own date or their parent's. History shows (when it was due), but
+// not its sub-tasks.
 pub async fn due_between(pool: &Pool, first: Date, last: Date) -> Result<Vec<Todo>, Error> {
-    let mut conn = pool.get().await?;
-    let due = either_date(todos::due, parents.field(todos::due).nullable());
-    Ok(todo_rows!()
-        .filter(due.between(first, last))
-        // History shows (when it was due), but not its sub-tasks.
-        .filter(not(under_history!()))
-        .order(list_order!(due))
-        .load(&mut conn)
-        .await?)
+    select_todos!(
+        "WHERE effective_due BETWEEN $1 AND $2 AND NOT under_history
+         ORDER BY effective_due, list_position, parent_id IS NOT NULL, position, id",
+        first,
+        last
+    )
+    .fetch_all(pool)
+    .await
 }
 
 // Titles to suggest as one's typed (`<datalist>`): every title kept (done
@@ -673,61 +421,51 @@ pub async fn due_between(pool: &Pool, first: Date, last: Date) -> Result<Vec<Tod
 // Ranking by how often (for staples), and picking one copying its place
 // and sub-tasks (templates), later.
 pub async fn suggestions(pool: &Pool) -> Result<Vec<String>, Error> {
-    let mut conn = pool.get().await?;
-    let latest = newer
-        .group_by(lower(newer.field(todos::title)))
-        .select(max(newer.field(todos::id)));
-    Ok(todos::table
-        .filter(todos::id.nullable().eq_any(latest))
-        .order(todos::id.desc())
-        .limit(100)
-        .select(todos::title)
-        .load(&mut conn)
-        .await?)
+    sqlx::query_scalar!(
+        "SELECT title FROM todos
+         WHERE id IN (SELECT MAX(id) FROM todos GROUP BY lower(title))
+         ORDER BY id DESC LIMIT 100"
+    )
+    .fetch_all(pool)
+    .await
 }
 
 // Everything that can be done at a place, in list order: todos at it, at a
 // kind it is, and sub-tasks taking either from their todo (done ones too;
 // the place's page sinks them).
 pub async fn at_place(pool: &Pool, place: i64) -> Result<Vec<Todo>, Error> {
-    let mut conn = pool.get().await?;
-    let its_kinds = place_kinds::table
-        .filter(place_kinds::place_id.eq(place))
-        .select(place_kinds::kind_id.nullable());
-    Ok(todo_rows!()
-        .filter(
-            effective!(place_id)
-                .eq(place)
-                .or(effective!(kind_id).eq_any(its_kinds)),
-        )
-        .filter(current!())
-        .order(list_order!())
-        .load(&mut conn)
-        .await?)
+    select_todos!(
+        "WHERE (effective_place_id = $1
+            OR effective_kind_id IN (SELECT kind_id FROM place_kinds WHERE place_id = $1))
+         AND current
+         ORDER BY list_position, parent_id IS NOT NULL, position, id",
+        place
+    )
+    .fetch_all(pool)
+    .await
 }
 
 // A tag's todos, current, in list order: those with it, and sub-tasks of
 // those (which have their todo's tags too).
 pub async fn tagged(pool: &Pool, tag: i64) -> Result<Vec<Todo>, Error> {
-    let mut conn = pool.get().await?;
-    let with_tag = todo_tags::table.filter(todo_tags::tag_id.eq(tag));
-    Ok(todo_rows!()
-        .filter(
-            exists(with_tag.filter(todo_tags::todo_id.eq(todos::id))).or(exists(
-                with_tag.filter(todo_tags::todo_id.nullable().eq(todos::parent_id)),
-            )),
-        )
-        .filter(current!())
-        .order(list_order!())
-        .load(&mut conn)
-        .await?)
+    select_todos!(
+        "WHERE EXISTS (SELECT 1 FROM todo_tags
+                       WHERE todo_id IN (todo_rows.id, todo_rows.parent_id) AND tag_id = $1)
+         AND current
+         ORDER BY list_position, parent_id IS NOT NULL, position, id",
+        tag
+    )
+    .fetch_all(pool)
+    .await
 }
 
 // A saved view's todos, current, in list order: with any of its tags (or
 // their todo's), or every todo if it has none; due as its filter says (by
 // their own date or their todo's: today or before, by `week_end`, or
 // undated); done ones too unless it hides them (and, by date, only those
-// done today). Each filter is added only when the view has it.
+// done today, its progress, not every dated todo ever ticked).
+// Its filters are fixed SQL with the view's settings as arguments, so the
+// one query is checked at compile time like the rest.
 pub async fn in_view(
     pool: &Pool,
     view: i64,
@@ -736,61 +474,45 @@ pub async fn in_view(
     today: Date,
     week_end: Date,
 ) -> Result<Vec<Todo>, Error> {
-    let mut conn = pool.get().await?;
-    let tags: Vec<i64> = view_tags::table
-        .filter(view_tags::view_id.eq(view))
-        .select(view_tags::tag_id)
-        .load(&mut conn)
-        .await?;
-    let mut query = todo_rows!().filter(current!()).into_boxed();
-    if !tags.is_empty() {
-        let with_any = todo_tags::table.filter(todo_tags::tag_id.eq_any(tags));
-        query = query.filter(
-            exists(with_any.clone().filter(todo_tags::todo_id.eq(todos::id))).or(exists(
-                with_any.filter(todo_tags::todo_id.nullable().eq(todos::parent_id)),
-            )),
-        );
-    }
-    let effective_due = either_date(todos::due, parents.field(todos::due).nullable());
-    let by_date = match due {
+    // Due on or before this, by the view's dates; None for any date.
+    let by = match due {
         "soon" => Some(today),
         "week" => Some(week_end),
         _ => None,
     };
-    if let Some(by) = by_date {
-        // By date, done ones only if done today: today's progress, not
-        // every dated todo ever ticked.
-        query = query
-            .filter(effective_due.le(by))
-            .filter(not(todos::done).or(todos::done_on.eq(today)));
-    } else if due == "undated" {
-        query = query.filter(effective_due.is_null());
-    }
-    if done == "hide" {
-        query = query.filter(not(todos::done));
-    }
-    Ok(query.order(list_order!()).load(&mut conn).await?)
+    select_todos!(
+        "WHERE (NOT EXISTS (SELECT 1 FROM view_tags WHERE view_id = $1)
+            OR EXISTS (SELECT 1 FROM todo_tags tt JOIN view_tags vt ON vt.tag_id = tt.tag_id
+                       WHERE vt.view_id = $1 AND tt.todo_id IN (todo_rows.id, todo_rows.parent_id)))
+         AND ($2::date IS NULL OR (effective_due <= $2 AND (NOT done OR done_on = $3)))
+         AND ($4 <> 'undated' OR effective_due IS NULL)
+         AND ($5 <> 'hide' OR NOT done)
+         AND current
+         ORDER BY list_position, parent_id IS NOT NULL, position, id",
+        view,
+        by,
+        today,
+        due,
+        done
+    )
+    .fetch_all(pool)
+    .await
 }
 
 // Every todo, sub-tasks included, in list order.
 pub async fn todos(pool: &Pool) -> Result<Vec<Todo>, Error> {
-    let mut conn = pool.get().await?;
-    Ok(todo_rows!()
-        .filter(current!())
-        .order(list_order!())
-        .load(&mut conn)
-        .await?)
+    select_todos!("WHERE current ORDER BY list_position, parent_id IS NOT NULL, position, id")
+        .fetch_all(pool)
+        .await
 }
 
 // Whether this todo exists and isn't a repeating todo's history.
 pub async fn is_current(pool: &Pool, id: i64) -> Result<bool, Error> {
-    let mut conn = pool.get().await?;
-    let found: Option<i64> = todos::table
-        .filter(todos::id.eq(id))
-        .filter(not(is_history!(own)))
-        .select(todos::id)
-        .first(&mut conn)
-        .await
-        .optional()?;
+    let found = sqlx::query_scalar!(
+        "SELECT t.id FROM todos t WHERE t.id = $1 AND NOT is_history(t)",
+        id
+    )
+    .fetch_optional(pool)
+    .await?;
     Ok(found.is_some())
 }

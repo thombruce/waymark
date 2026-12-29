@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO todos (title, parent_id, position)\n         SELECT $1, id, (SELECT COALESCE(MAX(position), 0) + 1 FROM todos)\n         FROM todos WHERE id = $2 AND parent_id IS NULL RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "todos",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "915a499cc61559e228aa5448134eeb4be9028db19a37d6e6a4e31ee45d0c981f"
+}

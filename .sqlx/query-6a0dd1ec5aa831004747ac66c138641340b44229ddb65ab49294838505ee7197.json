@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO todos (title, place_id, kind_id, parent_id, position)\n         SELECT title, place_id, kind_id, $1, position FROM todos WHERE parent_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6a0dd1ec5aa831004747ac66c138641340b44229ddb65ab49294838505ee7197"
+}

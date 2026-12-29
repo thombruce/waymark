@@ -1,6 +1,7 @@
 // A saved view: its settings, the summary of them, and its form.
 use serde::Deserialize;
 
+use crate::db::Refused;
 use crate::todos::{self, Refusal};
 
 // When a view's todos are due.
@@ -15,7 +16,6 @@ pub(super) const DUES: [(&str, &str); 4] = [
 pub(super) const DONES: [(&str, &str); 2] =
     [("sink", "done ones last"), ("hide", "done ones hidden")];
 
-#[derive(diesel::Queryable)]
 pub(super) struct View {
     pub(super) id: i64,
     pub(super) name: String,
@@ -64,7 +64,7 @@ pub(super) struct Checked {
     pub(super) done: &'static str,
 }
 
-pub(super) const fn is_duplicate(err: &crate::db::Error) -> bool {
+pub(super) fn is_duplicate(err: &crate::db::Error) -> bool {
     err.is_unique_violation()
 }
 

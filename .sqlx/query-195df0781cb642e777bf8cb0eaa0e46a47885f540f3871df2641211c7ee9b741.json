@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT g.name::text AS \"name!\" FROM view_tags vt JOIN tags g ON g.id = vt.tag_id\n           WHERE vt.view_id = $1 ORDER BY g.name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "195df0781cb642e777bf8cb0eaa0e46a47885f540f3871df2641211c7ee9b741"
+}

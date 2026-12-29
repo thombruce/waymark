@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE places SET name = $1::text, address = $2,\n             lat = CASE WHEN address IS NOT DISTINCT FROM $2 THEN lat END,\n             lon = CASE WHEN address IS NOT DISTINCT FROM $2 THEN lon END\n         WHERE id = $3 RETURNING lat",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "lat",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "places",
+            "name": "lat"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "891fe441d600f6b4486649f0e4e2b4294eb99d3898d0d4359c968ab555da3741"
+}

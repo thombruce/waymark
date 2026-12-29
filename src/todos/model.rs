@@ -10,8 +10,6 @@ use crate::todos::repeat::Repeat;
 // Longest accepted title, in characters.
 pub(super) const MAX_TITLE: usize = 200;
 
-// Its fields in the order `todo_rows!` selects them.
-#[derive(diesel::Queryable)]
 pub struct Todo {
     pub id: i64,
     pub title: String,

@@ -1,5 +1,6 @@
 // A kind's edit page, /kinds/{id}/edit: renaming and deleting.
 use crate::db::Pool;
+use crate::db::Refused;
 use axum::Form;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
