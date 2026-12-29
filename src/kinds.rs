@@ -26,6 +26,17 @@ pub async fn all(pool: &SqlitePool) -> Result<Vec<Kind>, sqlx::Error> {
         .await
 }
 
+// The names of the kinds a place is.
+pub async fn names_of(pool: &SqlitePool, place: i64) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT k.name FROM kinds k JOIN place_kinds pk ON pk.kind_id = k.id
+         WHERE pk.place_id = ? ORDER BY k.name COLLATE NOCASE",
+    )
+    .bind(place)
+    .fetch_all(pool)
+    .await
+}
+
 // The kinds a place is.
 pub async fn of_place(pool: &SqlitePool, place: i64) -> Result<Vec<i64>, sqlx::Error> {
     sqlx::query_scalar("SELECT kind_id FROM place_kinds WHERE place_id = ?")

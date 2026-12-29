@@ -196,14 +196,16 @@ main > form {
 }
 
 /* The edit link: an icon, quiet like Drizzle's icon buttons. */
-#todos li > a[aria-label] {
+#todos li > a[aria-label],
+#here li > a[aria-label] {
   display: inline-flex;
   padding: var(--gutter-xs);
   color: var(--color-muted);
   border-radius: var(--radius);
 }
 
-#todos li > a[aria-label]:hover {
+#todos li > a[aria-label]:hover,
+#here li > a[aria-label]:hover {
   color: var(--color-text);
   background: var(--color-surface);
 }
@@ -314,11 +316,51 @@ form[action$="/edit"] > button + a {
 
 /* The day's places: each one's todos with when, quiet; overdue in Drizzle's
    error text colour (the text says "overdue" too). */
-#map-places span[data-when] {
+#map-places span[data-when],
+#map-places span[data-via] {
   font-size: var(--font-size-sm);
   color: var(--color-muted);
 }
 
 #map-places span[data-when="overdue"] {
   color: var(--color-error-text);
+}
+
+/* A place's checklist (its page): checkbox, title, why it's here (a kind)
+   and when, the edit link; a todo's sub-tasks under it, indented. Ticked
+   ones crossed out and quiet (the server sinks them). */
+#here li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gutter-xs);
+}
+
+#here li > label {
+  flex: 1 1 0;
+  margin: 0;
+  font-weight: var(--font-weight-normal);
+  cursor: pointer;
+}
+
+#here li:has(> form > input[type="checkbox"]:checked) > label {
+  text-decoration: line-through;
+  color: var(--color-muted);
+}
+
+#here li > [data-via],
+#here li > [data-due],
+[data-kinds] {
+  font-size: var(--font-size-sm);
+  color: var(--color-muted);
+  white-space: nowrap;
+}
+
+#here li > [data-due][data-overdue] {
+  color: var(--color-error-text);
+}
+
+#here li > ul {
+  flex-basis: 100%;
+  margin-left: var(--gutter-lg);
 }

@@ -41,6 +41,8 @@ fn site(pool: SqlitePool, geocoder: Option<geocode::Geocoder>) -> Site<SqlitePoo
         .route("/calendar", get(calendar::show))
         .route("/map", get(map::show))
         .route("/places", get(places::show).post(places::add))
+        .route("/places/{id}", get(places::here))
+        .route("/places/{id}/done/{todo}", post(places::tick))
         .route("/places/{id}/edit", get(places::edit).post(places::save))
         .route(
             "/places/{id}/locate",
@@ -842,9 +844,9 @@ mod tests {
 
         // The places page lists each with its address and todos.
         let page = body_string(app.clone().oneshot(get("/places")?).await?).await?;
-        assert!(page.contains(r#"<a href="/places/1/edit">Tesco Kendal</a> <span data-address>Sandes Ave, Kendal</span> <span data-unlocated>· Not found on the map; edit it to try again.</span><ul><li><a href="/todos/1/edit">Milk</a>"#), "{page}");
+        assert!(page.contains(r#"<a href="/places/1">Tesco Kendal</a> <span data-address>Sandes Ave, Kendal</span> <span data-unlocated>· Not found on the map; edit it to try again.</span><ul><li><a href="/todos/1/edit">Milk</a>"#), "{page}");
         assert!(
-            page.contains(r#"<a href="/places/2/edit">Home</a></li>"#),
+            page.contains(r#"<a href="/places/2">Home</a></li>"#),
             "{page}"
         );
 
@@ -917,7 +919,9 @@ mod tests {
                 .ok_or("no Location")?
                 .to_str()?
                 .to_owned();
-            if to == "/places" {
+            // Done unless it's to the locate page (the list after an add,
+            // the place's page after an edit).
+            if !to.ends_with("/locate") {
                 return Ok::<_, BoxError>((to, StatusCode::SEE_OTHER, String::new()));
             }
             let res = app.oneshot(get(&to)?).await?;
@@ -959,7 +963,7 @@ mod tests {
         );
         // Renaming keeps a picked point: no new search, no "Which one?".
         let (to, _, _) = save(app.clone(), "/places/2/edit", "name=Big+shop&address=Tesco").await?;
-        assert_eq!(to, "/places");
+        assert_eq!(to, "/places/2");
         assert!(
             places(app.clone())
                 .await?
@@ -1912,12 +1916,141 @@ mod tests {
             .await?;
         crate::todos::insert_subtask(&pool, 1, "Bread").await?;
         crate::todos::insert_subtask(&pool, 1, "Cake").await?;
-        sqlx::query("UPDATE todos SET kind_id = 1 WHERE id = 3")
+        // (A bakery: Tesco isn't one, so it's at no pinned place.)
+        sqlx::query("INSERT INTO kinds (name) VALUES ('bakery')")
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE todos SET kind_id = 2 WHERE id = 3")
             .execute(&pool)
             .await?;
         let page = body_string(app.oneshot(get("/map")?).await?).await?;
         assert!(page.contains(">Bread (Groceries)</a>"), "{page}");
         assert!(!page.contains("Cake"), "{page}");
+        Ok(())
+    }
+
+    // Located places Tesco (1) and Co-op (2), supermarkets (kind 1), and
+    // Home (3); Co-op also a bakery (kind 2).
+    async fn shops() -> Result<(Router, sqlx::SqlitePool), BoxError> {
+        let pool = connect("sqlite::memory:").await?;
+        sqlx::query(
+            "INSERT INTO places (name, lat, lon) VALUES
+                ('Tesco', 54.32, -2.74), ('Co-op', 54.33, -2.75), ('Home', 54.30, -2.80);
+             INSERT INTO kinds (name) VALUES ('supermarket'), ('bakery');
+             INSERT INTO place_kinds (place_id, kind_id) VALUES (1, 1), (2, 1), (2, 2);",
+        )
+        .execute(&pool)
+        .await?;
+        Ok((app_on(pool.clone()).await?, pool))
+    }
+
+    #[tokio::test]
+    async fn a_kinds_todos_are_at_every_place_of_it_on_the_map() -> TestResult {
+        let (app, pool) = shops().await?;
+        crate::todos::insert(&pool, "Milk", None).await?;
+        sqlx::query("UPDATE todos SET kind_id = 1")
+            .execute(&pool)
+            .await?;
+        let page = body_string(app.oneshot(get("/map")?).await?).await?;
+        // At both supermarkets, saying why; not at home.
+        assert_eq!(page.matches(r#">Milk</a> <span data-when="any">any time</span> <span data-via>any supermarket</span>"#).count(), 2, "{page}");
+        assert!(
+            page.contains("<strong>Co-op</strong>") && page.contains("<strong>Tesco</strong>"),
+            "{page}"
+        );
+        assert!(!page.contains("<strong>Home</strong>"), "{page}");
+        let text = crate::map::text(pool).await?;
+        let lines: Vec<String> = text.lines.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|l| l.ends_with("· any time · any supermarket"))
+                .count(),
+            2,
+            "{lines:?}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_place_lists_everything_that_can_be_done_there() -> TestResult {
+        let (app, pool) = shops().await?;
+        for title in ["Milk", "Stamps", "Groceries", "Chores"] {
+            crate::todos::insert(&pool, title, None).await?;
+        }
+        crate::todos::insert_subtask(&pool, 3, "Bread").await?; // 5: Groceries' place
+        crate::todos::insert_subtask(&pool, 3, "Cake").await?; // 6: a bakery
+        crate::todos::insert_subtask(&pool, 4, "Eggs").await?; // 7: any supermarket
+        sqlx::query(
+            "UPDATE todos SET kind_id = 1 WHERE id IN (1, 7);
+             UPDATE todos SET place_id = 1 WHERE id IN (2, 3);
+             UPDATE todos SET place_id = 3 WHERE id = 4;
+             UPDATE todos SET kind_id = 2 WHERE id = 6;",
+        )
+        .execute(&pool)
+        .await?;
+        let page = body_string(app.clone().oneshot(get("/places/1")?).await?).await?;
+        assert!(
+            page.contains("<h1>Tesco</h1>")
+                && page.contains("<p data-kinds>Kinds: supermarket</p>"),
+            "{page}"
+        );
+        assert!(
+            page.contains(r#"<a href="/places/1/edit">Edit place</a>"#),
+            "{page}"
+        );
+        let labels = |page: &str| -> Vec<String> {
+            page.split(r#"<label for="here-done-"#)
+                .skip(1)
+                .filter_map(|rest| rest.split_once('>'))
+                .filter_map(|(_, rest)| rest.split("</label>").next())
+                .map(str::to_owned)
+                .collect()
+        };
+        // At it, at its kind, and Groceries with the sub-task it gives its
+        // place to; Eggs on its own, labelled; not Cake (a bakery) or Chores.
+        assert_eq!(
+            labels(&page),
+            ["Milk", "Stamps", "Groceries", "Bread", "Eggs (Chores)"]
+        );
+        assert!(
+            page.contains(
+                r#"<label for="here-done-1">Milk</label> <span data-via>any supermarket</span>"#
+            ),
+            "{page}"
+        );
+
+        // Ticking answers with the checklist, the done sinking.
+        let res = app
+            .clone()
+            .oneshot(post("/places/1/done/1", "done=on", true)?)
+            .await?;
+        let list = body_string(res).await?;
+        assert!(list.starts_with(r#"<section id="here">"#), "{list}");
+        assert_eq!(
+            labels(&list),
+            ["Stamps", "Groceries", "Bread", "Eggs (Chores)", "Milk"]
+        );
+        assert!(
+            list.contains(r#"id="here-done-1" name="done" checked"#),
+            "{list}"
+        );
+        // Without JS, back to the page.
+        let res = app
+            .clone()
+            .oneshot(post("/places/1/done/2", "done=on", false)?)
+            .await?;
+        assert_eq!(
+            res.headers().get(LOCATION).map(HeaderValue::as_bytes),
+            Some(&b"/places/1"[..])
+        );
+        let page = body_string(app.clone().oneshot(get("/places/2")?).await?).await?;
+        assert!(
+            labels(&page).contains(&"Cake (Groceries)".to_owned()),
+            "{page}"
+        );
+        let res = app.oneshot(get("/places/9")?).await?;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
         Ok(())
     }
 }
