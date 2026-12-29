@@ -47,9 +47,9 @@ fn line(todo: &Todo, subs: &[&Todo], today: Date) -> Line<'static> {
     let mark = if todo.done { "☑" } else { "☐" };
     let indent = if todo.parent_id.is_some() { "    " } else { "" };
     let mut line = format!("{indent}#{} {mark} {}", todo.id, todo.title);
-    if let Some(place) = &todo.place {
-        line.push_str(" · at ");
-        line.push_str(place);
+    if let Some(at) = todo.at() {
+        line.push_str(" · ");
+        line.push_str(&at);
     }
     // When it's due, as on the web: "· 30 Dec", ", overdue" if not done.
     if let Some(due) = todo.due.as_deref().and_then(dates::parse) {
@@ -368,6 +368,20 @@ mod tests {
             subtask(pool.clone(), "Milk".to_owned()).await?,
             Outcome::Rejected(_)
         ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_terminal_shows_kinds_of_place() -> TestResult {
+        let pool = crate::connect("sqlite::memory:").await?;
+        sqlx::query("INSERT INTO kinds (name) VALUES ('supermarket')")
+            .execute(&pool)
+            .await?;
+        crate::todos::insert(&pool, "Milk", None).await?;
+        sqlx::query("UPDATE todos SET kind_id = 1")
+            .execute(&pool)
+            .await?;
+        assert_eq!(lines(&pool).await?, ["#1 ☐ Milk · at any supermarket"]);
         Ok(())
     }
 

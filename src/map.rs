@@ -74,7 +74,8 @@ async fn stops(pool: &SqlitePool) -> Result<Vec<Stop>, sqlx::Error> {
                     AS title,
                 COALESCE(t.due, pt.due) AS due, p.id AS place_id, p.name AS place, p.lat, p.lon
          FROM todos t LEFT JOIN todos pt ON pt.id = t.parent_id
-             JOIN places p ON p.id = COALESCE(t.place_id, pt.place_id)
+             JOIN places p ON p.id = CASE WHEN t.place_id IS NULL AND t.kind_id IS NULL
+                 THEN pt.place_id ELSE t.place_id END
          WHERE NOT t.done AND p.lat IS NOT NULL AND p.lon IS NOT NULL
          ORDER BY p.name COLLATE NOCASE, p.id, COALESCE(t.due, pt.due) IS NULL,
              COALESCE(t.due, pt.due), COALESCE(pt.position, t.position),
