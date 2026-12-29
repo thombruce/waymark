@@ -1,0 +1,317 @@
+// The list's markup: the add form and list (`list`), each todo's row
+// (`item`) with its sub-tasks (`subtask_list`), the shared title fields,
+// icons, and title suggestions.
+use std::collections::HashMap;
+
+use maud::{Markup, html};
+use sherwood::SiteContent;
+use time::Date;
+
+use super::model::{Draft, MAX_TITLE, Open, Refusal, Todo};
+use crate::dates;
+
+// The suggestions, for the title fields that name it (`list="suggestions"`);
+// `oob` in a row's answer, which htmx then swaps in for the page's by id.
+pub fn suggestions_list(titles: &[String], oob: bool) -> Markup {
+    html! {
+        datalist id="suggestions" hx-swap-oob=[oob.then_some("true")] {
+            @for title in titles { option value=(title) {} }
+        }
+    }
+}
+
+// Where the cursor goes when the list is drawn: the add form (after an
+// add, a delete, a refusal), a todo's checkbox (a repeating one's next,
+// after ticking it), or nowhere (htmx keeps it on the control used).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    None,
+    Form,
+    Todo(i64),
+}
+
+impl From<bool> for Focus {
+    fn from(form: bool) -> Self {
+        if form { Self::Form } else { Self::None }
+    }
+}
+
+// The add form and the list: what an add or a move swaps.
+pub(super) fn list(
+    todos: &[Todo],
+    titles: &[String],
+    content: &SiteContent,
+    draft: &Draft,
+    problem: Option<Refusal>,
+    focus: Focus,
+    open: Option<(i64, Open<'_>)>,
+) -> Markup {
+    let today = dates::today();
+    let mut subs: HashMap<i64, Vec<&Todo>> = HashMap::new();
+    for todo in todos {
+        if let Some(parent) = todo.parent_id {
+            subs.entry(parent).or_default().push(todo);
+        }
+    }
+    let top: Vec<&Todo> = todos.iter().filter(|t| t.parent_id.is_none()).collect();
+    let open_for = |id: i64| {
+        open.filter(|(open, _)| *open == id)
+            .map_or(Open::No, |(_, open)| open)
+    };
+    html! {
+        section id="todos" {
+            // In the section, so each swap of it brings the latest.
+            (suggestions_list(titles, false))
+            form method="post" action="/todos"
+                hx-post="/todos" hx-target="#todos" hx-swap="outerHTML" {
+                (fields("New todo", draft, problem, focus == Focus::Form))
+                button { "Add" }
+            }
+            @if top.is_empty() {
+                p { "Nothing to do." }
+            } @else {
+                // Draggable with JS (assets/todos.js, which loads SortableJS
+                // from this URL); the ↑/↓ buttons work without.
+                ul data-sortable=(content.asset_href("vendor/sortable.esm.js")) {
+                    @for todo in top {
+                        @let todo_subs = subs.get(&todo.id).map_or(&[][..], Vec::as_slice);
+                        @let focused = focus == Focus::Todo(todo.id);
+                        (item(todo, todo_subs, open_for(todo.id), focused, content, today))
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The title and due-date inputs, with a refusal's message, shared by the
+// add form and the edit page. The field a refusal is about is marked
+// invalid, described by it, and takes the focus; otherwise, when focusing,
+// the title does.
+pub fn fields(title_label: &str, draft: &Draft, problem: Option<Refusal>, focus: bool) -> Markup {
+    let refused = |field: &str| problem.filter(|p| p.field == field).map(|p| p.field);
+    let focused = |field: &str| focus && problem.map_or("title", |p| p.field) == field;
+    html! {
+        // The repeat fields' messages are shown in their fieldset.
+        @if let Some(problem) = problem.filter(|p| !p.field.starts_with("repeat_")) {
+            div id=(format!("{}-error", problem.field)) role="alert" {
+                ul { li { (problem.message) } }
+            }
+        }
+        label for="title" { (title_label) }
+        input id="title" name="title" value=(draft.title) required list="suggestions"
+            autofocus[focused("title")]
+            maxlength=(MAX_TITLE) autocomplete="off"
+            aria-invalid=[refused("title").map(|_| "true")]
+            aria-describedby=[refused("title").map(|f| format!("{f}-error"))];
+        label for="due" { "Due (optional)" }
+        input id="due" name="due" type="date" value=(draft.due)
+            autofocus[focused("due")]
+            aria-invalid=[refused("due").map(|_| "true")]
+            aria-describedby=[refused("due").map(|f| format!("{f}-error"))];
+    }
+}
+
+// One todo, a checklist row: what ticking it swaps. The checkbox is first,
+// in its own form (Drizzle's checklist shape), and htmx posts it on change;
+// without JS a Save button does. The title is its label, so it names the
+// checkbox and ticking it ticks the box. Each other action is a button in
+// its own form, so it works without JS; htmx swaps the list (moves,
+// delete). Controls have ids so htmx keeps focus on the one used.
+//
+// A todo with sub-tasks ends in a <details>: "2 of 5 done" at the end of the
+// row, then, below it, the sub-tasks (rows like this, dragged within it)
+// and a form to add one. A sub-task's actions answer with its parent's item, so they
+// target that.
+// `focused`: the cursor on its checkbox when drawn (a repeating todo's next,
+// just made by ticking the last).
+pub(super) fn item(
+    todo: &Todo,
+    subs: &[&Todo],
+    open: Open<'_>,
+    focused: bool,
+    content: &SiteContent,
+    today: Date,
+) -> Markup {
+    let action = |verb: &str| format!("/todos/{}/{verb}", todo.id);
+    let checkbox = format!("done-{}", todo.id);
+    let is_sub = todo.parent_id.is_some();
+    // A sub-task's actions answer with its parent; a todo's moves and delete
+    // with the list.
+    let parent_target = todo.parent_id.map(|parent| format!("#todo-{parent}"));
+    let list_target = parent_target.clone().unwrap_or_else(|| "#todos".to_owned());
+    let done_target = parent_target.unwrap_or_else(|| "closest li".to_owned());
+    let delete_label = match subs.len() {
+        0 => format!("Delete: {}", todo.title),
+        1 => format!("Delete: {} and its sub-task", todo.title),
+        n => format!("Delete: {} and its {n} sub-tasks", todo.title),
+    };
+    html! {
+        li id=(format!("todo-{}", todo.id)) data-id=(todo.id) {
+            // hx-sync: a second tick while the first is in flight replaces it
+            // (safe, as done is set, not toggled), rather than queueing on
+            // a form the first answer swaps out, which htmx then drops.
+            form method="post" action=(action("done"))
+                hx-post=(action("done")) hx-trigger="change" hx-sync="this:replace"
+                hx-target=(done_target) hx-swap="outerHTML" {
+                // autocomplete=off: Firefox restores checkbox states on reload
+                // by position, which puts ticks on the wrong rows if the list
+                // changed elsewhere.
+                input type="checkbox" id=(checkbox) name="done" checked[todo.done]
+                    autocomplete="off" autofocus[focused]
+                    aria-describedby=[described_by(todo)];
+                noscript { button aria-label=(format!("Save: {}", todo.title)) { "Save" } }
+            }
+            label for=(checkbox) { (todo.title) }
+            @if let Some(at) = todo.at() {
+                span id=(format!("place-{}", todo.id)) data-place { (at) }
+            }
+            @if let Some(due) = &todo.due {
+                (due_date(todo.id, due, todo.done, today))
+            }
+            @if let Some(rule) = todo.repeat() {
+                span id=(format!("repeat-{}", todo.id)) data-repeat { "↻ " (rule.label()) }
+            }
+            @let tags = todo.tags();
+            @if !tags.is_empty() {
+                span data-tags {
+                    @for (n, tag) in tags.iter().enumerate() {
+                        @if n > 0 { " " }
+                        a href=(format!("/tags/{tag}")) { "+" (tag) }
+                    }
+                }
+            }
+            a href=(format!("/todos/{}/edit", todo.id))
+                aria-label=(format!("Edit: {}", todo.title)) {
+                (icon(content, "pencil"))
+            }
+            // "list" or "sub": each list drags only its own rows' handles
+            // (the list's would otherwise catch a sub-task's, and drag its
+            // parent).
+            span data-handle=(if is_sub { "sub" } else { "list" }) hidden aria-hidden="true"
+                title="Drag to reorder" {
+                (icon(content, "grip-vertical"))
+            }
+            form method="post" action=(action("up"))
+                hx-post=(action("up")) hx-target=(list_target) hx-swap="outerHTML" {
+                button id=(format!("up-{}", todo.id))
+                    aria-label=(format!("Move up: {}", todo.title)) {
+                    (icon(content, "chevron-up"))
+                }
+            }
+            form method="post" action=(action("down"))
+                hx-post=(action("down")) hx-target=(list_target) hx-swap="outerHTML" {
+                button id=(format!("down-{}", todo.id))
+                    aria-label=(format!("Move down: {}", todo.title)) {
+                    (icon(content, "chevron-down"))
+                }
+            }
+            form method="post" action=(action("delete"))
+                hx-post=(action("delete")) hx-target=(list_target) hx-swap="outerHTML" {
+                button id=(format!("delete-{}", todo.id)) aria-label=(delete_label) {
+                    (icon(content, "trash-2"))
+                }
+            }
+            // Last, so keyboard and reading order are the row's own first,
+            // then its sub-tasks: the summary ends the row, the contents
+            // drop below it (waymark.css).
+            @if !subs.is_empty() || !matches!(open, Open::No) {
+                (subtask_list(todo, subs, open, content, today))
+            }
+        }
+    }
+}
+
+// A todo's sub-tasks, under a "2 of 5 done" disclosure, with the form to
+// add one (its first comes from the todo's edit page).
+fn subtask_list(
+    todo: &Todo,
+    subs: &[&Todo],
+    open: Open<'_>,
+    content: &SiteContent,
+    today: Date,
+) -> Markup {
+    let done = subs.iter().filter(|sub| sub.done).count();
+    let input = format!("subtask-{}", todo.id);
+    let error = format!("subtask-{}-error", todo.id);
+    let (draft, problem) = match open {
+        Open::Refused { title, message } => (title, Some(message)),
+        _ => ("", None),
+    };
+    let action = format!("/todos/{}/subtasks", todo.id);
+    html! {
+        details id=(format!("subtasks-{}", todo.id)) open[!matches!(open, Open::No)] {
+            @if subs.is_empty() {
+                summary { "No sub-tasks" }
+            } @else {
+                summary aria-label=(format!("Sub-tasks: {done} of {} done", subs.len())) {
+                    (done) " of " (subs.len()) " done"
+                }
+            }
+            @if !subs.is_empty() {
+                // Draggable within the todo only (assets/todos.js).
+                ul data-sortable=(content.asset_href("vendor/sortable.esm.js")) data-parent=(todo.id) {
+                    @for sub in subs { (item(sub, &[], Open::No, false, content, today)) }
+                }
+            }
+            form method="post" action=(action)
+                hx-post=(action) hx-target=(format!("#todo-{}", todo.id)) hx-swap="outerHTML" {
+                @if let Some(problem) = problem {
+                    div id=(error) role="alert" { (problem) }
+                }
+                label for=(input) { "Add to " (todo.title) }
+                input id=(input) name="title" value=(draft) required list="suggestions"
+                    maxlength=(MAX_TITLE)
+                    autocomplete="off"
+                    autofocus[matches!(open, Open::Focused | Open::Refused { .. })]
+                    aria-invalid=[problem.map(|_| "true")]
+                    aria-describedby=[problem.map(|_| error.as_str())];
+                button { "Add" }
+            }
+        }
+    }
+}
+
+// What describes a todo's checkbox beside its title: its place and date,
+// when it has them, so a screen reader hears them with it.
+fn described_by(todo: &Todo) -> Option<String> {
+    let ids: Vec<String> = [
+        todo.at().map(|_| format!("place-{}", todo.id)),
+        todo.due.as_ref().map(|_| format!("due-{}", todo.id)),
+        todo.repeat().map(|_| format!("repeat-{}", todo.id)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!ids.is_empty()).then(|| ids.join(" "))
+}
+
+// When a todo is due, short ("30 Dec"); one not done by then says so, in
+// words rather than only colour (data-overdue styles it), beside the
+// <time>, whose content is the date alone. The id lets the checkbox be
+// described by it, so a screen reader hears the date with the title.
+pub fn due_date(todo_id: i64, due: &str, done: bool, today: Date) -> Markup {
+    let date = dates::parse(due);
+    let overdue = !done && date.is_some_and(|date| date < today);
+    let text = date.map_or_else(|| due.to_owned(), |date| dates::label(date, today));
+    html! {
+        span id=(format!("due-{todo_id}")) data-due data-overdue[overdue] {
+            time datetime=(due) { (text) }
+            @if overdue { ", overdue" }
+        }
+    }
+}
+
+// A Lucide icon from the sprite (assets/icons.svg), drawn in the text
+// colour. Decoration: the button around it carries the name.
+pub fn icon(content: &SiteContent, name: &str) -> Markup {
+    let href = format!("{}#{name}", content.asset_href("icons.svg"));
+    html! {
+        // viewBox and a 1em size: drawn sensibly even without the stylesheet.
+        svg aria-hidden="true" viewBox="0 0 24 24" width="1em" height="1em"
+            fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round" {
+            use href=(href) {}
+        }
+    }
+}

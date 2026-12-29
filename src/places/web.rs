@@ -1,118 +1,22 @@
-// Places at /places: named places todos can be at ("Home", "Tesco Kendal"),
-// each with an optional address, located on saving (`geocode`): one match
-// is stored, several are offered to pick from ("Which one?"), none leaves
-// the place off the map. The page adds them and lists them with their
-// todos; each has an edit page, which also deletes it (its todos keep going,
-// placeless). A todo's place is set on the todo's own edit page.
+// Places' routes: /places (the list and adding), each place's page (its
+// checklist), editing, deleting, and locating (geocoding) a place.
 use std::collections::HashMap;
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::{Extension, Form};
-use maud::{Markup, html};
-use serde::Deserialize;
+use maud::html;
 use sherwood::{SiteContent, page};
 use sqlx::SqlitePool;
 
+use super::html::{credit, edit_page, fields, osm, which_one};
+use super::model::{DUPLICATE, Draft, Pick, check, is_duplicate};
+use super::store::{all, find, set_point};
 use crate::checklist;
-use crate::geocode::{self, Found, Geocoder};
-use crate::kinds::{self, Kind};
-use crate::todos::{self, Refusal, TextProblem, Todo};
-
-#[derive(sqlx::FromRow)]
-pub struct Place {
-    pub id: i64,
-    pub name: String,
-    pub address: Option<String>,
-    // Where it is, once located.
-    pub lat: Option<f64>,
-    pub lon: Option<f64>,
-}
-
-// A place's form as submitted; an empty address is none.
-#[derive(Default, Deserialize)]
-#[serde(default)]
-pub struct Draft {
-    name: String,
-    address: String,
-    // The edit page's: the kinds ticked, and a new one's name (empty for
-    // none). Read from the form's pairs, as `kinds` repeats.
-    #[serde(skip)]
-    kinds: Vec<i64>,
-    #[serde(skip)]
-    new_kind: String,
-}
-
-impl Draft {
-    fn from_pairs(pairs: Vec<(String, String)>) -> Self {
-        let mut draft = Self::default();
-        for (key, value) in pairs {
-            match key.as_str() {
-                "name" => draft.name = value,
-                "address" => draft.address = value,
-                "kinds" => draft.kinds.extend(value.trim().parse::<i64>().ok()),
-                "new_kind" => draft.new_kind = value,
-                _ => {}
-            }
-        }
-        draft
-    }
-}
-
-// Every place, by name.
-pub async fn all(pool: &SqlitePool) -> Result<Vec<Place>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT id, name, address, lat, lon FROM places ORDER BY name COLLATE NOCASE, id",
-    )
-    .fetch_all(pool)
-    .await
-}
-
-pub async fn find(pool: &SqlitePool, id: i64) -> Result<Option<Place>, sqlx::Error> {
-    sqlx::query_as("SELECT id, name, address, lat, lon FROM places WHERE id = ?")
-        .bind(id)
-        .fetch_optional(pool)
-        .await
-}
-
-// A name another place has (ignoring case): the unique index refuses it,
-// so there's no check-then-insert race.
-const DUPLICATE: Refusal = Refusal {
-    field: "name",
-    message: "You already have a place with that name.",
-};
-
-fn is_duplicate(err: &sqlx::Error) -> bool {
-    err.as_database_error()
-        .is_some_and(sqlx::error::DatabaseError::is_unique_violation)
-}
-
-// The name and address, cleaned, or which is wrong and why.
-fn check(draft: &Draft) -> Result<(String, Option<String>), Refusal> {
-    let name = todos::clean(&draft.name).map_err(|problem| Refusal {
-        field: "name",
-        message: match problem {
-            TextProblem::Empty => "Add a name.",
-            TextProblem::Control => "Leave out special characters.",
-            TextProblem::TooLong => "Keep the name to 200 characters.",
-        },
-    })?;
-    let address = match todos::clean(&draft.address) {
-        Ok(address) => Some(address),
-        Err(TextProblem::Empty) => None,
-        Err(problem) => {
-            return Err(Refusal {
-                field: "address",
-                message: match problem {
-                    TextProblem::TooLong => "Keep the address to 200 characters.",
-                    TextProblem::Control | TextProblem::Empty => "Leave out special characters.",
-                },
-            });
-        }
-    };
-    Ok((name, address))
-}
+use crate::places::geocode::{self, Geocoder};
+use crate::places::{insert, kinds, remove, update};
+use crate::todos::{self, Refusal, Todo};
 
 // GET /places
 pub async fn show(State(pool): State<SqlitePool>, content: SiteContent) -> Response {
@@ -132,13 +36,7 @@ pub async fn add(
             return places_page(&pool, &content, status, &draft, Some(refusal)).await;
         }
     };
-    let added: Result<i64, _> =
-        sqlx::query_scalar("INSERT INTO places (name, address) VALUES (?, ?) RETURNING id")
-            .bind(&name)
-            .bind(&address)
-            .fetch_one(&pool)
-            .await;
-    match added {
+    match insert(&pool, &name, address.as_deref()).await {
         Ok(id) if address.is_some() => Redirect::to(&locate_url(id)).into_response(),
         Ok(_) => Redirect::to("/places").into_response(),
         Err(err) if is_duplicate(&err) => {
@@ -199,26 +97,16 @@ pub async fn save(
             return edit_page(&content, id, &draft, &all_kinds, Some(refusal), status);
         }
     };
-    // A new address forgets the old point (the right-hand sides read the
-    // row as it was); RETURNING says whether it's still located.
-    // The place and its kinds together, or neither.
-    let mut tx = match pool.begin_with("BEGIN IMMEDIATE").await {
-        Ok(tx) => tx,
-        Err(err) => return unavailable(&content, &err),
-    };
-    let saved: Result<Option<Option<f64>>, _> = sqlx::query_scalar(
-        "UPDATE places SET name = ?1, address = ?2,
-             lat = CASE WHEN address IS ?2 THEN lat END,
-             lon = CASE WHEN address IS ?2 THEN lon END
-         WHERE id = ?3 RETURNING lat",
-    )
-    .bind(&name)
-    .bind(&address)
-    .bind(id)
-    .fetch_optional(&mut *tx)
-    .await;
-    let located = match saved {
-        Ok(Some(lat)) => lat.is_some(),
+    let saved = update(
+        &pool,
+        id,
+        &name,
+        address.as_deref(),
+        &draft.kinds,
+        new_kind.as_deref(),
+    );
+    let located = match saved.await {
+        Ok(Some(located)) => located,
         Ok(None) => return gone(&content),
         Err(err) if is_duplicate(&err) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
@@ -226,13 +114,6 @@ pub async fn save(
         }
         Err(err) => return unavailable(&content, &err),
     };
-    let kinds = kinds::set_for_place(&mut tx, id, &draft.kinds, new_kind.as_deref()).await;
-    if let Err(err) = match kinds {
-        Ok(()) => tx.commit().await,
-        Err(err) => Err(err),
-    } {
-        return unavailable(&content, &err);
-    }
     // An address not yet located (new, or not found before): try; else
     // back to the place's page.
     if address.is_some() && !located {
@@ -247,7 +128,7 @@ fn page_url(id: i64) -> String {
     format!("/places/{id}")
 }
 
-fn locate_url(id: i64) -> String {
+pub(super) fn locate_url(id: i64) -> String {
     format!("/places/{id}/locate")
 }
 
@@ -290,68 +171,6 @@ pub async fn locate(
     }
 }
 
-// False if the place is gone.
-async fn set_point(
-    pool: &SqlitePool,
-    id: i64,
-    point: Option<(f64, f64)>,
-) -> Result<bool, sqlx::Error> {
-    sqlx::query("UPDATE places SET lat = ?, lon = ? WHERE id = ?")
-        .bind(point.map(|(lat, _)| lat))
-        .bind(point.map(|(_, lon)| lon))
-        .bind(id)
-        .execute(pool)
-        .await
-        .map(|done| done.rows_affected() > 0)
-}
-
-// "Which one?": the matches as radio buttons, each carrying its point and a
-// link to see it on OpenStreetMap (a new tab, so the choice stays open:
-// matches can differ only by postcode), and "None of these". The place is
-// already saved, so leaving is harmless.
-fn which_one(
-    content: &SiteContent,
-    id: i64,
-    name: &str,
-    address: &str,
-    found: &[Found],
-) -> Response {
-    let body = html! {
-        h1 { "Which one?" }
-        form method="post" action=(locate_url(id)) {
-            fieldset id="which" {
-                legend { "Several places match “" (address) "”. Which is " (name) "?" }
-                @for (n, found) in found.iter().enumerate() {
-                    @let radio = format!("pick-{n}");
-                    div {
-                        input type="radio" id=(radio) name="pick"
-                            value=(format!("{},{}", found.lat, found.lon)) required;
-                        label for=(radio) { (found.name) }
-                        a href=(osm(found.lat, found.lon)) target="_blank" rel="noopener"
-                            aria-label=(format!("Map of {}, in a new tab", found.name)) {
-                            "Map" span aria-hidden="true" { " ↗" }
-                        }
-                    }
-                }
-                div {
-                    input type="radio" id="pick-none" name="pick" value="";
-                    label for="pick-none" { "None of these (leave it off the map)" }
-                }
-            }
-            button { "Save" }
-        }
-        (credit())
-    };
-    Html(page("Which one?", &body, content)).into_response()
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-pub struct Pick {
-    // `lat,lon` from the list, or empty for none of these.
-    pick: String,
-}
-
 // POST /places/{id}/locate — the match picked (or none), then back to the
 // list.
 pub async fn pick(
@@ -374,24 +193,6 @@ pub async fn pick(
         Ok(true) => Redirect::to(&page_url(id)).into_response(),
         Ok(false) => gone(&content),
         Err(err) => unavailable(&content, &err),
-    }
-}
-
-// A point on OpenStreetMap's own map, marked.
-fn osm(lat: f64, lon: f64) -> String {
-    format!("https://www.openstreetmap.org/?mlat={lat}&mlon={lon}#map=17/{lat}/{lon}")
-}
-
-// The geocoded data's credit, as its licence asks wherever it's shown.
-fn credit() -> Markup {
-    html! {
-        p data-credit {
-            small {
-                "Addresses located with Nominatim. Data © "
-                a href="https://www.openstreetmap.org/copyright" { "OpenStreetMap contributors" }
-                ", ODbL."
-            }
-        }
     }
 }
 
@@ -470,12 +271,8 @@ pub async fn delete(
     content: SiteContent,
     Path(id): Path<i64>,
 ) -> Response {
-    let deleted = sqlx::query("DELETE FROM places WHERE id = ?")
-        .bind(id)
-        .execute(&pool)
-        .await;
-    match deleted {
-        Ok(_) => Redirect::to("/places").into_response(),
+    match remove(&pool, id).await {
+        Ok(()) => Redirect::to("/places").into_response(),
         Err(err) => unavailable(&content, &err),
     }
 }
@@ -549,84 +346,6 @@ async fn places_page(
         }
     };
     (status, Html(page("Places", &body, content))).into_response()
-}
-
-fn edit_page(
-    content: &SiteContent,
-    id: i64,
-    draft: &Draft,
-    all_kinds: &[Kind],
-    problem: Option<Refusal>,
-    status: StatusCode,
-) -> Response {
-    let action = |verb: &str| format!("/places/{id}/{verb}");
-    let new_refused = problem.filter(|p| p.field == "new_kind");
-    let body = html! {
-        h1 { "Edit place" }
-        form method="post" action=(action("edit")) {
-            (fields("Name", draft, problem, new_refused.is_none()))
-            // What kinds of place it is ("supermarket"), so todos at a kind
-            // count here.
-            fieldset {
-                legend { "Kinds (optional)" }
-                @for kind in all_kinds {
-                    @let input = format!("kind-{}", kind.id);
-                    div {
-                        input type="checkbox" id=(input) name="kinds" value=(kind.id)
-                            checked[draft.kinds.contains(&kind.id)];
-                        label for=(input) { (kind.name) }
-                    }
-                }
-                @if let Some(problem) = new_refused {
-                    div id="new_kind-error" role="alert" { ul { li { (problem.message) } } }
-                }
-                label for="new_kind" { "New kind" }
-                input id="new_kind" name="new_kind" value=(draft.new_kind) autocomplete="off"
-                    placeholder="supermarket"
-                    autofocus[new_refused.is_some()]
-                    aria-invalid=[new_refused.map(|_| "true")]
-                    aria-describedby=[new_refused.map(|_| "new_kind-error")];
-            }
-            button { "Save" }
-            " "
-            a href=(format!("/places/{id}")) { "Cancel" }
-        }
-        form method="post" action=(action("delete")) {
-            button aria-describedby="delete-note" { "Delete this place" }
-            " "
-            span id="delete-note" { "Its todos stay, without a place." }
-        }
-    };
-    let title = match draft.name.trim() {
-        "" => "Edit place".to_owned(),
-        name => format!("Edit: {name}"),
-    };
-    (status, Html(page(&title, &body, content))).into_response()
-}
-
-// The name and address inputs, a refusal's field marked, described and
-// focused (otherwise, when focusing, the name).
-fn fields(name_label: &str, draft: &Draft, problem: Option<Refusal>, focus: bool) -> Markup {
-    let refused = |field: &str| problem.filter(|p| p.field == field).map(|p| p.field);
-    let focused = |field: &str| focus && problem.map_or("name", |p| p.field) == field;
-    html! {
-        // A new kind's is shown at its own field, in the kinds fieldset.
-        @if let Some(problem) = problem.filter(|p| p.field != "new_kind") {
-            div id=(format!("{}-error", problem.field)) role="alert" {
-                ul { li { (problem.message) } }
-            }
-        }
-        label for="name" { (name_label) }
-        input id="name" name="name" value=(draft.name) required autocomplete="off"
-            autofocus[focused("name")]
-            aria-invalid=[refused("name").map(|_| "true")]
-            aria-describedby=[refused("name").map(|f| format!("{f}-error"))];
-        label for="address" { "Address (optional)" }
-        input id="address" name="address" value=(draft.address) autocomplete="street-address"
-            autofocus[focused("address")]
-            aria-invalid=[refused("address").map(|_| "true")]
-            aria-describedby=[refused("address").map(|f| format!("{f}-error"))];
-    }
 }
 
 fn gone(content: &SiteContent) -> Response {
