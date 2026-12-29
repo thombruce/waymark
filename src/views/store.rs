@@ -83,6 +83,7 @@ pub(super) async fn all(pool: &Pool) -> Result<Vec<(View, Vec<String>)>, Error> 
 pub(super) async fn insert(pool: &Pool, checked: &Checked) -> Result<i64, Error> {
     let mut conn = pool.get().await?;
     conn.transaction(async |conn| {
+        crate::db::write_lock(conn).await?;
         let id: i64 = diesel::insert_into(views::table)
             .values((
                 views::name.eq(&checked.name),
@@ -102,6 +103,7 @@ pub(super) async fn insert(pool: &Pool, checked: &Checked) -> Result<i64, Error>
 pub(super) async fn update(pool: &Pool, id: i64, checked: &Checked) -> Result<bool, Error> {
     let mut conn = pool.get().await?;
     conn.transaction(async |conn| {
+        crate::db::write_lock(conn).await?;
         let saved = diesel::update(views::table.find(id))
             .set((
                 views::name.eq(&checked.name),

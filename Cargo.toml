@@ -18,6 +18,8 @@ sherwood = "0.11"
 diesel = { version = "2.4.1", default-features = false, features = ["postgres_backend", "time", "32-column-tables"] }
 diesel-async = { version = "0.10.1", features = ["postgres", "deadpool", "async-connection-wrapper", "migrations"] }
 diesel_migrations = "2.4.0"
+# The pool's timeouts need its Tokio runtime (diesel-async enables none).
+deadpool = { version = "0.13", default-features = false, features = ["rt_tokio_1"] }
 # Due dates; already in the tree (via ratatui).
 time = { version = "0.3.55", default-features = false, features = ["std"] }
 tokio = { version = "1.53.1", features = ["full"] }

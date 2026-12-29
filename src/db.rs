@@ -1,12 +1,14 @@
 // The database: Postgres through Diesel (async, a deadpool pool), its
 // migrations (embedded, run on start), and the one error stores return.
 use std::fmt;
+use std::time::Duration;
 
 use diesel::result::{DatabaseErrorKind, Error as QueryError};
 use diesel_async::AsyncPgConnection;
 use diesel_async::async_connection_wrapper::AsyncConnectionWrapper;
 use diesel_async::pooled_connection::AsyncDieselConnectionManager;
 use diesel_async::pooled_connection::deadpool::{self, PoolError};
+use diesel_async::{AsyncConnection, RunQueryDsl};
 use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
 
 pub type Pool = deadpool::Pool<AsyncPgConnection>;
@@ -14,11 +16,36 @@ pub type Conn = AsyncPgConnection;
 
 const MIGRATIONS: EmbeddedMigrations = embed_migrations!();
 
-// A pool for `url`, its database brought up to date first.
+// A pool for `url`, its database brought up to date first. A request
+// waits at most a few seconds for a connection (deadpool's default is
+// forever), so a busy pool answers with an error rather than hanging.
 pub async fn connect(url: &str) -> Result<Pool, Box<dyn std::error::Error + Send + Sync>> {
     migrate(url).await?;
     let manager = AsyncDieselConnectionManager::<AsyncPgConnection>::new(url);
-    Ok(Pool::builder(manager).build()?)
+    let timeout = Some(Duration::from_secs(5));
+    Ok(Pool::builder(manager)
+        .wait_timeout(timeout)
+        .create_timeout(timeout)
+        .runtime(::deadpool::Runtime::Tokio1)
+        .build()?)
+}
+
+// Writes go one at a time, as they did on SQLite (`BEGIN IMMEDIATE`):
+// each transaction that reads and then writes takes this lock first, held
+// until it ends. So positions don't tie, moves and tags can't deadlock, and
+// each statement after it sees every earlier write (a repeating todo's
+// next copy, say). Single-statement writes don't need it.
+// ponytail: one lock for everything; a key per account once there are
+// accounts, so one account's writes don't wait on another's.
+pub async fn write_lock<C: AsyncConnection<Backend = diesel::pg::Pg>>(
+    conn: &mut C,
+) -> diesel::QueryResult<()> {
+    const KEY: i64 = 0x0077_6179_6d61_726b; // "waymark"
+    diesel::sql_query("SELECT pg_advisory_xact_lock($1)")
+        .bind::<diesel::sql_types::BigInt, _>(KEY)
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 // Diesel's migrations are synchronous: run on a blocking thread, over a
@@ -26,8 +53,8 @@ pub async fn connect(url: &str) -> Result<Pool, Box<dyn std::error::Error + Send
 pub async fn migrate(url: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let url = url.to_owned();
     tokio::task::spawn_blocking(move || {
-        use diesel::Connection;
-        let mut conn = AsyncConnectionWrapper::<AsyncPgConnection>::establish(&url)?;
+        let mut conn =
+            <AsyncConnectionWrapper<AsyncPgConnection> as diesel::Connection>::establish(&url)?;
         conn.run_pending_migrations(MIGRATIONS)?;
         Ok(())
     })

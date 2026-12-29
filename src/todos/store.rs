@@ -167,16 +167,15 @@ pub(crate) use {column, effective, is_history, list_order, under_history};
 // Renumber one set of siblings (the list's todos, or one todo's
 // sub-tasks): the ids given first, in that order, then any the page didn't
 // know of (added elsewhere since), in their current order. Unknown and
-// repeated ids, and ids from another set, are ignored. The siblings are
-// locked first, so overlapping reorders wait rather than interleave.
+// repeated ids, and ids from another set, are ignored.
 pub(super) async fn set_order(pool: &Pool, parent: Option<i64>, ids: &[i64]) -> Result<(), Error> {
     let mut conn = pool.get().await?;
     conn.transaction(async |conn| {
+        crate::db::write_lock(conn).await?;
         let current: Vec<i64> = todos::table
             .filter(todos::parent_id.is_not_distinct_from(parent))
             .order((todos::position, todos::id))
             .select(todos::id)
-            .for_update()
             .load(conn)
             .await?;
         let known: HashSet<i64> = current.iter().copied().collect();
@@ -206,8 +205,9 @@ pub async fn insert(pool: &Pool, title: &str, due: Option<Date>) -> Result<i64, 
     insert_tagged(pool, title, due, &[]).await
 }
 
-// The next position at the end of a set of siblings (any: positions only
-// rank siblings, and a tie, from two adds at once, falls back to ids).
+// The next position, past every todo's (positions only rank siblings, so
+// any number past them all will do). Under the write lock, so two adds
+// can't take the same one: a tie would stop ↑/↓, which compare positions.
 async fn next_position(conn: &mut Conn) -> QueryResult<i64> {
     let last: Option<i64> = todos::table
         .select(max(todos::position))
@@ -225,6 +225,7 @@ pub async fn insert_tagged(
 ) -> Result<i64, Error> {
     let mut conn = pool.get().await?;
     conn.transaction(async |conn| {
+        crate::db::write_lock(conn).await?;
         let position = next_position(conn).await?;
         let id: i64 = diesel::insert_into(todos::table)
             .values((
@@ -249,8 +250,7 @@ pub async fn insert_subtask(pool: &Pool, parent: i64, title: &str) -> Result<Opt
 }
 
 // A sub-task with these tags, together; None if there's no such todo to
-// add to. The parent is locked (as its foreign key would) so it can't go
-// between the check and the insert.
+// add to.
 pub async fn insert_subtask_tagged(
     pool: &Pool,
     parent: i64,
@@ -259,11 +259,11 @@ pub async fn insert_subtask_tagged(
 ) -> Result<Option<i64>, Error> {
     let mut conn = pool.get().await?;
     conn.transaction(async |conn| {
+        crate::db::write_lock(conn).await?;
         let found: Option<i64> = todos::table
             .find(parent)
             .filter(todos::parent_id.is_null())
             .select(todos::id)
-            .for_key_share()
             .first(conn)
             .await
             .optional()?;
@@ -325,6 +325,7 @@ pub async fn update(
     let mut conn = pool.get().await?;
     // The todo and its tags together.
     conn.transaction(async |conn| {
+        crate::db::write_lock(conn).await?;
         let saved = diesel::update(todos::table.find(id))
             .set((
                 todos::title.eq(title),
@@ -361,8 +362,10 @@ pub async fn set_due(pool: &Pool, id: i64, due: Option<Date>) -> Result<bool, Er
 // copy, in the same transaction.
 pub async fn set_done(pool: &Pool, id: i64, done: bool) -> Result<Option<Todo>, Error> {
     let today = dates::today();
+    // Its connection back to the pool before `find` takes one.
     let mut conn = pool.get().await?;
     conn.transaction(async |conn| {
+        crate::db::write_lock(conn).await?;
         // History stays done: unticking it would open a second copy.
         let target = todos::table
             .filter(todos::id.eq(id))
@@ -385,6 +388,7 @@ pub async fn set_done(pool: &Pool, id: i64, done: bool) -> Result<Option<Todo>, 
         QueryResult::Ok(())
     })
     .await?;
+    drop(conn);
     find(pool, id).await
 }
 
@@ -393,12 +397,12 @@ pub async fn toggle_done(pool: &Pool, id: i64) -> Result<bool, Error> {
     let today = dates::today();
     let mut conn = pool.get().await?;
     conn.transaction(async |conn| {
+        crate::db::write_lock(conn).await?;
         // History stays done (nothing to toggle).
         let was: Option<bool> = todos::table
             .filter(todos::id.eq(id))
             .filter(not(is_history!(own)))
             .select(todos::done)
-            .for_update()
             .first(conn)
             .await
             .optional()?;
@@ -592,8 +596,7 @@ pub async fn remove(pool: &Pool, id: i64) -> Result<(), Error> {
 
 // Swap positions with the todo just above or below (among its siblings), in
 // one transaction, and say whether it moved: at either end (or for a todo
-// that's gone) it doesn't. Both rows are locked, so an overlapping move
-// waits rather than swapping from stale positions.
+// that's gone) it doesn't.
 pub async fn swap_with_neighbour(
     pool: &Pool,
     id: i64,
@@ -601,10 +604,10 @@ pub async fn swap_with_neighbour(
 ) -> Result<bool, Error> {
     let mut conn = pool.get().await?;
     conn.transaction(async |conn| {
+        crate::db::write_lock(conn).await?;
         let found: Option<(i64, Option<i64>)> = todos::table
             .find(id)
             .select((todos::position, todos::parent_id))
-            .for_update()
             .first(conn)
             .await
             .optional()?;
@@ -621,7 +624,6 @@ pub async fn swap_with_neighbour(
                 siblings
                     .filter(todos::position.lt(position))
                     .order((todos::position.desc(), todos::id.desc()))
-                    .for_update()
                     .first(conn)
                     .await
             }
@@ -629,7 +631,6 @@ pub async fn swap_with_neighbour(
                 siblings
                     .filter(todos::position.gt(position))
                     .order((todos::position, todos::id))
-                    .for_update()
                     .first(conn)
                     .await
             }

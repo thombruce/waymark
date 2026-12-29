@@ -611,13 +611,13 @@ async fn sub_tasks_take_their_parents_date_and_place() -> TestResult {
     app.clone()
         .oneshot(post("/todos/2/edit", "title=Milk&due=&place=", false)?)
         .await?;
-    // None of its own.
+    // None of its own (and still there).
     let own = crate::testing::count(
         &pool,
-        "SELECT COUNT(*) FROM todos WHERE id = 2 AND place_id IS NOT NULL",
+        "SELECT COUNT(*) FROM todos WHERE id = 2 AND place_id IS NULL",
     )
     .await?;
-    assert_eq!(own, 0);
+    assert_eq!(own, 1);
     // The places page lists it at the parent's place, labelled.
     let page = body_string(app.clone().oneshot(get("/places")?).await?).await?;
     assert!(page.contains(">Milk (Groceries)</a>"), "{page}");
@@ -1265,4 +1265,68 @@ fn titles_are_trimmed_and_bounded() {
         Ok("Milk and eggs")
     );
     assert!(validate("\u{1b}[31mMilk").is_err());
+}
+
+// Writes at once go one at a time (the write lock): adds take distinct
+// positions, tags in either order and neighbours' moves don't deadlock,
+// and a tick racing an untick of a repeating todo leaves one open copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn writes_at_once_go_one_at_a_time() -> TestResult {
+    use crate::todos::{Direction, insert, insert_tagged, set_done, swap_with_neighbour};
+    let pool = crate::testing::database().await?;
+    let mut adds = tokio::task::JoinSet::new();
+    for n in 0..20 {
+        let pool = pool.clone();
+        adds.spawn(async move { insert(&pool, &format!("Todo {n}"), None).await });
+    }
+    while let Some(add) = adds.join_next().await {
+        add??;
+    }
+    let positions =
+        crate::testing::count(&pool, "SELECT COUNT(DISTINCT position) FROM todos").await?;
+    assert_eq!(positions, 20);
+
+    let (forwards, backwards) = (
+        ["a".to_owned(), "b".to_owned()],
+        ["b".to_owned(), "a".to_owned()],
+    );
+    for _ in 0..10 {
+        let (ab, ba) = tokio::join!(
+            insert_tagged(&pool, "AB", None, &forwards),
+            insert_tagged(&pool, "BA", None, &backwards),
+        );
+        ab?;
+        ba?;
+        // Todos 1 and 2 are neighbours: 1 down and 2 up at once.
+        let (down, up) = tokio::join!(
+            swap_with_neighbour(&pool, 1, Direction::Down),
+            swap_with_neighbour(&pool, 2, Direction::Up),
+        );
+        down?;
+        up?;
+    }
+
+    for round in 0..10 {
+        let id = insert(&pool, &format!("Water plants {round}"), None).await?;
+        crate::testing::exec(
+            &pool,
+            &format!(
+                "UPDATE todos SET repeat_every = 1, repeat_unit = 'week', repeat_from = 'done'
+                 WHERE id = {id}"
+            ),
+        )
+        .await?;
+        let (tick, untick) = tokio::join!(set_done(&pool, id, true), set_done(&pool, id, false));
+        tick?;
+        untick?;
+        let open = crate::testing::count(
+            &pool,
+            &format!(
+                "SELECT COUNT(*) FROM todos WHERE (id = {id} OR series_id = {id}) AND NOT done"
+            ),
+        )
+        .await?;
+        assert_eq!(open, 1, "round {round}");
+    }
+    Ok(())
 }

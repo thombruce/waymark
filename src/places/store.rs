@@ -82,6 +82,7 @@ pub(super) async fn update(
 ) -> Result<Option<bool>, Error> {
     let mut conn = pool.get().await?;
     conn.transaction(async |conn| {
+        crate::db::write_lock(conn).await?;
         let same_address = places::address.is_not_distinct_from(address);
         let lat: Option<Option<f64>> = diesel::update(places::table.find(id))
             .set((

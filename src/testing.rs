@@ -34,7 +34,13 @@ pub async fn database() -> Result<Pool, BoxError> {
         .get_or_try_init(|| async {
             let url = std::env::var("DATABASE_URL")
                 .map_err(|_| "set DATABASE_URL to a Postgres database (see the README)")?;
-            let (server, _) = url
+            // Its server, and any parameters (`?sslmode=…`) kept.
+            let (path, params) = url
+                .split_once('?')
+                .map_or((url.as_str(), String::new()), |(path, params)| {
+                    (path, format!("?{params}"))
+                });
+            let (server, _) = path
                 .rsplit_once('/')
                 .ok_or("DATABASE_URL names no database")?;
             let mut admin = AsyncPgConnection::establish(&url).await?;
@@ -46,7 +52,7 @@ pub async fn database() -> Result<Pool, BoxError> {
             if exists == 0 {
                 admin.batch_execute("CREATE DATABASE waymark_test").await?;
             }
-            let test_db = format!("{server}/waymark_test");
+            let test_db = format!("{server}/waymark_test{params}");
             let mut conn = AsyncPgConnection::establish(&test_db).await?;
             // citext in public, so every schema sees it (the migration's
             // CREATE EXTENSION IF NOT EXISTS then does nothing).
@@ -68,8 +74,9 @@ pub async fn database() -> Result<Pool, BoxError> {
     let mut conn = AsyncPgConnection::establish(test_db).await?;
     conn.batch_execute(&format!("CREATE SCHEMA {schema}"))
         .await?;
+    let join = if test_db.contains('?') { '&' } else { '?' };
     db::connect(&format!(
-        "{test_db}?options=-csearch_path%3D{schema}%2Cpublic"
+        "{test_db}{join}options=-csearch_path%3D{schema}%2Cpublic"
     ))
     .await
 }
