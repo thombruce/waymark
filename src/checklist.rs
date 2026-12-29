@@ -28,7 +28,7 @@ pub fn section(content: &SiteContent, tick: &str, todos: &[Todo]) -> Markup {
             hx-swap="innerHTML" hx-sync="this:queue all"
             // An object literal: htmx wraps anything else in braces.
             hx-vals="js:{todo: event.target.dataset.todo, done: event.target.checked ? 'on' : ''}" {
-            (contents(content, tick, todos))
+            (contents(content, tick, todos, None))
         }
     }
 }
@@ -37,7 +37,9 @@ pub fn section(content: &SiteContent, tick: &str, todos: &[Todo]) -> Markup {
 // sub-tasks that are here too (a sub-task here whose todo isn't stands on
 // its own, labelled with it). Open ones first, done ones sinking, at each
 // level.
-pub fn contents(content: &SiteContent, tick: &str, todos: &[Todo]) -> Markup {
+// `focus`: the todo whose checkbox takes the cursor (where a tick took one
+// away, in a view hiding done ones).
+pub fn contents(content: &SiteContent, tick: &str, todos: &[Todo], focus: Option<i64>) -> Markup {
     let today = crate::dates::today();
     let here: HashSet<i64> = todos.iter().map(|t| t.id).collect();
     let top = sinking(
@@ -53,7 +55,7 @@ pub fn contents(content: &SiteContent, tick: &str, todos: &[Todo]) -> Markup {
             ul {
                 @for todo in top {
                     @let subs = sinking(todos.iter().filter(|t| t.parent_id == Some(todo.id)).collect());
-                    (row(content, tick, todo, &subs, false, today))
+                    (row(content, tick, todo, &subs, false, focus, today))
                 }
             }
         }
@@ -75,6 +77,7 @@ fn row(
     todo: &Todo,
     subs: &[&Todo],
     nested: bool,
+    focus: Option<i64>,
     today: Date,
 ) -> Markup {
     let checkbox = format!("here-done-{}", todo.id);
@@ -101,9 +104,11 @@ fn row(
             // Without JS, this form posts the tick; with it, the checklist
             // does (`section#here`), from the checkbox's change.
             form method="post" action=(tick) {
-                input type="hidden" name="todo" value=(todo.id);
+                // The checkbox first: Drizzle's checklist shape.
                 input type="checkbox" id=(checkbox) name="done" checked[todo.done]
-                    data-todo=(todo.id) autocomplete="off" aria-describedby=[described];
+                    data-todo=(todo.id) autocomplete="off" autofocus[focus == Some(todo.id)]
+                    aria-describedby=[described];
+                input type="hidden" name="todo" value=(todo.id);
                 noscript { button aria-label=(format!("Save: {title}")) { "Save" } }
             }
             label for=(checkbox) { (title) }
@@ -118,7 +123,7 @@ fn row(
             }
             @if !subs.is_empty() {
                 ul {
-                    @for sub in subs { (row(content, tick, sub, &[], true, today)) }
+                    @for sub in subs { (row(content, tick, sub, &[], true, focus, today)) }
                 }
             }
         }
@@ -134,13 +139,39 @@ pub struct Tick {
     done: Option<String>,
 }
 
+impl Tick {
+    // The todo ticked, if it's a todo's id.
+    pub fn todo(&self) -> Option<i64> {
+        self.todo.trim().parse().ok()
+    }
+}
+
 // Tick (or untick) it; not a todo's id ticks nothing.
 pub async fn apply(pool: &SqlitePool, tick: &Tick) -> Result<(), sqlx::Error> {
-    if let Ok(todo) = tick.todo.trim().parse::<i64>() {
+    if let Some(todo) = tick.todo() {
         let done = tick.done.as_ref().is_some_and(|d| !d.is_empty());
         todos::set_done(pool, todo, done).await?;
     }
     Ok(())
+}
+
+// The checklist's page gone (a view deleted elsewhere): for htmx, said in
+// the status line with a way back, the checklist kept; else a page saying
+// so.
+pub fn gone(hx: &Htmx, content: &SiteContent, text: &str, back: (&str, &str)) -> Response {
+    let (href, label) = back;
+    let note = html! { (text) " " a href=(href) { (label) } };
+    if hx.fragment() {
+        (
+            StatusCode::NOT_FOUND,
+            [("hx-retarget", "#here-status"), ("hx-reswap", "innerHTML")],
+            Html(note.into_string()),
+        )
+            .into_response()
+    } else {
+        let body = html! { h1 { "Waymark" } p role="alert" { (note) } };
+        (StatusCode::NOT_FOUND, Html(page("Waymark", &body, content))).into_response()
+    }
 }
 
 // A failed tick: for htmx, the message in the status line, the checklist

@@ -248,7 +248,10 @@ pub async fn tick(
     // Only on a tag that exists, by its stored name.
     let (id, name) = match find(&pool, &name).await {
         Ok(Some(found)) => found,
-        Ok(None) => return gone(&content),
+        Ok(None) => {
+            let back = ("/todos", "Back to the list");
+            return checklist::gone(&hx, &content, "There's no such tag.", back);
+        }
         Err(err) => return checklist::failed(&hx, &content, &err),
     };
     if let Err(err) = checklist::apply(&pool, &form).await {
@@ -260,7 +263,7 @@ pub async fn tick(
     match todos::tagged(&pool, id).await {
         Ok(todos) => {
             let url = format!("{}/tick", page_url(&name));
-            Html(checklist::contents(&content, &url, &todos).into_string()).into_response()
+            Html(checklist::contents(&content, &url, &todos, None).into_string()).into_response()
         }
         Err(err) => checklist::failed(&hx, &content, &err),
     }
