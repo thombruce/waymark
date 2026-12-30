@@ -3,6 +3,7 @@
 mod auth;
 mod html;
 mod model;
+mod sessions;
 mod store;
 mod web;
 
@@ -12,6 +13,7 @@ pub mod cli;
 mod tests;
 
 pub use auth::layer;
+pub use sessions::Sessions;
 #[cfg(test)]
 pub use store::insert;
 pub use store::session_store;

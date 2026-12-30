@@ -12,7 +12,6 @@ use axum::routing::{MethodRouter, get, post};
 use include_dir::{Dir, include_dir};
 use sherwood::{Action, Site};
 use tower_sessions::ExpiredDeletion;
-use tower_sessions_sqlx_store::PostgresStore;
 
 use crate::db::Pool;
 
@@ -41,7 +40,7 @@ static ASSETS: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets");
 fn site(
     pool: Pool,
     geocoder: Option<places::geocode::Geocoder>,
-    sessions: PostgresStore,
+    sessions: accounts::Sessions,
 ) -> Site<Pool> {
     let auth = accounts::layer(pool.clone(), sessions);
     Site::with_state(&CONTENT, pool)
@@ -163,21 +162,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             eprintln!("waymark: locating places is off: {err}{cause}");
         })
         .ok();
-    let pool = db::connect(&url).await?;
     // `waymark add-user NAME` / `set-password NAME`: sign-up is closed.
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if let [command, name] = args.as_slice()
-        && accounts::cli::COMMANDS.contains(&command.as_str())
-    {
+    let command = match args.as_slice() {
+        [] => None,
+        [command, name] if accounts::cli::COMMANDS.contains(&command.as_str()) => {
+            Some((command, name))
+        }
+        _ => return Err(accounts::cli::USAGE.into()),
+    };
+    let pool = db::connect(&url).await?;
+    if let Some((command, name)) = command {
         let mut password = String::new();
         std::io::stdin().read_line(&mut password)?;
         let password = password.trim_end_matches(['\n', '\r']);
         let said = accounts::cli::run(&pool, command, name, password).await?;
         println!("{said}");
         return Ok(());
-    }
-    if !args.is_empty() {
-        return Err(accounts::cli::USAGE.into());
     }
     // Sessions past their expiry, swept hourly; a failed sweep is logged
     // and the next tried (they're never honoured once expired either way).

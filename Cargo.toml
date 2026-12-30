@@ -23,6 +23,9 @@ password-auth = "2"
 # A digest of the password hash, for sessions to hold (not the hash).
 sha2 = "0.10"
 tower-sessions = "0.15"
+# For the sessions' store (its save: update only), encoded as the store does.
+async-trait = "0.1"
+rmp-serde = "1"
 tower-sessions-sqlx-store = { version = "0.16", default-features = false, features = ["postgres"] }
 # Encoding the login page's `next`.
 form_urlencoded = "1"

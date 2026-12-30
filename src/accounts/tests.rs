@@ -9,6 +9,7 @@ use axum::http::{HeaderValue, StatusCode};
 use tower::ServiceExt; // for `oneshot`
 
 use crate::testing::*;
+use sherwood::testing::BoxError;
 
 fn location(res: &axum::response::Response) -> Option<&str> {
     res.headers().get(LOCATION).and_then(|v| v.to_str().ok())
@@ -275,6 +276,66 @@ async fn an_outage_says_so() -> TestResult {
         assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR, "{uri}");
         let page = body_string(res).await?;
         assert!(page.contains(crate::todos::UNAVAILABLE), "{uri}: {page}");
+    }
+    // For htmx, as the whole page, not inside the row it targeted.
+    let tick = with_cookie(post("/todos/1/done", "done=on", true)?, &cookie);
+    let res = app.oneshot(tick).await?;
+    assert_eq!(
+        res.headers().get("hx-retarget").map(HeaderValue::as_bytes),
+        Some(&b"body"[..])
+    );
+    Ok(())
+}
+
+// A plain post (no htmx) goes back to its `Referer`, if it's this site's.
+#[tokio::test]
+async fn a_signed_out_post_goes_back_to_its_page() -> TestResult {
+    let app = signed_out(database().await?, None).await?;
+    let mut req = post("/todos/1/done", "done=on", false)?;
+    req.headers_mut()
+        .insert("host", HeaderValue::from_static("waymark.test"));
+    req.headers_mut().insert(
+        "referer",
+        HeaderValue::from_static("https://waymark.test/views/3"),
+    );
+    let res = app.oneshot(req).await?;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&res), Some("/login?next=%2Fviews%2F3"));
+    Ok(())
+}
+
+// Logging out ends the session even with other requests on it still going
+// (each saves the session as it ends: an upsert would bring it back).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn logging_out_holds_with_requests_in_flight() -> TestResult {
+    let pool = database().await?;
+    let app = signed_out(pool.clone(), None).await?;
+    for round in 0..5 {
+        let cookie = sign_in(&app, &pool, &format!("ada{round}")).await?;
+        let mut busy = tokio::task::JoinSet::new();
+        for _ in 0..6 {
+            let (app, cookie) = (app.clone(), cookie.clone());
+            busy.spawn(async move {
+                for _ in 0..20 {
+                    let req = with_cookie(get("/style.css")?, &cookie);
+                    app.clone().oneshot(req).await?;
+                }
+                Ok::<_, BoxError>(())
+            });
+        }
+        let res = app
+            .clone()
+            .oneshot(with_cookie(post("/logout", "", false)?, &cookie))
+            .await?;
+        assert_eq!(location(&res), Some("/"));
+        while let Some(done) = busy.join_next().await {
+            done??;
+        }
+        let res = app
+            .clone()
+            .oneshot(with_cookie(get("/todos")?, &cookie))
+            .await?;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER, "round {round}");
     }
     Ok(())
 }

@@ -1,6 +1,8 @@
 // Accounts in the database, and the sessions' store.
 use tower_sessions_sqlx_store::PostgresStore;
 
+use super::sessions::Sessions;
+
 use super::model::User;
 use crate::db::{self, Error, Pool};
 
@@ -65,11 +67,12 @@ pub(super) async fn set_password(
 // schema, which every test would share.
 pub async fn session_store(
     pool: &Pool,
-) -> Result<PostgresStore, Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<Sessions, Box<dyn std::error::Error + Send + Sync>> {
     let schema: String = sqlx::query_scalar!(r#"SELECT current_schema() AS "schema!""#)
         .fetch_one(pool)
         .await?;
-    Ok(PostgresStore::new(pool.clone())
+    let store = PostgresStore::new(pool.clone())
         .with_schema_name(schema)?
-        .with_table_name("sessions")?)
+        .with_table_name("sessions")?;
+    Ok(Sessions::new(store, pool.clone()))
 }

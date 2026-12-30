@@ -4,12 +4,12 @@ use axum::Form;
 use axum::body::HttpBody;
 use axum::extract::{Query, Request};
 use axum::http::header::{HOST, REFERER};
-use axum::http::{HeaderMap, Method, StatusCode};
+use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use maud::{Markup, html};
 use serde::Deserialize;
-use sherwood::{FrameRequest, Htmx, SiteContent, page};
+use sherwood::{FrameRequest, Htmx, Retarget, SiteContent, page};
 use tower_sessions::Session;
 
 use super::auth::AuthSession;
@@ -44,8 +44,7 @@ pub async fn login_form(
 }
 
 // POST /login, then on to `next` (else the list). A new session id every
-// time, even over an existing login (axum-login renews it only from signed
-// out), so a session planted before can't become this one.
+// time, so a session planted before can't become this one.
 pub async fn login(
     content: SiteContent,
     auth: AuthSession,
@@ -61,9 +60,19 @@ pub async fn login(
             let page = page("Log in", &body, &content);
             return (StatusCode::UNPROCESSABLE_ENTITY, Html(page)).into_response();
         }
+        // Too many logins being checked at once: try again shortly.
+        Err(axum_login::Error::Backend(super::auth::Error::Busy)) => {
+            let body = html::login(&username, &creds.next, Some("Busy: try again in a moment."));
+            let page = page("Log in", &body, &content);
+            return (StatusCode::SERVICE_UNAVAILABLE, Html(page)).into_response();
+        }
         Err(err) => return failed(&content, &err),
     };
-    if let Err(err) = session.cycle_id().await {
+    // Over another's login, a new id here (axum-login gives one itself only
+    // from signed out).
+    if auth.user().await.is_some()
+        && let Err(err) = session.cycle_id().await
+    {
         return failed(&content, &err);
     }
     match auth.login(&user).await {
@@ -99,10 +108,10 @@ pub async fn require_user(auth: AuthSession, hx: Htmx, req: Request, next: Next)
     }
     // Back to this page after, for a GET; for a post (a tick, a save), to
     // the page it was posted from, as the post's own URL is POST-only.
-    let back = if req.method() == Method::GET {
+    let back = if req.method() == Method::GET || req.method() == Method::HEAD {
         req.uri().path_and_query().map(|pq| pq.as_str().to_owned())
     } else {
-        came_from(req.headers())
+        came_from(&req)
     };
     let login = back.map_or_else(
         || "/login".to_owned(),
@@ -122,8 +131,17 @@ pub async fn require_user(auth: AuthSession, hx: Htmx, req: Request, next: Next)
 
 // The path of the page a request came from (htmx's `HX-Current-URL`, else
 // `Referer`), if it's on this site.
-fn came_from(headers: &HeaderMap) -> Option<String> {
-    let host = headers.get(HOST)?.to_str().ok()?;
+fn came_from(req: &Request) -> Option<String> {
+    let headers = req.headers();
+    // `Host`, else the URI's authority (HTTP/2 has no `Host`).
+    let host = headers
+        .get(HOST)
+        .and_then(|host| host.to_str().ok())
+        .or_else(|| {
+            req.uri()
+                .authority()
+                .map(axum::http::uri::Authority::as_str)
+        })?;
     let url = headers
         .get("hx-current-url")
         .or_else(|| headers.get(REFERER))?
@@ -137,18 +155,25 @@ fn came_from(headers: &HeaderMap) -> Option<String> {
 // With the database down, the session layer answers first, before any
 // page renders: an empty 500, even for a content page or the stylesheet.
 // This (outside it) puts the message there.
-pub async fn outage(content: SiteContent, req: Request, next: Next) -> Response {
+// For htmx, as the whole page (a fragment's target, a row, would get a
+// page's nav and heading), as Sherwood shows its 404.
+pub async fn outage(content: SiteContent, hx: Htmx, req: Request, next: Next) -> Response {
     let res = next.run(req).await;
-    if res.status() == StatusCode::INTERNAL_SERVER_ERROR
-        && res.body().size_hint().exact() == Some(0)
+    if res.status() != StatusCode::INTERNAL_SERVER_ERROR
+        || res.body().size_hint().exact() != Some(0)
     {
-        return SECTION.message(
-            &content,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            crate::todos::UNAVAILABLE,
-        );
+        return res;
     }
-    res
+    let page = SECTION.message(
+        &content,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        crate::todos::UNAVAILABLE,
+    );
+    if hx.fragment() {
+        (Retarget::new("body", "innerHTML show:window:top"), page).into_response()
+    } else {
+        page
+    }
 }
 
 // The nav's account line: who's signed in and Log out, else Log in.

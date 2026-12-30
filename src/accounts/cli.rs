@@ -14,20 +14,20 @@ pub const USAGE: &str =
 
 // What to say when it's done, or why it isn't.
 pub async fn run(pool: &Pool, command: &str, name: &str, password: &str) -> Result<String, String> {
+    if command == "add-user" {
+        check_username(name)?;
+    }
     check_password(password)?;
     let password = password.to_owned();
     let hash = tokio::task::spawn_blocking(move || password_auth::generate_hash(password))
         .await
         .map_err(|err| err.to_string())?;
     match command {
-        "add-user" => {
-            check_username(name)?;
-            match store::insert(pool, name, &hash).await {
-                Ok(_) => Ok(format!("Added {name}.")),
-                Err(err) if err.is_unique_violation() => Err(format!("{name} is taken.")),
-                Err(err) => Err(err.to_string()),
-            }
-        }
+        "add-user" => match store::insert(pool, name, &hash).await {
+            Ok(_) => Ok(format!("Added {name}.")),
+            Err(err) if err.is_unique_violation() => Err(format!("{name} is taken.")),
+            Err(err) => Err(err.to_string()),
+        },
         "set-password" => match store::set_password(pool, name, &hash).await {
             Ok(true) => Ok(format!("Changed {name}'s password (their sessions end).")),
             Ok(false) => Err(format!("There's no {name}.")),
