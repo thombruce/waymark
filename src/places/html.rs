@@ -26,6 +26,7 @@ pub(super) fn which_one(
     let body = html! {
         h1 { "Which one?" }
         form method="post" action=(locate_url(id)) {
+            input type="hidden" name="address" value=(address);
             fieldset id="which" {
                 legend { "Several places match “" (address) "”. Which is " (name) "?" }
                 @for (n, found) in found.iter().enumerate() {

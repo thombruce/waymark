@@ -24,24 +24,36 @@ pub async fn find(pool: &Pool, id: i64) -> Result<Option<Place>, Error> {
     .await
 }
 
-// False if the place is gone.
+// The point found for `address` (or none), stored only if that's still
+// the place's address: a lookup takes a while, and the address can change
+// meanwhile, when the point is for the old one. Whether it was stored, or
+// None if the place is gone.
 pub(super) async fn set_point(
     pool: &Pool,
     id: i64,
+    address: &str,
     point: Option<(f64, f64)>,
-) -> Result<bool, Error> {
+) -> Result<Option<bool>, Error> {
     let mut tx = pool.begin().await?;
     db::write_lock(&mut tx).await?;
     let saved = sqlx::query!(
-        "UPDATE places SET lat = $1, lon = $2 WHERE id = $3",
+        "UPDATE places SET lat = $1, lon = $2 WHERE id = $3 AND address = $4",
         point.map(|(lat, _)| lat),
         point.map(|(_, lon)| lon),
-        id
+        id,
+        address
     )
     .execute(&mut *tx)
     .await?;
+    let found = saved.rows_affected() > 0
+        || sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM places WHERE id = $1) AS "exists!""#,
+            id
+        )
+        .fetch_one(&mut *tx)
+        .await?;
     tx.commit().await?;
-    Ok(saved.rows_affected() > 0)
+    Ok(found.then_some(saved.rows_affected() > 0))
 }
 
 // A new place; its id.

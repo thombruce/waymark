@@ -159,7 +159,7 @@ pub async fn locate(
         }
     };
     match found.as_slice() {
-        [one] => match set_point(&pool, id, Some((one.lat, one.lon))).await {
+        [one] => match set_point(&pool, id, address, Some((one.lat, one.lon))).await {
             Ok(_) => Redirect::to(&page_url(id)).into_response(),
             Err(err) => unavailable(&content, &err),
         },
@@ -186,9 +186,11 @@ pub async fn pick(
         };
         Some(point)
     };
-    match set_point(&pool, id, point).await {
-        Ok(true) => Redirect::to(&page_url(id)).into_response(),
-        Ok(false) => gone(&content),
+    // Stored, or not as its address has changed since (saving that looked
+    // it up again): either way, its page.
+    match set_point(&pool, id, &pick.address, point).await {
+        Ok(Some(_)) => Redirect::to(&page_url(id)).into_response(),
+        Ok(None) => gone(&content),
         Err(err) => unavailable(&content, &err),
     }
 }
