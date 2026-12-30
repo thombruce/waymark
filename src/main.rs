@@ -2,9 +2,8 @@
 //!
 //!   cargo run    # serve on :3000 (and SSH on :2222)
 //!
-//! `$DATABASE_URL` names the Postgres database (`docker compose up -d`
-//! runs one; see the README), migrated on start. Places' addresses are located with
-//! `$WAYMARK_GEOCODER_URL` (default OpenStreetMap's Nominatim), naming
+//! `$DATABASE_URL` names the Postgres database (see the README), migrated
+//! on start. Places' addresses are located with `$WAYMARK_GEOCODER_URL` (default OpenStreetMap's Nominatim), naming
 //! `$WAYMARK_CONTACT` (an email or URL) in its User-Agent when set.
 
 use axum::Extension;

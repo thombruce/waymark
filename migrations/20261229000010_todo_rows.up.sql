@@ -16,7 +16,7 @@ SELECT t.id, t.title, t.done, t.done_on, t.due, t.position,
         ELSE t.kind_id END AS effective_kind_id,
     pp.name::text AS parent_place, pk.name::text AS parent_kind,
     t.repeat_every, t.repeat_unit, t.repeat_from, t.series_id,
-    (SELECT string_agg(g.name::text, ' ') FROM todo_tags tt JOIN tags g ON g.id = tt.tag_id
+    (SELECT string_agg(g.name::text, ' ' ORDER BY tt.tag_id) FROM todo_tags tt JOIN tags g ON g.id = tt.tag_id
      WHERE tt.todo_id = t.id) AS tags,
     pt.id IS NOT NULL AND is_history(pt) AS under_history,
     NOT is_history(t) AND NOT (pt.id IS NOT NULL AND is_history(pt)) AS current,

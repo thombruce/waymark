@@ -3,7 +3,7 @@
 Todos that know where and when, built on [Sherwood](https://github.com/thombruce/sherwood) and served as HTML over HTTP and as a terminal UI over SSH: a list, a calendar, a grocery list, and a map you can scrub through time.
 
 ```sh
-export DATABASE_URL=postgres://…/waymark    # any Postgres 17 you can reach
+export DATABASE_URL=postgres://…/waymark    # any Postgres 14 or later you can reach
 cargo install sqlx-cli --no-default-features --features postgres,rustls
 sqlx migrate run        # before the first build, and after adding a migration
 cargo run               # http://localhost:3000, ssh -p 2222 localhost

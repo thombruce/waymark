@@ -1,3 +1,4 @@
+-- Which kinds each place is.
 CREATE TABLE place_kinds (
     place_id BIGINT NOT NULL REFERENCES places (id) ON DELETE CASCADE,
     kind_id BIGINT NOT NULL REFERENCES kinds (id) ON DELETE CASCADE,

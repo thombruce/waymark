@@ -26,8 +26,8 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 // databases aren't (a second or so each, to drop), so tests run in
 // parallel, each on its own data and ids from 1.
 // ponytail: a run first drops last run's `test_*` schemas, so two runs at
-// once (two worktrees, say) would trip each other; name them per run if
-// that's ever needed.
+// once (two worktrees, say) would trip each other, as would cargo-nextest
+// (a process per test); name them per run if that's ever needed.
 pub async fn database() -> Result<Pool, BoxError> {
     static SETUP: OnceCell<PgConnectOptions> = OnceCell::const_new();
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -54,13 +54,15 @@ pub async fn database() -> Result<Pool, BoxError> {
             sqlx::raw_sql("CREATE EXTENSION IF NOT EXISTS citext SCHEMA public")
                 .execute(&mut conn)
                 .await?;
-            let old: Vec<String> = sqlx::query_scalar(
-                "SELECT nspname::text FROM pg_namespace WHERE nspname LIKE 'test\\_%'",
+            // Quoted by Postgres (`%I`), whatever the names are.
+            let drops: Vec<String> = sqlx::query_scalar(
+                "SELECT format('DROP SCHEMA %I CASCADE', nspname) FROM pg_namespace
+                 WHERE nspname LIKE 'test\\_%'",
             )
             .fetch_all(&mut conn)
             .await?;
-            for name in old {
-                sqlx::raw_sql(AssertSqlSafe(format!("DROP SCHEMA {name} CASCADE")))
+            for drop in drops {
+                sqlx::raw_sql(AssertSqlSafe(drop))
                     .execute(&mut conn)
                     .await?;
             }
