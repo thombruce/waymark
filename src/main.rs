@@ -151,17 +151,6 @@ fn private(route: MethodRouter<Pool>) -> MethodRouter<Pool> {
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let url = std::env::var("DATABASE_URL")
         .map_err(|_| "set DATABASE_URL to a Postgres database (see the README)")?;
-    // A geocoder that can't be built (say, no CA certificates in a slim
-    // container) turns locating places off rather than stopping the app.
-    // (Printed: the tracing subscriber starts in `serve`.)
-    let geocoder = places::geocode::Geocoder::from_env()
-        .inspect_err(|err| {
-            // reqwest's own message ("builder error") hides the cause.
-            let cause = std::error::Error::source(err).map(|cause| format!(": {cause}"));
-            let cause = cause.unwrap_or_default();
-            eprintln!("waymark: locating places is off: {err}{cause}");
-        })
-        .ok();
     // `waymark add-user NAME` / `set-password NAME`: sign-up is closed.
     let args: Vec<String> = std::env::args().skip(1).collect();
     let command = match args.as_slice() {
@@ -180,6 +169,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         println!("{said}");
         return Ok(());
     }
+    // A geocoder that can't be built (say, no CA certificates in a slim
+    // container) turns locating places off rather than stopping the app.
+    // (Printed: the tracing subscriber starts in `serve`.)
+    let geocoder = places::geocode::Geocoder::from_env()
+        .inspect_err(|err| {
+            // reqwest's own message ("builder error") hides the cause.
+            let cause = std::error::Error::source(err).map(|cause| format!(": {cause}"));
+            let cause = cause.unwrap_or_default();
+            eprintln!("waymark: locating places is off: {err}{cause}");
+        })
+        .ok();
     // Sessions past their expiry, swept hourly; a failed sweep is logged
     // and the next tried (they're never honoured once expired either way).
     let sessions = accounts::session_store(&pool).await?;

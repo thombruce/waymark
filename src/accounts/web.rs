@@ -68,11 +68,10 @@ pub async fn login(
         }
         Err(err) => return failed(&content, &err),
     };
-    // Over another's login, a new id here (axum-login gives one itself only
-    // from signed out).
-    if auth.user().await.is_some()
-        && let Err(err) = session.cycle_id().await
-    {
+    // Always, though axum-login gives one itself from signed out: it
+    // doesn't over another's login, nor over a session whose account has
+    // gone (no user, but its data kept).
+    if let Err(err) = session.cycle_id().await {
         return failed(&content, &err);
     }
     match auth.login(&user).await {

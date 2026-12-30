@@ -339,3 +339,26 @@ async fn logging_out_holds_with_requests_in_flight() -> TestResult {
     }
     Ok(())
 }
+
+// A login over a session whose account has gone still gets a new id: the
+// old cookie mustn't become the new login's.
+#[tokio::test]
+async fn a_login_over_a_gone_account_gets_a_new_session() -> TestResult {
+    let pool = database().await?;
+    let app = signed_out(pool.clone(), None).await?;
+    let cookie = sign_in(&app, &pool, "ada").await?;
+    exec(&pool, "DELETE FROM users WHERE username = 'ada'").await?;
+    crate::accounts::insert(&pool, "bob", PASSWORD_HASH.as_str()).await?;
+    let login = post("/login", "username=bob&password=correct+horse", false)?;
+    let res = app.clone().oneshot(with_cookie(login, &cookie)).await?;
+    let new = res
+        .headers()
+        .get(SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .ok_or("no cookie")?;
+    assert_ne!(new, cookie.to_str()?);
+    let res = app.oneshot(with_cookie(get("/todos")?, &cookie)).await?;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    Ok(())
+}
