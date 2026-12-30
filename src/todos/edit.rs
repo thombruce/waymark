@@ -473,14 +473,13 @@ fn tags_field(draft: &Draft, problem: Option<Refusal>) -> Markup {
     }
 }
 
-// A todo deleted meanwhile (elsewhere, or over SSH).
-
 const SECTION: Section = Section {
     heading: "Edit todo",
     back: ("/todos", "Back to the list"),
     log: "editing a todo",
 };
 
+// A todo deleted meanwhile (elsewhere, or over SSH).
 fn gone(content: &SiteContent) -> Response {
     SECTION.message(content, StatusCode::NOT_FOUND, "That todo's gone.")
 }
