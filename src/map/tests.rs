@@ -109,8 +109,9 @@ async fn the_map_shows_a_days_todos_by_place() -> TestResult {
         "{page}"
     );
 
-    // A failed read answers in #map-day, so a step's swap shows it.
-    pool.close().await;
+    // A failed read answers in #map-day, so a step's swap shows it. (The
+    // map's view gone, not the whole database: sessions need that.)
+    crate::testing::exec(&pool, "DROP VIEW todo_rows").await?;
     let res = app.oneshot(get("/map")?).await?;
     assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let page = body_string(res).await?;

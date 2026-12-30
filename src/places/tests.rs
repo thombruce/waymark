@@ -8,7 +8,6 @@ use axum::http::header::LOCATION;
 use axum::http::{HeaderValue, StatusCode};
 use tower::ServiceExt; // for `oneshot`
 
-use crate::site;
 use crate::testing::*;
 
 #[tokio::test]
@@ -271,8 +270,7 @@ async fn places_are_located_from_their_addresses() -> TestResult {
 
 #[tokio::test]
 async fn without_a_geocoder_places_stay_off_the_map() -> TestResult {
-    let site = site(database().await?, None);
-    let app = site.router(&site.load()?);
+    let app = crate::testing::app_with(database().await?, None).await?;
     app.clone()
         .oneshot(post("/places", "name=Town&address=Kendal", false)?)
         .await?;
