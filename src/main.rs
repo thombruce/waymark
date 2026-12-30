@@ -42,10 +42,15 @@ fn site(
     sessions: accounts::Sessions,
 ) -> Site<Pool> {
     let auth = accounts::layer(pool.clone(), sessions);
-    Site::with_state(&CONTENT, pool)
+    let site = Site::with_state(&CONTENT, pool)
         .layer(Extension(geocoder))
         .route("/login", get(accounts::login_form).post(accounts::login))
         .route("/logout", post(accounts::logout))
+        .route(
+            "/keys",
+            private(get(accounts::keys::show).post(accounts::keys::link)),
+        )
+        .route("/keys/{id}/delete", private(post(accounts::keys::unlink)))
         // Attempts at a password: 5 a minute per client.
         .rate_limit("/login", 5)
         .frame(accounts::nav)
@@ -97,10 +102,20 @@ fn site(
         .nav("/calendar", "Calendar", 3)
         .nav("/places", "Places", 4)
         .nav("/map", "Map", 5)
-        .nav("/views", "Views", 6)
-        .screen("/calendar", |ctx| calendar::text(ctx.state, ctx.user))
+        .nav("/views", "Views", 6);
+    terminal(site)
+        .assets(&ASSETS)
+        .stylesheet("waymark.css")
+        .htmx()
+        .layer(auth)
+        .layer(axum::middleware::from_fn(accounts::outage))
+}
+
+// Over SSH: the calendar, the map, and the list as a screen, its writes
+// as keys (each for the signed in, by a linked key).
+fn terminal(site: Site<Pool>) -> Site<Pool> {
+    site.screen("/calendar", |ctx| calendar::text(ctx.state, ctx.user))
         .screen("/map", |ctx| map::ssh::text(ctx.state, ctx.user))
-        // Over SSH: the list as a screen, its writes as keys.
         .screen("/todos", |ctx| todos::ssh::text(ctx.state, ctx.user))
         .action(
             "/todos",
@@ -137,11 +152,6 @@ fn site(
             Action::new('j', "down", "Number").signed_in(),
             |ctx, input| todos::ssh::move_by(ctx.state, ctx.user, input, todos::Direction::Down),
         )
-        .assets(&ASSETS)
-        .stylesheet("waymark.css")
-        .htmx()
-        .layer(auth)
-        .layer(axum::middleware::from_fn(accounts::outage))
 }
 
 // A route for the signed in (`accounts::require_user`).

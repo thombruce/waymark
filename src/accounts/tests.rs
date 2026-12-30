@@ -57,6 +57,16 @@ async fn signed_out_pages_go_to_the_login() -> TestResult {
             "{from:?}"
         );
     }
+    // The keys page and its posts too.
+    for req in [
+        get("/keys")?,
+        post("/keys", "key=x", false)?,
+        post("/keys/1/delete", "", false)?,
+    ] {
+        let res = app.clone().oneshot(req).await?;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert!(location(&res).is_some_and(|to| to.starts_with("/login")));
+    }
     let res = app.clone().oneshot(get("/")?).await?;
     assert_eq!(res.status(), StatusCode::OK);
     let page = body_string(res).await?;
@@ -547,5 +557,96 @@ async fn ssh_without_an_account_shows_nothing() -> TestResult {
     }
     let refused = crate::todos::ssh::add(pool, None, "Bread".to_owned()).await?;
     assert!(matches!(refused, sherwood::Outcome::Rejected(_)));
+    Ok(())
+}
+
+// Throwaway public keys (their private halves were deleted).
+const ADA_KEY: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEqVBnoPef6uZ2TDN07MQeehaNnIlnEeIfrK9mdcg38c ada@laptop";
+const BOB_KEY: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK/L5UvcznzqQh8xkabz3TieiweEYbk8Ub6S0Q7rPb66 bob@desk";
+
+fn key_form(key: &str) -> String {
+    form_urlencoded::Serializer::new(String::new())
+        .append_pair("key", key)
+        .finish()
+}
+
+// A key linked on the keys page signs its holder in over SSH, to their own
+// list; one key is one account's; only its account can remove it.
+#[tokio::test]
+async fn linked_keys_sign_in_over_ssh() -> TestResult {
+    let (pool, ada, bob) = ada_and_bob().await?;
+    let send = |app: &Router, req| app.clone().oneshot(req);
+    let who = |key: &str| {
+        let pool = pool.clone();
+        let key = sherwood::SshKey::parse(key);
+        async move { Ok::<_, BoxError>(crate::accounts::ssh_identity(pool, key?).await?) }
+    };
+    assert_eq!(who(ADA_KEY).await?, None, "not linked yet");
+
+    let res = send(&ada, post("/keys", "key=not+a+key", false)?).await?;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        body_string(res)
+            .await?
+            .contains("Paste a line of your .pub file.")
+    );
+    let res = send(&ada, post("/keys", &key_form(ADA_KEY), false)?).await?;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let page = body_string(send(&ada, get("/keys")?).await?).await?;
+    let fingerprint = sherwood::SshKey::parse(ADA_KEY)?.fingerprint().to_owned();
+    assert!(page.contains(&fingerprint), "{page}");
+
+    // Over SSH: her name, her account, her list.
+    let name = who(ADA_KEY).await?;
+    assert_eq!(name.as_deref(), Some("ada"));
+    let owner = crate::accounts::ssh_owner(&pool, name.clone()).await?;
+    assert_eq!(owner, Some(ADA));
+    let list = crate::todos::ssh::text(pool.clone(), name)
+        .await?
+        .to_string();
+    assert!(list.contains("Milk"), "{list}");
+    assert_eq!(who(BOB_KEY).await?, None);
+
+    // bob can't take her key, see it, or remove it.
+    let res = send(&bob, post("/keys", &key_form(ADA_KEY), false)?).await?;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let page = body_string(res).await?;
+    assert!(page.contains("already linked"), "{page}");
+    let page = body_string(send(&bob, get("/keys")?).await?).await?;
+    assert!(
+        page.contains("No keys linked yet."),
+        "his list isn't hers: {page}"
+    );
+    let res = send(&bob, post("/keys/1/delete", "", false)?).await?;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    assert_eq!(who(ADA_KEY).await?.as_deref(), Some("ada"));
+    // His own is his.
+    send(&bob, post("/keys", &key_form(BOB_KEY), false)?).await?;
+    assert_eq!(who(BOB_KEY).await?.as_deref(), Some("bob"));
+
+    // Removed, it signs no one in.
+    let res = send(&ada, post("/keys/1/delete", "", false)?).await?;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(who(ADA_KEY).await?, None);
+    let page = body_string(send(&ada, get("/keys")?).await?).await?;
+    assert!(page.contains("No keys linked yet."), "{page}");
+    Ok(())
+}
+
+// A key too long to sign in with (RSA past 8192 bits, which russh can't
+// verify) is refused at the field, not stored.
+#[tokio::test]
+async fn keys_too_long_to_sign_in_with_are_refused() -> TestResult {
+    // An RSA-16384 key's shape (e = 65537, a made-up 2048-byte modulus).
+    const LONG: &str = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAIAQDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQ==";
+    sherwood::SshKey::parse(LONG)?;
+    let pool = database().await?;
+    let app = app_on(pool.clone()).await?;
+    let res = app.oneshot(post("/keys", &key_form(LONG), false)?).await?;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body_string(res).await?.contains("too long to sign in with"));
+    assert_eq!(count(&pool, "SELECT COUNT(*) FROM ssh_keys").await?, 0);
     Ok(())
 }

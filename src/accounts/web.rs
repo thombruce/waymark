@@ -183,6 +183,7 @@ pub async fn nav(req: FrameRequest<Pool>) -> Option<Markup> {
     Some(html! {
         @if let Some(user) = user {
             "Signed in as " strong { (user.username) } " · "
+            a href="/keys" { "SSH keys" } " · "
             form method="post" action="/logout" { button.button-link { "Log out" } }
         } @else {
             a href="/login" { "Log in" }
