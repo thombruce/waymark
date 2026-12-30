@@ -2,6 +2,7 @@
 // database, requests as a browser sends them, and fixtures.
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use sqlx::postgres::PgConnectOptions;
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
 use tokio::sync::OnceCell;
 
@@ -20,29 +21,22 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 // A fresh, migrated database per test, as a schema of its own in one test
 // database (`waymark_test`, on the server `$DATABASE_URL` names): the
-// pool's connections put the schema first on their search path (the URL's
-// `options`), so the same queries reach it. Schemas are cheap to make and
-// drop where databases aren't (a second or so each, to drop), so tests run
-// in parallel, each on its own data and ids from 1.
+// pool's connections put the schema first on their search path, so the
+// same queries reach it. Schemas are cheap to make and drop where
+// databases aren't (a second or so each, to drop), so tests run in
+// parallel, each on its own data and ids from 1.
 // ponytail: a run first drops last run's `test_*` schemas, so two runs at
-// once would trip each other; name them per run if that's ever needed.
+// once (two worktrees, say) would trip each other; name them per run if
+// that's ever needed.
 pub async fn database() -> Result<Pool, BoxError> {
-    static SETUP: OnceCell<String> = OnceCell::const_new();
+    static SETUP: OnceCell<PgConnectOptions> = OnceCell::const_new();
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let test_db = SETUP
         .get_or_try_init(|| async {
             let url = std::env::var("DATABASE_URL")
                 .map_err(|_| "set DATABASE_URL to a Postgres database (see the README)")?;
-            // Its server, and any parameters (`?sslmode=…`) kept.
-            let (path, params) = url
-                .split_once('?')
-                .map_or((url.as_str(), String::new()), |(path, params)| {
-                    (path, format!("?{params}"))
-                });
-            let (server, _) = path
-                .rsplit_once('/')
-                .ok_or("DATABASE_URL names no database")?;
-            let mut admin = PgConnection::connect(&url).await?;
+            let server: PgConnectOptions = url.parse()?;
+            let mut admin = PgConnection::connect_with(&server).await?;
             let exists: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM pg_database WHERE datname = 'waymark_test'",
             )
@@ -53,8 +47,8 @@ pub async fn database() -> Result<Pool, BoxError> {
                     .execute(&mut admin)
                     .await?;
             }
-            let test_db = format!("{server}/waymark_test{params}");
-            let mut conn = PgConnection::connect(&test_db).await?;
+            let test_db = server.database("waymark_test");
+            let mut conn = PgConnection::connect_with(&test_db).await?;
             // citext in public, so every schema sees it (the migration's
             // CREATE EXTENSION IF NOT EXISTS then does nothing).
             sqlx::raw_sql("CREATE EXTENSION IF NOT EXISTS citext SCHEMA public")
@@ -74,15 +68,14 @@ pub async fn database() -> Result<Pool, BoxError> {
         })
         .await?;
     let schema = format!("test_{}", NEXT.fetch_add(1, Ordering::Relaxed));
-    let mut conn = PgConnection::connect(test_db).await?;
+    let mut conn = PgConnection::connect_with(test_db).await?;
     sqlx::raw_sql(AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
         .execute(&mut conn)
         .await?;
-    let join = if test_db.contains('?') { '&' } else { '?' };
-    Ok(db::connect(&format!(
-        "{test_db}{join}options=-csearch_path%3D{schema}%2Cpublic"
-    ))
-    .await?)
+    let options = test_db
+        .clone()
+        .options([("search_path", format!("{schema},public"))]);
+    Ok(db::connect_with(options).await?)
 }
 
 // Run fixture SQL (statements separated by `;`). The tests' own text, so

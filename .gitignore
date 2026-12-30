@@ -6,6 +6,3 @@
 # SQLite databases from before the move to Postgres
 *.db
 *.db-*
-
-# Local compose tweaks (say, host networking where port forwarding fails)
-compose.override.yaml

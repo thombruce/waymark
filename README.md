@@ -3,8 +3,7 @@
 Todos that know where and when, built on [Sherwood](https://github.com/thombruce/sherwood) and served as HTML over HTTP and as a terminal UI over SSH: a list, a calendar, a grocery list, and a map you can scrub through time.
 
 ```sh
-docker compose up -d    # Postgres
-export DATABASE_URL=postgres://waymark:waymark@localhost:5432/waymark
+export DATABASE_URL=postgres://…/waymark    # any Postgres 17 you can reach
 cargo install sqlx-cli --no-default-features --features postgres,rustls
 sqlx migrate run        # before the first build, and after adding a migration
 cargo run               # http://localhost:3000, ssh -p 2222 localhost
@@ -17,4 +16,4 @@ The list is at `/todos`, a checklist: add (with a due date, if you like), tick o
 
 Over SSH (`ssh -p 2222 localhost`), `t` opens the same list, each todo with its number (`#17`): `a` adds, and `d`, `w`, `x`, `k` and `j` tick off (or un-tick), set or clear the date of, delete, or move up and down the todo whose number you type (`w 17 2026-12-30`). Numbers are ids, never reused, so a screen left open never acts on a different todo than the one shown (one that's gone is refused); `r` refreshes it.
 
-`$DATABASE_URL` names the Postgres database, migrated on start (`compose.yaml` runs Postgres 17 in Docker). `$PORT`, `$SSH_PORT`, `$SSH_HOST_KEY` and `$RUST_LOG` are Sherwood's. There are no accounts yet, so anyone who can reach the server can edit the list: run it locally.
+`$DATABASE_URL` names the Postgres database, migrated on start: a local install, or a hosted one. `$PORT`, `$SSH_PORT`, `$SSH_HOST_KEY` and `$RUST_LOG` are Sherwood's. There are no accounts yet, so anyone who can reach the server can edit the list: run it locally.
