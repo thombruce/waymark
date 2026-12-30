@@ -1,24 +1,29 @@
-// Places in the database.
+// Places in the database, each account's its own.
+use crate::accounts::Owner;
 use crate::db::{self, Error, Pool};
 use crate::places::kinds;
 
 use super::model::Place;
 
 // Every place, by name (citext: ignoring case).
-pub async fn all(pool: &Pool) -> Result<Vec<Place>, Error> {
+pub async fn all(pool: &Pool, owner: Owner) -> Result<Vec<Place>, Error> {
     sqlx::query_as!(
         Place,
-        r#"SELECT id, name::text AS "name!", address, lat, lon FROM places ORDER BY name, id"#
+        r#"SELECT id, name::text AS "name!", address, lat, lon FROM places
+           WHERE user_id = $1 ORDER BY name, id"#,
+        owner.0
     )
     .fetch_all(pool)
     .await
 }
 
-pub async fn find(pool: &Pool, id: i64) -> Result<Option<Place>, Error> {
+pub async fn find(pool: &Pool, owner: Owner, id: i64) -> Result<Option<Place>, Error> {
     sqlx::query_as!(
         Place,
-        r#"SELECT id, name::text AS "name!", address, lat, lon FROM places WHERE id = $1"#,
-        id
+        r#"SELECT id, name::text AS "name!", address, lat, lon FROM places
+           WHERE id = $1 AND user_id = $2"#,
+        id,
+        owner.0
     )
     .fetch_optional(pool)
     .await
@@ -30,6 +35,7 @@ pub async fn find(pool: &Pool, id: i64) -> Result<Option<Place>, Error> {
 // None if the place is gone.
 pub(super) async fn set_point(
     pool: &Pool,
+    owner: Owner,
     id: i64,
     address: &str,
     point: Option<(f64, f64)>,
@@ -37,18 +43,20 @@ pub(super) async fn set_point(
     let mut tx = pool.begin().await?;
     db::write_lock(&mut tx).await?;
     let saved = sqlx::query!(
-        "UPDATE places SET lat = $1, lon = $2 WHERE id = $3 AND address = $4",
+        "UPDATE places SET lat = $1, lon = $2 WHERE id = $3 AND user_id = $4 AND address = $5",
         point.map(|(lat, _)| lat),
         point.map(|(_, lon)| lon),
         id,
+        owner.0,
         address
     )
     .execute(&mut *tx)
     .await?;
     let found = saved.rows_affected() > 0
         || sqlx::query_scalar!(
-            r#"SELECT EXISTS (SELECT 1 FROM places WHERE id = $1) AS "exists!""#,
-            id
+            r#"SELECT EXISTS (SELECT 1 FROM places WHERE id = $1 AND user_id = $2) AS "exists!""#,
+            id,
+            owner.0
         )
         .fetch_one(&mut *tx)
         .await?;
@@ -57,11 +65,17 @@ pub(super) async fn set_point(
 }
 
 // A new place; its id.
-pub(super) async fn insert(pool: &Pool, name: &str, address: Option<&str>) -> Result<i64, Error> {
+pub(super) async fn insert(
+    pool: &Pool,
+    owner: Owner,
+    name: &str,
+    address: Option<&str>,
+) -> Result<i64, Error> {
     let mut tx = pool.begin().await?;
     db::write_lock(&mut tx).await?;
     let id = sqlx::query_scalar!(
-        "INSERT INTO places (name, address) VALUES ($1::text, $2) RETURNING id",
+        "INSERT INTO places (user_id, name, address) VALUES ($1, $2::text, $3) RETURNING id",
+        owner.0,
         name,
         address
     )
@@ -76,6 +90,7 @@ pub(super) async fn insert(pool: &Pool, name: &str, address: Option<&str>) -> Re
 // the row as it was), or None if it's gone.
 pub(super) async fn update(
     pool: &Pool,
+    owner: Owner,
     id: i64,
     name: &str,
     address: Option<&str>,
@@ -88,27 +103,32 @@ pub(super) async fn update(
         "UPDATE places SET name = $1::text, address = $2,
              lat = CASE WHEN address IS NOT DISTINCT FROM $2 THEN lat END,
              lon = CASE WHEN address IS NOT DISTINCT FROM $2 THEN lon END
-         WHERE id = $3 RETURNING lat",
+         WHERE id = $3 AND user_id = $4 RETURNING lat",
         name,
         address,
-        id
+        id,
+        owner.0
     )
     .fetch_optional(&mut *tx)
     .await?;
     let Some(saved) = saved else {
         return Ok(None);
     };
-    kinds::set_for_place(&mut tx, id, kinds, new_kind).await?;
+    kinds::set_for_place(&mut tx, owner, id, kinds, new_kind).await?;
     tx.commit().await?;
     Ok(Some(saved.lat.is_some()))
 }
 
-// Its todos stay, placeless (ON DELETE SET NULL).
-pub(super) async fn remove(pool: &Pool, id: i64) -> Result<(), Error> {
+// Its todos stay, placeless (ON DELETE SET NULL (place_id)).
+pub(super) async fn remove(pool: &Pool, owner: Owner, id: i64) -> Result<(), Error> {
     let mut tx = pool.begin().await?;
     db::write_lock(&mut tx).await?;
-    sqlx::query!("DELETE FROM places WHERE id = $1", id)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query!(
+        "DELETE FROM places WHERE id = $1 AND user_id = $2",
+        id,
+        owner.0
+    )
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await
 }

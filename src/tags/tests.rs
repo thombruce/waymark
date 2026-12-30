@@ -138,7 +138,12 @@ async fn a_tag_has_a_page_of_its_todos() -> TestResult {
 async fn tags_go_with_a_repeating_todo_and_over_ssh() -> TestResult {
     let pool = database().await?;
     let app = app_on(pool.clone()).await?;
-    crate::todos::ssh::add(pool.clone(), "Water the plants +home".to_owned()).await?;
+    crate::todos::ssh::add(
+        pool.clone(),
+        Some("ada".to_owned()),
+        "Water the plants +home".to_owned(),
+    )
+    .await?;
     let form = "title=Water+the+plants&due=&place=&tags=home&repeat_from=done&repeat_every=1&repeat_unit=week";
     app.clone()
         .oneshot(post("/todos/1/edit", form, false)?)
@@ -146,7 +151,7 @@ async fn tags_go_with_a_repeating_todo_and_over_ssh() -> TestResult {
     app.clone()
         .oneshot(post("/todos/1/done", "done=on", false)?)
         .await?;
-    let text = crate::todos::ssh::text(pool).await?;
+    let text = crate::todos::ssh::text(pool, Some("ada".to_owned())).await?;
     let lines: Vec<String> = text.lines.iter().map(ToString::to_string).collect();
     assert!(
         lines
@@ -215,14 +220,20 @@ async fn a_tags_page_adds_only_to_a_tag_and_says_what_was_wrong() -> TestResult 
         .await?;
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert!(body_string(res).await?.contains("Keep it to 20 tags."));
-    let refused = crate::todos::ssh::add(pool.clone(), "+tags".to_owned()).await?;
+    let refused =
+        crate::todos::ssh::add(pool.clone(), Some("ada".to_owned()), "+tags".to_owned()).await?;
     assert!(matches!(refused, sherwood::Outcome::Rejected(_)));
     app.clone()
         .oneshot(post("/todos", "title=Coffee+%2Bcaf%C3%A9", false)?)
         .await?;
     assert_eq!(titles(&app).await?, ["Gloves", "Coffee +café"]);
     // A sub-task over SSH takes its +tags too.
-    crate::todos::ssh::subtask(pool.clone(), "1 Wax +gear".to_owned()).await?;
+    crate::todos::ssh::subtask(
+        pool.clone(),
+        Some("ada".to_owned()),
+        "1 Wax +gear".to_owned(),
+    )
+    .await?;
     let page = body_string(app.oneshot(get("/tags/gear")?).await?).await?;
     assert_eq!(here_labels(&page), ["Wax (Gloves)"]);
     Ok(())

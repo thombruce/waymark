@@ -8,6 +8,7 @@
 // the connection.
 use std::collections::HashSet;
 
+use crate::accounts::Owner;
 use crate::db::Pool;
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
@@ -147,10 +148,10 @@ impl Tick {
 }
 
 // Tick (or untick) it; not a todo's id ticks nothing.
-pub async fn apply(pool: &Pool, tick: &Tick) -> Result<(), crate::db::Error> {
+pub async fn apply(pool: &Pool, owner: Owner, tick: &Tick) -> Result<(), crate::db::Error> {
     if let Some(todo) = tick.todo() {
         let done = tick.done.as_ref().is_some_and(|d| !d.is_empty());
-        todos::set_done(pool, todo, done).await?;
+        todos::set_done(pool, owner, todo, done).await?;
     }
     Ok(())
 }

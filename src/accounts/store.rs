@@ -4,6 +4,7 @@ use tower_sessions_sqlx_store::PostgresStore;
 use super::sessions::Sessions;
 
 use super::model::User;
+use super::web::Owner;
 use crate::db::{self, Error, Pool};
 
 // By name, ignoring case (citext).
@@ -75,4 +76,21 @@ pub async fn session_store(
         .with_schema_name(schema)?
         .with_table_name("sessions")?;
     Ok(Sessions::new(store, pool.clone()))
+}
+
+// An SSH visitor's account, by the name Sherwood's key lookup gave
+// (`ScreenContext::user`); None for an anonymous one.
+pub async fn ssh_owner(pool: &Pool, user: Option<String>) -> Result<Option<Owner>, Error> {
+    let Some(name) = user else {
+        return Ok(None);
+    };
+    Ok(by_name(pool, &name).await?.map(|user| Owner(user.id)))
+}
+
+// Sherwood's SSH key lookup (`Site::ssh_identity`): the account a key is
+// linked to.
+// ponytail: no keys yet, so no one; linking keys to accounts is next.
+#[allow(clippy::unused_async)]
+pub async fn ssh_identity(_pool: Pool, _key: sherwood::SshKey) -> Result<Option<String>, Error> {
+    Ok(None)
 }

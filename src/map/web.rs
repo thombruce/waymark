@@ -1,4 +1,5 @@
 // The map's page at /map.
+use crate::accounts::Owner;
 use crate::db::Pool;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
@@ -22,12 +23,13 @@ pub struct Day {
 // GET /map[?day=2026-12-30]
 pub async fn show(
     State(pool): State<Pool>,
+    owner: Owner,
     content: SiteContent,
     Query(query): Query<Day>,
 ) -> Response {
     let today = dates::today();
     let day = dates::parse(query.day.trim()).unwrap_or(today);
-    match stops(&pool).await {
+    match stops(&pool, owner).await {
         Ok(stops) => {
             Html(page("Map", &map(&content, &stops, day, today), &content)).into_response()
         }

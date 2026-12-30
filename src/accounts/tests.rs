@@ -8,6 +8,7 @@ use axum::http::header::{COOKIE, LOCATION, SET_COOKIE};
 use axum::http::{HeaderValue, StatusCode};
 use tower::ServiceExt; // for `oneshot`
 
+use crate::db::Pool;
 use crate::testing::*;
 use sherwood::testing::BoxError;
 
@@ -154,8 +155,8 @@ async fn accounts_are_made_and_changed_by_command() -> TestResult {
     use crate::accounts::cli::run;
     let pool = database().await?;
     assert_eq!(
-        run(&pool, "add-user", "ada", PASSWORD).await,
-        Ok("Added ada.".to_owned())
+        run(&pool, "add-user", "cyd", PASSWORD).await,
+        Ok("Added cyd.".to_owned())
     );
     assert_eq!(
         run(&pool, "add-user", "ADA", PASSWORD).await,
@@ -360,5 +361,144 @@ async fn a_login_over_a_gone_account_gets_a_new_session() -> TestResult {
     assert_ne!(new, cookie.to_str()?);
     let res = app.oneshot(with_cookie(get("/todos")?, &cookie)).await?;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    Ok(())
+}
+
+// ada's: a todo (1) with a sub-task (2), tagged +shop; a place (1) of a
+// kind (1); a view (1). And bob, signed in on the same database.
+async fn ada_and_bob() -> Result<(Pool, Router, Router), BoxError> {
+    let pool = database().await?;
+    let ada = app_on(pool.clone()).await?;
+    let bob = app_as(pool.clone(), None, "bob").await?;
+    for (uri, form) in [
+        ("/todos", "title=Milk+%2Bshop"),
+        ("/todos/1/subtasks", "title=Oat"),
+        ("/places", "name=Tesco&address="),
+        ("/places/1/edit", "name=Tesco&address=&new_kind=supermarket"),
+        ("/views", "name=Shop&tags=shop&due=any&done=sink"),
+    ] {
+        let res = ada.clone().oneshot(post(uri, form, false)?).await?;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER, "{uri}");
+    }
+    Ok((pool, ada, bob))
+}
+
+// Each account's data is its own: nothing of ada's shows to bob, by any
+// page; her ids are gone (404) to him.
+#[tokio::test]
+async fn another_accounts_data_is_out_of_sight() -> TestResult {
+    let (_, _, bob) = ada_and_bob().await?;
+    for uri in ["/todos", "/places", "/views", "/calendar", "/map"] {
+        let page = body_string(bob.clone().oneshot(get(uri)?).await?).await?;
+        for hers in ["Milk", "Tesco", "supermarket", "Shop"] {
+            assert!(!page.contains(hers), "{uri} shows {hers}: {page}");
+        }
+    }
+    for uri in [
+        "/todos/1/edit",
+        "/places/1",
+        "/places/1/edit",
+        "/kinds/1/edit",
+        "/views/1",
+        "/views/1/edit",
+        "/tags/shop",
+    ] {
+        let res = bob.clone().oneshot(get(uri)?).await?;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
+    Ok(())
+}
+
+// Nor can bob change it, by any route, or point at it from his own; and
+// the same names are his to use.
+#[tokio::test]
+async fn another_accounts_data_is_out_of_reach() -> TestResult {
+    let (pool, _, bob) = ada_and_bob().await?;
+    let send = |req| bob.clone().oneshot(req);
+    for (uri, form) in [
+        ("/todos/1/done", "done=on"),
+        ("/todos/1/edit", "title=Bob%27s&due=&place=&tags="),
+        ("/todos/1/subtasks", "title=Bob%27s"),
+        ("/todos/2/up", ""),
+        ("/todos/order", "order=1"),
+        ("/todos/1/delete", ""),
+        ("/places/1/edit", "name=Bob%27s&address="),
+        ("/places/1/tick", "todo=1&done=on"),
+        ("/places/1/delete", ""),
+        ("/kinds/1/edit", "name=bobs"),
+        ("/kinds/1/delete", ""),
+        ("/views/1/edit", "name=Bob%27s&tags=&due=any&done=sink"),
+        ("/views/1/tick", "todo=1&done=on"),
+        ("/views/1/delete", ""),
+        ("/tags/shop", "title=Bob%27s"),
+        ("/tags/shop/tick", "todo=1&done=on"),
+    ] {
+        send(post(uri, form, false)?).await?;
+    }
+    let hers = count(
+        &pool,
+        "SELECT COUNT(*) FROM todos WHERE user_id = 1 AND NOT done AND title IN ('Milk', 'Oat')",
+    )
+    .await?;
+    assert_eq!(hers, 2);
+    for (table, name) in [
+        ("places", "Tesco"),
+        ("kinds", "supermarket"),
+        ("views", "Shop"),
+    ] {
+        let query = format!("SELECT COUNT(*) FROM {table} WHERE user_id = 1 AND name = '{name}'");
+        assert_eq!(count(&pool, &query).await?, 1, "{table}");
+    }
+    let made = count(&pool, "SELECT COUNT(*) FROM todos WHERE user_id = 2").await?;
+    assert_eq!(made, 0, "bob's posts made nothing under ada's");
+
+    // His own todo can't point at her place or kind: refused, as gone.
+    send(post("/todos", "title=Bread", false)?).await?;
+    for at in ["place%3A1", "kind%3A1"] {
+        let form = format!("title=Bread&due=&place={at}&tags=");
+        let res = send(post("/todos/3/edit", &form, false)?).await?;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{at}");
+    }
+    let pointed =
+        "SELECT COUNT(*) FROM todos WHERE id = 3 AND (place_id IS NOT NULL OR kind_id IS NOT NULL)";
+    assert_eq!(count(&pool, pointed).await?, 0);
+    // Nor take her tag into a view.
+    let res = send(post(
+        "/views",
+        "name=Mine&tags=shop&due=any&done=sink",
+        false,
+    )?)
+    .await?;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // The same names are his to use.
+    for (uri, form) in [
+        ("/places", "name=Tesco&address="),
+        ("/views", "name=Shop&tags=&due=any&done=sink"),
+        ("/todos", "title=Milk+%2Bshop"),
+    ] {
+        let res = send(post(uri, form, false)?).await?;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER, "{uri}");
+    }
+    let page = body_string(send(get("/tags/shop")?).await?).await?;
+    assert!(page.contains("Milk"), "{page}");
+    Ok(())
+}
+
+// Over SSH, an unrecognised visitor sees the sign-in line, not a list.
+#[tokio::test]
+async fn ssh_without_an_account_shows_nothing() -> TestResult {
+    let pool = database().await?;
+    crate::todos::insert(&pool, ADA, "Milk", None).await?;
+    for text in [
+        crate::todos::ssh::text(pool.clone(), None).await?,
+        crate::calendar::text(pool.clone(), None).await?,
+        crate::map::ssh::text(pool.clone(), None).await?,
+    ] {
+        let text = text.to_string();
+        assert_eq!(text, crate::accounts::SSH_SIGN_IN, "{text}");
+    }
+    let refused = crate::todos::ssh::add(pool, None, "Bread".to_owned()).await?;
+    assert!(matches!(refused, sherwood::Outcome::Rejected(_)));
     Ok(())
 }

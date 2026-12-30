@@ -3,6 +3,7 @@
 // saves and returns to the list (boosted with htmx, reloaded without). A
 // todo's page also lists its sub-tasks and adds them; a sub-task's says
 // whose it is, and that an empty date or place means its parent's.
+use crate::accounts::Owner;
 use crate::db::Pool;
 use crate::db::Refused;
 use crate::pages::Section;
@@ -30,6 +31,7 @@ pub struct Adding {
 // GET /todos/{id}/edit[?adding=1]
 pub async fn form(
     State(pool): State<Pool>,
+    owner: Owner,
     content: SiteContent,
     Path(id): Path<i64>,
     Query(query): Query<Adding>,
@@ -39,7 +41,7 @@ pub async fn form(
     } else {
         SubForm::Focused
     };
-    match read(&pool, id).await {
+    match read(&pool, owner, id).await {
         Ok(Some(loaded)) => {
             let draft = saved_draft(&loaded.todo);
             edit_page(&content, &loaded, adding, &draft, None, StatusCode::OK)
@@ -53,12 +55,13 @@ pub async fn form(
 // at the sub-task field (its other fields as saved).
 pub async fn refused_subtask(
     pool: &Pool,
+    owner: Owner,
     content: &SiteContent,
     id: i64,
     title: &str,
     message: &'static str,
 ) -> Response {
-    match read(pool, id).await {
+    match read(pool, owner, id).await {
         Ok(Some(loaded)) => {
             let draft = saved_draft(&loaded.todo);
             let adding = SubForm::Refused { title, message };
@@ -154,11 +157,12 @@ fn repeat_rule(
 // reload or Back gets the page, not a 405.
 pub async fn save(
     State(pool): State<Pool>,
+    owner: Owner,
     content: SiteContent,
     Path(id): Path<i64>,
     Form(draft): Form<Draft>,
 ) -> Response {
-    let loaded = match read(&pool, id).await {
+    let loaded = match read(&pool, owner, id).await {
         Ok(Some(loaded)) => loaded,
         Ok(None) => return gone(&content),
         Err(err) => return SECTION.unavailable(&content, &err),
@@ -186,13 +190,13 @@ pub async fn save(
             );
         }
     };
-    match todos::update(&pool, id, &title, due, at, repeat, &tags).await {
+    match todos::update(&pool, owner, id, &title, due, at, repeat, &tags).await {
         Ok(true) => Redirect::to(&back_to(&loaded.todo)).into_response(),
         Ok(false) => gone(&content),
         // The place or kind was deleted after the check above: the foreign
         // key refuses it, so say so as for any not in the lists (now read
         // again).
-        Err(err) if err.is_foreign_key_violation() => match read(&pool, id).await {
+        Err(err) if err.is_foreign_key_violation() => match read(&pool, owner, id).await {
             Ok(Some(loaded)) => {
                 let refusal = Refusal {
                     field: "place",
@@ -234,17 +238,17 @@ struct Loaded {
 }
 
 // None if it's gone.
-async fn read(pool: &Pool, id: i64) -> Result<Option<Loaded>, crate::db::Error> {
-    let Some(todo) = todos::find(pool, id).await? else {
+async fn read(pool: &Pool, owner: Owner, id: i64) -> Result<Option<Loaded>, crate::db::Error> {
+    let Some(todo) = todos::find(pool, owner, id).await? else {
         return Ok(None);
     };
     Ok(Some(Loaded {
-        subs: todos::subtasks(pool, id).await?,
-        places: places::all(pool).await?,
-        kinds: kinds::all(pool).await?,
-        titles: todos::suggestions(pool).await?,
+        subs: todos::subtasks(pool, owner, id).await?,
+        places: places::all(pool, owner).await?,
+        kinds: kinds::all(pool, owner).await?,
+        titles: todos::suggestions(pool, owner).await?,
         history: match todo.series_id {
-            Some(series) => todos::history(pool, series).await?,
+            Some(series) => todos::history(pool, owner, series).await?,
             None => Vec::new(),
         },
         todo,

@@ -21,9 +21,9 @@ async fn the_map_shows_a_days_todos_by_place() -> TestResult {
     let overdue = today.previous_day().ok_or("date")?;
     crate::testing::exec(
         &pool,
-        "INSERT INTO places (name, lat, lon) VALUES
-            ('Home', 54.3, -2.8), ('Tesco', 54.32, -2.74), ('Dentist', 54.33, -2.75),
-            ('Lost', NULL, NULL)",
+        "INSERT INTO places (user_id, name, lat, lon) VALUES
+            (1, 'Home', 54.3, -2.8), (1, 'Tesco', 54.32, -2.74), (1, 'Dentist', 54.33, -2.75),
+            (1, 'Lost', NULL, NULL)",
     )
     .await?;
     for (title, due, place, done) in [
@@ -38,8 +38,8 @@ async fn the_map_shows_a_days_todos_by_place() -> TestResult {
         exec(
             &pool,
             &format!(
-                "INSERT INTO todos (title, due, place_id, done, position)
-                 VALUES ('{title}', {due}, {place}, {done}, 0)"
+                "INSERT INTO todos (user_id, title, due, place_id, done, position)
+                 VALUES (1, '{title}', {due}, {place}, {done}, 0)"
             ),
         )
         .await?;
@@ -125,7 +125,7 @@ async fn the_map_shows_a_days_todos_by_place() -> TestResult {
 #[tokio::test]
 async fn a_kinds_todos_are_at_every_place_of_it_on_the_map() -> TestResult {
     let (app, pool) = shops().await?;
-    crate::todos::insert(&pool, "Milk", None).await?;
+    crate::todos::insert(&pool, crate::testing::ADA, "Milk", None).await?;
     crate::testing::exec(&pool, "UPDATE todos SET kind_id = 1").await?;
     let page = body_string(app.oneshot(get("/map")?).await?).await?;
     // At both supermarkets, saying why; not at home.
@@ -135,7 +135,7 @@ async fn a_kinds_todos_are_at_every_place_of_it_on_the_map() -> TestResult {
         "{page}"
     );
     assert!(!page.contains("<strong>Home</strong>"), "{page}");
-    let text = crate::map::ssh::text(pool).await?;
+    let text = crate::map::ssh::text(pool, Some("ada".to_owned())).await?;
     let lines: Vec<String> = text.lines.iter().map(ToString::to_string).collect();
     assert_eq!(
         lines

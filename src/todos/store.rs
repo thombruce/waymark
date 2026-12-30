@@ -4,12 +4,17 @@
 // and parent and says what's shared: its effective date, place and kind,
 // whether it's history (`is_history`, one definition) or `current`, and
 // its `list_position`. `select_todos!` reads `Todo`s from it.
+//
+// Every function takes the account (`Owner`) and touches only its todos:
+// each query filters by `user_id`, and the foreign keys keep a todo's
+// place, kind, parent and tags its own account's.
 use std::collections::HashSet;
 
 use sqlx::PgConnection;
 use time::Date;
 
 use super::model::{Direction, Todo, Where};
+use crate::accounts::Owner;
 use crate::dates;
 use crate::db::{self, Error, Pool};
 use crate::todos::repeat::Repeat;
@@ -37,12 +42,19 @@ macro_rules! select_todos {
 // Renumber one set of siblings (the list's todos, or one todo's
 // sub-tasks): the ids given first, in that order, then any the page didn't
 // know of (added elsewhere since), in their current order. Unknown and
-// repeated ids, and ids from another set, are ignored.
-pub(super) async fn set_order(pool: &Pool, parent: Option<i64>, ids: &[i64]) -> Result<(), Error> {
+// repeated ids, and ids from another set (or account), are ignored.
+pub(super) async fn set_order(
+    pool: &Pool,
+    owner: Owner,
+    parent: Option<i64>,
+    ids: &[i64],
+) -> Result<(), Error> {
     let mut tx = pool.begin().await?;
     db::write_lock(&mut tx).await?;
     let current = sqlx::query_scalar!(
-        "SELECT id FROM todos WHERE parent_id IS NOT DISTINCT FROM $1 ORDER BY position, id",
+        "SELECT id FROM todos WHERE user_id = $1 AND parent_id IS NOT DISTINCT FROM $2
+         ORDER BY position, id",
+        owner.0,
         parent
     )
     .fetch_all(&mut *tx)
@@ -56,9 +68,14 @@ pub(super) async fn set_order(pool: &Pool, parent: Option<i64>, ids: &[i64]) -> 
     let order: Vec<i64> = given.collect();
     let rest = current.into_iter().filter(|id| !placed.contains(id));
     for (position, id) in (1_i64..).zip(order.into_iter().chain(rest)) {
-        sqlx::query!("UPDATE todos SET position = $1 WHERE id = $2", position, id)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query!(
+            "UPDATE todos SET position = $1 WHERE id = $2 AND user_id = $3",
+            position,
+            id,
+            owner.0
+        )
+        .execute(&mut *tx)
+        .await?;
     }
     tx.commit().await
 }
@@ -67,8 +84,13 @@ pub(super) async fn set_order(pool: &Pool, parent: Option<i64>, ids: &[i64]) -> 
 
 // Add to the end of the list, due when given.
 #[cfg(test)]
-pub async fn insert(pool: &Pool, title: &str, due: Option<Date>) -> Result<i64, Error> {
-    insert_tagged(pool, title, due, &[]).await
+pub async fn insert(
+    pool: &Pool,
+    owner: Owner,
+    title: &str,
+    due: Option<Date>,
+) -> Result<i64, Error> {
+    insert_tagged(pool, owner, title, due, &[]).await
 }
 
 // Add to the end of the list with these tags, together. Under the write
@@ -76,6 +98,7 @@ pub async fn insert(pool: &Pool, title: &str, due: Option<Date>) -> Result<i64, 
 // which compare positions).
 pub async fn insert_tagged(
     pool: &Pool,
+    owner: Owner,
     title: &str,
     due: Option<Date>,
     tags: &[String],
@@ -83,29 +106,37 @@ pub async fn insert_tagged(
     let mut tx = pool.begin().await?;
     db::write_lock(&mut tx).await?;
     let id = sqlx::query_scalar!(
-        "INSERT INTO todos (title, due, position)
-         VALUES ($1, $2, (SELECT COALESCE(MAX(position), 0) + 1 FROM todos)) RETURNING id",
+        "INSERT INTO todos (user_id, title, due, position)
+         VALUES ($1, $2, $3, (SELECT COALESCE(MAX(position), 0) + 1 FROM todos WHERE user_id = $1))
+         RETURNING id",
+        owner.0,
         title,
         due
     )
     .fetch_one(&mut *tx)
     .await?;
-    crate::tags::add(&mut tx, id, tags).await?;
+    crate::tags::add(&mut tx, owner, id, tags).await?;
     tx.commit().await?;
     Ok(id)
 }
 
-// Add a sub-task to the end of a parent's; None if the parent is gone or is
-// itself a sub-task (one level only).
+// Add a sub-task to the end of a parent's; None if the parent is gone,
+// another account's, or itself a sub-task (one level only).
 #[cfg(test)]
-pub async fn insert_subtask(pool: &Pool, parent: i64, title: &str) -> Result<Option<i64>, Error> {
-    insert_subtask_tagged(pool, parent, title, &[]).await
+pub async fn insert_subtask(
+    pool: &Pool,
+    owner: Owner,
+    parent: i64,
+    title: &str,
+) -> Result<Option<i64>, Error> {
+    insert_subtask_tagged(pool, owner, parent, title, &[]).await
 }
 
 // A sub-task with these tags, together; None if there's no such todo to
 // add to.
 pub async fn insert_subtask_tagged(
     pool: &Pool,
+    owner: Owner,
     parent: i64,
     title: &str,
     tags: &[String],
@@ -113,39 +144,47 @@ pub async fn insert_subtask_tagged(
     let mut tx = pool.begin().await?;
     db::write_lock(&mut tx).await?;
     let id = sqlx::query_scalar!(
-        "INSERT INTO todos (title, parent_id, position)
-         SELECT $1, id, (SELECT COALESCE(MAX(position), 0) + 1 FROM todos)
-         FROM todos WHERE id = $2 AND parent_id IS NULL RETURNING id",
+        "INSERT INTO todos (user_id, title, parent_id, position)
+         SELECT $1, $2, id, (SELECT COALESCE(MAX(position), 0) + 1 FROM todos WHERE user_id = $1)
+         FROM todos WHERE id = $3 AND user_id = $1 AND parent_id IS NULL RETURNING id",
+        owner.0,
         title,
         parent
     )
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(id) = id {
-        crate::tags::add(&mut tx, id, tags).await?;
+        crate::tags::add(&mut tx, owner, id, tags).await?;
     }
     tx.commit().await?;
     Ok(id)
 }
 
 // A todo's sub-tasks, in order.
-pub async fn subtasks(pool: &Pool, parent: i64) -> Result<Vec<Todo>, Error> {
-    select_todos!("WHERE parent_id = $1 ORDER BY position, id", parent)
-        .fetch_all(pool)
-        .await
+pub async fn subtasks(pool: &Pool, owner: Owner, parent: i64) -> Result<Vec<Todo>, Error> {
+    select_todos!(
+        "WHERE user_id = $1 AND parent_id = $2 ORDER BY position, id",
+        owner.0,
+        parent
+    )
+    .fetch_all(pool)
+    .await
 }
 
-// One todo, if it exists.
-pub async fn find(pool: &Pool, id: i64) -> Result<Option<Todo>, Error> {
-    select_todos!("WHERE id = $1", id)
+// One todo, if it exists (and is this account's).
+pub async fn find(pool: &Pool, owner: Owner, id: i64) -> Result<Option<Todo>, Error> {
+    select_todos!("WHERE user_id = $1 AND id = $2", owner.0, id)
         .fetch_optional(pool)
         .await
 }
 
 // A todo's title, due date, place or kind, rule and tags; false if it's
-// gone.
+// gone. A place or kind of another account's is a foreign key violation,
+// as a gone one is.
+#[allow(clippy::too_many_arguments)]
 pub async fn update(
     pool: &Pool,
+    owner: Owner,
     id: i64,
     title: &str,
     due: Option<Date>,
@@ -163,7 +202,8 @@ pub async fn update(
     db::write_lock(&mut tx).await?;
     let saved = sqlx::query!(
         "UPDATE todos SET title = $1, due = $2, place_id = $3, kind_id = $4,
-             repeat_every = $5, repeat_unit = $6, repeat_from = $7 WHERE id = $8",
+             repeat_every = $5, repeat_unit = $6, repeat_from = $7
+         WHERE id = $8 AND user_id = $9",
         title,
         due,
         place,
@@ -171,55 +211,67 @@ pub async fn update(
         repeat.map(|r| r.every),
         repeat.map(|r| r.unit.column()),
         repeat.map(|r| r.from.column()),
-        id
+        id,
+        owner.0
     )
     .execute(&mut *tx)
     .await?;
     if saved.rows_affected() == 0 {
         return Ok(false);
     }
-    crate::tags::set(&mut tx, id, tags).await?;
+    crate::tags::set(&mut tx, owner, id, tags).await?;
     tx.commit().await?;
     Ok(true)
 }
 
 // Just its due date (the terminal's `w`), so it can't undo a title edited
 // meanwhile; false if it's gone.
-pub async fn set_due(pool: &Pool, id: i64, due: Option<Date>) -> Result<bool, Error> {
+pub async fn set_due(pool: &Pool, owner: Owner, id: i64, due: Option<Date>) -> Result<bool, Error> {
     let mut tx = pool.begin().await?;
     db::write_lock(&mut tx).await?;
-    let saved = sqlx::query!("UPDATE todos SET due = $1 WHERE id = $2", due, id)
-        .execute(&mut *tx)
-        .await?;
+    let saved = sqlx::query!(
+        "UPDATE todos SET due = $1 WHERE id = $2 AND user_id = $3",
+        due,
+        id,
+        owner.0
+    )
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(saved.rows_affected() > 0)
 }
 
 // Ticked or not; None if it's gone. Ticking a repeating one makes its next
 // copy, in the same transaction.
-pub async fn set_done(pool: &Pool, id: i64, done: bool) -> Result<Option<Todo>, Error> {
+pub async fn set_done(
+    pool: &Pool,
+    owner: Owner,
+    id: i64,
+    done: bool,
+) -> Result<Option<Todo>, Error> {
     let today = dates::today();
     let mut tx = pool.begin().await?;
     db::write_lock(&mut tx).await?;
     // History stays done: unticking it would open a second copy.
     sqlx::query!(
         "UPDATE todos AS t SET done = $1, done_on = CASE WHEN $1 THEN COALESCE(done_on, $2) END
-         WHERE t.id = $3 AND NOT is_history(t)",
+         WHERE t.id = $3 AND t.user_id = $4 AND NOT is_history(t)",
         done,
         today,
-        id
+        id,
+        owner.0
     )
     .execute(&mut *tx)
     .await?;
     if done {
-        roll(&mut tx, id, today).await?;
+        roll(&mut tx, owner, id, today).await?;
     }
     tx.commit().await?;
-    find(pool, id).await
+    find(pool, owner, id).await
 }
 
 // Done, or not done again; false if it's gone. (The terminal's `d`.)
-pub async fn toggle_done(pool: &Pool, id: i64) -> Result<bool, Error> {
+pub async fn toggle_done(pool: &Pool, owner: Owner, id: i64) -> Result<bool, Error> {
     let today = dates::today();
     let mut tx = pool.begin().await?;
     db::write_lock(&mut tx).await?;
@@ -227,29 +279,31 @@ pub async fn toggle_done(pool: &Pool, id: i64) -> Result<bool, Error> {
     // (nothing to toggle).
     let now = sqlx::query_scalar!(
         "UPDATE todos AS t SET done = NOT done, done_on = CASE WHEN done THEN NULL ELSE $1::date END
-         WHERE t.id = $2 AND NOT is_history(t) RETURNING done",
+         WHERE t.id = $2 AND t.user_id = $3 AND NOT is_history(t) RETURNING done",
         today,
-        id
+        id,
+        owner.0
     )
     .fetch_optional(&mut *tx)
     .await?;
     if now == Some(true) {
-        roll(&mut tx, id, today).await?;
+        roll(&mut tx, owner, id, today).await?;
     }
     tx.commit().await?;
     Ok(now.is_some())
 }
 
-// A repeating todo just ticked: its next copy (same title, place or kind,
-// rule and series, at the next date), with its sub-tasks again, unticked.
-// Not for a sub-task, nor if the series already has an open copy (a second
-// tick of the same one).
-async fn roll(conn: &mut PgConnection, id: i64, today: Date) -> Result<(), Error> {
+// A repeating todo just ticked (its account's, checked by the caller): its
+// next copy (same title, place or kind, rule and series, at the next
+// date), with its sub-tasks again, unticked. Not for a sub-task, nor if the
+// series already has an open copy (a second tick of the same one).
+async fn roll(conn: &mut PgConnection, owner: Owner, id: i64, today: Date) -> Result<(), Error> {
     let ticked = sqlx::query!(
         "SELECT title, due, place_id, kind_id, parent_id, position,
                 repeat_every, repeat_unit, repeat_from, series_id
-         FROM todos WHERE id = $1",
-        id
+         FROM todos WHERE id = $1 AND user_id = $2",
+        id,
+        owner.0
     )
     .fetch_optional(&mut *conn)
     .await?;
@@ -266,9 +320,11 @@ async fn roll(conn: &mut PgConnection, id: i64, today: Date) -> Result<(), Error
     };
     let series = ticked.series_id.unwrap_or(id);
     let open = sqlx::query_scalar!(
-        "SELECT id FROM todos WHERE series_id = $1 AND id <> $2 AND NOT done LIMIT 1",
+        "SELECT id FROM todos WHERE series_id = $1 AND id <> $2 AND user_id = $3 AND NOT done
+         LIMIT 1",
         series,
-        id
+        id,
+        owner.0
     )
     .fetch_optional(&mut *conn)
     .await?;
@@ -276,20 +332,30 @@ async fn roll(conn: &mut PgConnection, id: i64, today: Date) -> Result<(), Error
         return Ok(());
     }
     // Months keep the series' day: its first copy's, else this one's.
-    let first = sqlx::query_scalar!("SELECT due FROM todos WHERE id = $1", series)
-        .fetch_optional(&mut *conn)
-        .await?;
+    let first = sqlx::query_scalar!(
+        "SELECT due FROM todos WHERE id = $1 AND user_id = $2",
+        series,
+        owner.0
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
     let day = crate::todos::repeat::series_day(ticked.due, first.flatten(), today);
     let Some(next) = rule.next(ticked.due, day, today) else {
         return Ok(());
     };
-    sqlx::query!("UPDATE todos SET series_id = $1 WHERE id = $2", series, id)
-        .execute(&mut *conn)
-        .await?;
+    sqlx::query!(
+        "UPDATE todos SET series_id = $1 WHERE id = $2 AND user_id = $3",
+        series,
+        id,
+        owner.0
+    )
+    .execute(&mut *conn)
+    .await?;
     let copy = sqlx::query_scalar!(
-        "INSERT INTO todos (title, due, place_id, kind_id, position,
+        "INSERT INTO todos (user_id, title, due, place_id, kind_id, position,
                             repeat_every, repeat_unit, repeat_from, series_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id",
+        owner.0,
         ticked.title,
         next,
         ticked.place_id,
@@ -303,18 +369,22 @@ async fn roll(conn: &mut PgConnection, id: i64, today: Date) -> Result<(), Error
     .fetch_one(&mut *conn)
     .await?;
     sqlx::query!(
-        "INSERT INTO todos (title, place_id, kind_id, parent_id, position)
-         SELECT title, place_id, kind_id, $1, position FROM todos WHERE parent_id = $2",
+        "INSERT INTO todos (user_id, title, place_id, kind_id, parent_id, position)
+         SELECT user_id, title, place_id, kind_id, $1, position FROM todos
+         WHERE parent_id = $2 AND user_id = $3",
         copy,
-        id
+        id,
+        owner.0
     )
     .execute(&mut *conn)
     .await?;
     // Its tags too (its sub-tasks', ponytail: not yet).
     sqlx::query!(
-        "INSERT INTO todo_tags (todo_id, tag_id) SELECT $1, tag_id FROM todo_tags WHERE todo_id = $2",
+        "INSERT INTO todo_tags (user_id, todo_id, tag_id)
+         SELECT user_id, $1, tag_id FROM todo_tags WHERE todo_id = $2 AND user_id = $3",
         copy,
-        id
+        id,
+        owner.0
     )
     .execute(&mut *conn)
     .await?;
@@ -322,33 +392,39 @@ async fn roll(conn: &mut PgConnection, id: i64, today: Date) -> Result<(), Error
 }
 
 // A repeating todo's open copy (its next, once it's ticked).
-pub(super) async fn next_copy(pool: &Pool, id: i64) -> Result<Option<i64>, Error> {
+pub(super) async fn next_copy(pool: &Pool, owner: Owner, id: i64) -> Result<Option<i64>, Error> {
     sqlx::query_scalar!(
-        "SELECT n.id FROM todos t JOIN todos n ON n.series_id = t.series_id
-         WHERE t.id = $1 AND NOT n.done ORDER BY n.id DESC LIMIT 1",
-        id
+        "SELECT n.id FROM todos t JOIN todos n ON n.series_id = t.series_id AND n.user_id = t.user_id
+         WHERE t.id = $1 AND t.user_id = $2 AND NOT n.done ORDER BY n.id DESC LIMIT 1",
+        id,
+        owner.0
     )
     .fetch_optional(pool)
     .await
 }
 
 // A series' done copies, the latest first: when each was done (or due).
-pub async fn history(pool: &Pool, series: i64) -> Result<Vec<Option<Date>>, Error> {
+pub async fn history(pool: &Pool, owner: Owner, series: i64) -> Result<Vec<Option<Date>>, Error> {
     sqlx::query_scalar!(
         "SELECT COALESCE(done_on, due) FROM todos
-         WHERE (series_id = $1 OR id = $1) AND done ORDER BY id DESC LIMIT 12",
-        series
+         WHERE (series_id = $1 OR id = $1) AND user_id = $2 AND done ORDER BY id DESC LIMIT 12",
+        series,
+        owner.0
     )
     .fetch_all(pool)
     .await
 }
 
-pub async fn remove(pool: &Pool, id: i64) -> Result<(), Error> {
+pub async fn remove(pool: &Pool, owner: Owner, id: i64) -> Result<(), Error> {
     let mut tx = pool.begin().await?;
     db::write_lock(&mut tx).await?;
-    sqlx::query!("DELETE FROM todos WHERE id = $1", id)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query!(
+        "DELETE FROM todos WHERE id = $1 AND user_id = $2",
+        id,
+        owner.0
+    )
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await
 }
 
@@ -357,14 +433,19 @@ pub async fn remove(pool: &Pool, id: i64) -> Result<(), Error> {
 // that's gone) it doesn't.
 pub async fn swap_with_neighbour(
     pool: &Pool,
+    owner: Owner,
     id: i64,
     direction: Direction,
 ) -> Result<bool, Error> {
     let mut tx = pool.begin().await?;
     db::write_lock(&mut tx).await?;
-    let found = sqlx::query!("SELECT position, parent_id FROM todos WHERE id = $1", id)
-        .fetch_optional(&mut *tx)
-        .await?;
+    let found = sqlx::query!(
+        "SELECT position, parent_id FROM todos WHERE id = $1 AND user_id = $2",
+        id,
+        owner.0
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
     let Some(found) = found else {
         return Ok(false);
     };
@@ -372,20 +453,24 @@ pub async fn swap_with_neighbour(
     let neighbour = match direction {
         Direction::Up => sqlx::query!(
             "SELECT t.id, t.position FROM todos t
-                 WHERE t.position < $1 AND t.parent_id IS NOT DISTINCT FROM $2 AND NOT is_history(t)
-                 ORDER BY t.position DESC, t.id DESC LIMIT 1",
+             WHERE t.position < $1 AND t.parent_id IS NOT DISTINCT FROM $2 AND t.user_id = $3
+                 AND NOT is_history(t)
+             ORDER BY t.position DESC, t.id DESC LIMIT 1",
             found.position,
-            found.parent_id
+            found.parent_id,
+            owner.0
         )
         .fetch_optional(&mut *tx)
         .await?
         .map(|row| (row.id, row.position)),
         Direction::Down => sqlx::query!(
             "SELECT t.id, t.position FROM todos t
-                 WHERE t.position > $1 AND t.parent_id IS NOT DISTINCT FROM $2 AND NOT is_history(t)
-                 ORDER BY t.position, t.id LIMIT 1",
+             WHERE t.position > $1 AND t.parent_id IS NOT DISTINCT FROM $2 AND t.user_id = $3
+                 AND NOT is_history(t)
+             ORDER BY t.position, t.id LIMIT 1",
             found.position,
-            found.parent_id
+            found.parent_id,
+            owner.0
         )
         .fetch_optional(&mut *tx)
         .await?
@@ -395,9 +480,14 @@ pub async fn swap_with_neighbour(
         return Ok(false);
     };
     for (todo, to) in [(id, other_position), (other, found.position)] {
-        sqlx::query!("UPDATE todos SET position = $1 WHERE id = $2", to, todo)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query!(
+            "UPDATE todos SET position = $1 WHERE id = $2 AND user_id = $3",
+            to,
+            todo,
+            owner.0
+        )
+        .execute(&mut *tx)
+        .await?;
     }
     tx.commit().await?;
     Ok(true)
@@ -406,10 +496,16 @@ pub async fn swap_with_neighbour(
 // The todos due from `first` to `last` (inclusive), in due order, sub-tasks
 // by their own date or their parent's. History shows (when it was due), but
 // not its sub-tasks.
-pub async fn due_between(pool: &Pool, first: Date, last: Date) -> Result<Vec<Todo>, Error> {
+pub async fn due_between(
+    pool: &Pool,
+    owner: Owner,
+    first: Date,
+    last: Date,
+) -> Result<Vec<Todo>, Error> {
     select_todos!(
-        "WHERE effective_due BETWEEN $1 AND $2 AND NOT under_history
+        "WHERE user_id = $1 AND effective_due BETWEEN $2 AND $3 AND NOT under_history
          ORDER BY effective_due, list_position, parent_id IS NOT NULL, position, id",
+        owner.0,
         first,
         last
     )
@@ -425,11 +521,12 @@ pub async fn due_between(pool: &Pool, first: Date, last: Date) -> Result<Vec<Tod
 // row action; an index on `lower(title)` if that ever shows.
 // Ranking by how often (for staples), and picking one copying its place
 // and sub-tasks (templates), later.
-pub async fn suggestions(pool: &Pool) -> Result<Vec<String>, Error> {
+pub async fn suggestions(pool: &Pool, owner: Owner) -> Result<Vec<String>, Error> {
     sqlx::query_scalar!(
         "SELECT title FROM todos
-         WHERE id IN (SELECT MAX(id) FROM todos GROUP BY lower(title))
-         ORDER BY id DESC LIMIT 100"
+         WHERE id IN (SELECT MAX(id) FROM todos WHERE user_id = $1 GROUP BY lower(title))
+         ORDER BY id DESC LIMIT 100",
+        owner.0
     )
     .fetch_all(pool)
     .await
@@ -438,12 +535,14 @@ pub async fn suggestions(pool: &Pool) -> Result<Vec<String>, Error> {
 // Everything that can be done at a place, in list order: todos at it, at a
 // kind it is, and sub-tasks taking either from their todo (done ones too;
 // the place's page sinks them).
-pub async fn at_place(pool: &Pool, place: i64) -> Result<Vec<Todo>, Error> {
+pub async fn at_place(pool: &Pool, owner: Owner, place: i64) -> Result<Vec<Todo>, Error> {
     select_todos!(
-        "WHERE (effective_place_id = $1
-            OR effective_kind_id IN (SELECT kind_id FROM place_kinds WHERE place_id = $1))
+        "WHERE user_id = $1
+         AND (effective_place_id = $2
+            OR effective_kind_id IN (SELECT kind_id FROM place_kinds WHERE place_id = $2))
          AND current
          ORDER BY list_position, parent_id IS NOT NULL, position, id",
+        owner.0,
         place
     )
     .fetch_all(pool)
@@ -452,12 +551,14 @@ pub async fn at_place(pool: &Pool, place: i64) -> Result<Vec<Todo>, Error> {
 
 // A tag's todos, current, in list order: those with it, and sub-tasks of
 // those (which have their todo's tags too).
-pub async fn tagged(pool: &Pool, tag: i64) -> Result<Vec<Todo>, Error> {
+pub async fn tagged(pool: &Pool, owner: Owner, tag: i64) -> Result<Vec<Todo>, Error> {
     select_todos!(
-        "WHERE EXISTS (SELECT 1 FROM todo_tags
-                       WHERE todo_id IN (todo_rows.id, todo_rows.parent_id) AND tag_id = $1)
+        "WHERE user_id = $1
+         AND EXISTS (SELECT 1 FROM todo_tags
+                     WHERE todo_id IN (todo_rows.id, todo_rows.parent_id) AND tag_id = $2)
          AND current
          ORDER BY list_position, parent_id IS NOT NULL, position, id",
+        owner.0,
         tag
     )
     .fetch_all(pool)
@@ -471,8 +572,10 @@ pub async fn tagged(pool: &Pool, tag: i64) -> Result<Vec<Todo>, Error> {
 // done today, its progress, not every dated todo ever ticked).
 // Its filters are fixed SQL with the view's settings as arguments, so the
 // one query is checked at compile time like the rest.
+#[allow(clippy::too_many_arguments)]
 pub async fn in_view(
     pool: &Pool,
+    owner: Owner,
     view: i64,
     due: &str,
     done: &str,
@@ -486,7 +589,8 @@ pub async fn in_view(
         _ => None,
     };
     select_todos!(
-        "WHERE (NOT EXISTS (SELECT 1 FROM view_tags WHERE view_id = $1)
+        "WHERE user_id = $6
+         AND (NOT EXISTS (SELECT 1 FROM view_tags WHERE view_id = $1)
             OR EXISTS (SELECT 1 FROM todo_tags tt JOIN view_tags vt ON vt.tag_id = tt.tag_id
                        WHERE vt.view_id = $1 AND tt.todo_id IN (todo_rows.id, todo_rows.parent_id)))
          AND ($2::date IS NULL OR (effective_due <= $2 AND (NOT done OR done_on = $3)))
@@ -498,24 +602,31 @@ pub async fn in_view(
         by,
         today,
         due,
-        done
+        done,
+        owner.0
     )
     .fetch_all(pool)
     .await
 }
 
 // Every todo, sub-tasks included, in list order.
-pub async fn todos(pool: &Pool) -> Result<Vec<Todo>, Error> {
-    select_todos!("WHERE current ORDER BY list_position, parent_id IS NOT NULL, position, id")
-        .fetch_all(pool)
-        .await
+pub async fn todos(pool: &Pool, owner: Owner) -> Result<Vec<Todo>, Error> {
+    select_todos!(
+        "WHERE user_id = $1 AND current
+         ORDER BY list_position, parent_id IS NOT NULL, position, id",
+        owner.0
+    )
+    .fetch_all(pool)
+    .await
 }
 
-// Whether this todo exists and isn't a repeating todo's history.
-pub async fn is_current(pool: &Pool, id: i64) -> Result<bool, Error> {
+// Whether this todo exists, is this account's, and isn't a repeating
+// todo's history.
+pub async fn is_current(pool: &Pool, owner: Owner, id: i64) -> Result<bool, Error> {
     let found = sqlx::query_scalar!(
-        "SELECT t.id FROM todos t WHERE t.id = $1 AND NOT is_history(t)",
-        id
+        "SELECT t.id FROM todos t WHERE t.id = $1 AND t.user_id = $2 AND NOT is_history(t)",
+        id,
+        owner.0
     )
     .fetch_optional(pool)
     .await?;

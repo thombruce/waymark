@@ -8,9 +8,12 @@ use crate::dates;
 
 // The map over SSH: the places on it with all their open todos, by place
 // (a screen holds no state to step through days with; the web does that).
-pub async fn text(pool: Pool) -> Result<Text<'static>, crate::db::Error> {
+pub async fn text(pool: Pool, user: Option<String>) -> Result<Text<'static>, crate::db::Error> {
+    let Some(owner) = crate::accounts::ssh_owner(&pool, user).await? else {
+        return Ok(Text::from(crate::accounts::SSH_SIGN_IN));
+    };
     let today = dates::today();
-    let stops = stops(&pool).await?;
+    let stops = stops(&pool, owner).await?;
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let mut lines = vec![
         Line::styled("Map", bold),
@@ -55,17 +58,17 @@ mod tests {
     #[tokio::test]
     async fn the_terminal_lists_places_with_their_open_todos() -> crate::testing::TestResult {
         let pool = crate::testing::database().await?;
-        crate::testing::exec(&pool, "INSERT INTO places (name, lat, lon) VALUES ('Tesco', 54.3, -2.7), ('Nowhere', NULL, NULL)").await?;
-        crate::todos::insert(&pool, "Milk", None).await?;
-        crate::todos::insert(&pool, "Bread", None).await?;
-        crate::todos::insert(&pool, "Lost", None).await?;
+        crate::testing::exec(&pool, "INSERT INTO places (user_id, name, lat, lon) VALUES (1, 'Tesco', 54.3, -2.7), (1, 'Nowhere', NULL, NULL)").await?;
+        crate::todos::insert(&pool, crate::testing::ADA, "Milk", None).await?;
+        crate::todos::insert(&pool, crate::testing::ADA, "Bread", None).await?;
+        crate::todos::insert(&pool, crate::testing::ADA, "Lost", None).await?;
         crate::testing::exec(
             &pool,
             "UPDATE todos SET place_id = CASE id WHEN 3 THEN 2 ELSE 1 END",
         )
         .await?;
         crate::testing::exec(&pool, "UPDATE todos SET done = true WHERE id = 2").await?;
-        let text = crate::map::ssh::text(pool).await?;
+        let text = crate::map::ssh::text(pool, Some("ada".to_owned())).await?;
         let lines: Vec<String> = text.lines.iter().map(ToString::to_string).collect();
         assert_eq!(
             lines,

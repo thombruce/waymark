@@ -2,6 +2,7 @@
 // sub-tasks. Plain forms that post and redirect; with htmx, only what
 // changed (an item, or the list).
 
+use crate::accounts::Owner;
 use crate::db::Pool;
 use axum::Form;
 use axum::extract::{Path, Query, State};
@@ -31,17 +32,29 @@ pub struct Opened {
 // GET /todos[?open=17]
 pub async fn show(
     State(pool): State<Pool>,
+    owner: Owner,
     content: SiteContent,
     Query(opened): Query<Opened>,
 ) -> Response {
     let open = opened.open.trim().parse().ok().map(|id| (id, Open::Yes));
     let draft = Draft::default();
-    list_page(&pool, &content, StatusCode::OK, &draft, None, false, open).await
+    list_page(
+        &pool,
+        owner,
+        &content,
+        StatusCode::OK,
+        &draft,
+        None,
+        false,
+        open,
+    )
+    .await
 }
 
 // POST /todos — add to the end of the list.
 pub async fn add(
     State(pool): State<Pool>,
+    owner: Owner,
     hx: Htmx,
     content: SiteContent,
     Form(draft): Form<Draft>,
@@ -66,18 +79,29 @@ pub async fn add(
         Err(refusal) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
             return if hx.fragment() {
-                list_fragment(&pool, &content, status, &draft, Some(refusal), true).await
+                list_fragment(&pool, owner, &content, status, &draft, Some(refusal), true).await
             } else {
-                list_page(&pool, &content, status, &draft, Some(refusal), true, None).await
+                list_page(
+                    &pool,
+                    owner,
+                    &content,
+                    status,
+                    &draft,
+                    Some(refusal),
+                    true,
+                    None,
+                )
+                .await
             };
         }
     };
-    if let Err(err) = insert_tagged(&pool, &title, due, &tags).await {
+    if let Err(err) = insert_tagged(&pool, owner, &title, due, &tags).await {
         return unavailable(&hx, &content, "adding a todo", &err);
     }
     if hx.fragment() {
         list_fragment(
             &pool,
+            owner,
             &content,
             StatusCode::OK,
             &Draft::default(),
@@ -101,29 +125,32 @@ pub struct Done {
 // toggled, so a repeated post can't flip it back.
 pub async fn done(
     State(pool): State<Pool>,
+    owner: Owner,
     hx: Htmx,
     content: SiteContent,
     Path(id): Path<i64>,
     Form(form): Form<Done>,
 ) -> Response {
-    match set_done(&pool, id, form.done.is_some()).await {
+    match set_done(&pool, owner, id, form.done.is_some()).await {
         Err(err) => unavailable(&hx, &content, "marking a todo", &err),
         // A sub-task answers with its parent, open, so "2 of 5" stays true;
         // a repeating todo ticked, or one that's gone (deleted elsewhere),
         // with the list (its next copy in its place).
         Ok(todo) if hx.fragment() => {
             match todo.map(|t| (t.parent_id, t.done && t.repeat().is_some())) {
-                Some((Some(parent), _)) => item_fragment(&pool, &content, parent, Open::Yes).await,
-                Some((None, false)) => item_fragment(&pool, &content, id, Open::No).await,
+                Some((Some(parent), _)) => {
+                    item_fragment(&pool, owner, &content, parent, Open::Yes).await
+                }
+                Some((None, false)) => item_fragment(&pool, owner, &content, id, Open::No).await,
                 Some((None, true)) => {
-                    let next = next_copy(&pool, id).await.ok().flatten();
+                    let next = next_copy(&pool, owner, id).await.ok().flatten();
                     let focus = next.map_or(Focus::None, Focus::Todo);
                     let draft = Draft::default();
-                    list_fragment(&pool, &content, StatusCode::OK, &draft, None, focus).await
+                    list_fragment(&pool, owner, &content, StatusCode::OK, &draft, None, focus).await
                 }
                 None => {
                     let draft = Draft::default();
-                    list_fragment(&pool, &content, StatusCode::OK, &draft, None, false).await
+                    list_fragment(&pool, owner, &content, StatusCode::OK, &draft, None, false).await
                 }
             }
         }
@@ -134,27 +161,28 @@ pub async fn done(
 // POST /todos/{id}/delete
 pub async fn delete(
     State(pool): State<Pool>,
+    owner: Owner,
     hx: Htmx,
     content: SiteContent,
     Path(id): Path<i64>,
 ) -> Response {
-    let parent = match find(&pool, id).await {
+    let parent = match find(&pool, owner, id).await {
         Ok(todo) => todo.and_then(|t| t.parent_id),
         Err(err) => return unavailable(&hx, &content, "deleting a todo", &err),
     };
-    if let Err(err) = remove(&pool, id).await {
+    if let Err(err) = remove(&pool, owner, id).await {
         return unavailable(&hx, &content, "deleting a todo", &err);
     }
     match parent {
         _ if !hx.fragment() => back_to(parent),
         // A sub-task: its parent without it, focus in its add field (the
         // button pressed is gone).
-        Some(parent) => item_fragment(&pool, &content, parent, Open::Focused).await,
+        Some(parent) => item_fragment(&pool, owner, &content, parent, Open::Focused).await,
         // The list without it, focus back in the form: the button pressed is
         // gone, and focus mustn't drop to the top of the page.
         None => {
             let draft = Draft::default();
-            list_fragment(&pool, &content, StatusCode::OK, &draft, None, true).await
+            list_fragment(&pool, owner, &content, StatusCode::OK, &draft, None, true).await
         }
     }
 }
@@ -173,6 +201,7 @@ pub struct Order {
 // post redirects back like the others.
 pub async fn order(
     State(pool): State<Pool>,
+    owner: Owner,
     hx: Htmx,
     content: SiteContent,
     Form(order): Form<Order>,
@@ -186,23 +215,24 @@ pub async fn order(
     // Only a todo has sub-tasks to order: for anything else (a sub-task, one
     // that's gone), change nothing and answer with the list as it is.
     if let Some(parent) = parent {
-        match find(&pool, parent).await {
+        match find(&pool, owner, parent).await {
             Ok(Some(todo)) if todo.parent_id.is_none() => {}
             Ok(_) if hx.fragment() => {
                 let draft = Draft::default();
-                return list_fragment(&pool, &content, StatusCode::OK, &draft, None, false).await;
+                return list_fragment(&pool, owner, &content, StatusCode::OK, &draft, None, false)
+                    .await;
             }
             Ok(_) => return Redirect::to("/todos").into_response(),
             Err(err) => return unavailable(&hx, &content, "reordering todos", &err),
         }
     }
-    if let Err(err) = set_order(&pool, parent, &ids).await {
+    if let Err(err) = set_order(&pool, owner, parent, &ids).await {
         return unavailable(&hx, &content, "reordering todos", &err);
     }
     // Sub-tasks: their parent answers, open.
     if let Some(parent) = parent {
         return if hx.fragment() {
-            item_fragment(&pool, &content, parent, Open::Yes).await
+            item_fragment(&pool, owner, &content, parent, Open::Yes).await
         } else {
             back_to(Some(parent))
         };
@@ -210,6 +240,7 @@ pub async fn order(
     if hx.fragment() {
         list_fragment(
             &pool,
+            owner,
             &content,
             StatusCode::OK,
             &Draft::default(),
@@ -225,41 +256,44 @@ pub async fn order(
 // POST /todos/{id}/up and /down — swap places with the neighbour.
 pub async fn move_up(
     State(pool): State<Pool>,
+    owner: Owner,
     hx: Htmx,
     content: SiteContent,
     Path(id): Path<i64>,
 ) -> Response {
-    reorder(&pool, &hx, &content, id, Direction::Up).await
+    reorder(&pool, owner, &hx, &content, id, Direction::Up).await
 }
 
 pub async fn move_down(
     State(pool): State<Pool>,
+    owner: Owner,
     hx: Htmx,
     content: SiteContent,
     Path(id): Path<i64>,
 ) -> Response {
-    reorder(&pool, &hx, &content, id, Direction::Down).await
+    reorder(&pool, owner, &hx, &content, id, Direction::Down).await
 }
 
 async fn reorder(
     pool: &Pool,
+    owner: Owner,
     hx: &Htmx,
     content: &SiteContent,
     id: i64,
     direction: Direction,
 ) -> Response {
     // At either end nothing moves, and the list is shown as it is.
-    if let Err(err) = swap_with_neighbour(pool, id, direction).await {
+    if let Err(err) = swap_with_neighbour(pool, owner, id, direction).await {
         return unavailable(hx, content, "moving a todo", &err);
     }
     // A sub-task moves among its siblings: its parent answers, open.
-    let parent = match find(pool, id).await {
+    let parent = match find(pool, owner, id).await {
         Ok(todo) => todo.and_then(|t| t.parent_id),
         Err(err) => return unavailable(hx, content, "moving a todo", &err),
     };
     if let Some(parent) = parent {
         return if hx.fragment() {
-            item_fragment(pool, content, parent, Open::Yes).await
+            item_fragment(pool, owner, content, parent, Open::Yes).await
         } else {
             back_to(Some(parent))
         };
@@ -267,6 +301,7 @@ async fn reorder(
     if hx.fragment() {
         list_fragment(
             pool,
+            owner,
             content,
             StatusCode::OK,
             &Draft::default(),
@@ -281,14 +316,24 @@ async fn reorder(
 
 // One todo's item (with its sub-tasks), for htmx to swap; the list if it's
 // gone.
-async fn item_fragment(pool: &Pool, content: &SiteContent, id: i64, open: Open<'_>) -> Response {
+async fn item_fragment(
+    pool: &Pool,
+    owner: Owner,
+    content: &SiteContent,
+    id: i64,
+    open: Open<'_>,
+) -> Response {
     let status = match open {
         Open::Refused { .. } => StatusCode::UNPROCESSABLE_ENTITY,
         _ => StatusCode::OK,
     };
     let read = async {
-        let todo = find(pool, id).await?;
-        Ok::<_, crate::db::Error>((todo, subtasks(pool, id).await?, suggestions(pool).await?))
+        let todo = find(pool, owner, id).await?;
+        Ok::<_, crate::db::Error>((
+            todo,
+            subtasks(pool, owner, id).await?,
+            suggestions(pool, owner).await?,
+        ))
     };
     match read.await {
         Ok((Some(todo), subs, titles)) => {
@@ -303,7 +348,7 @@ async fn item_fragment(pool: &Pool, content: &SiteContent, id: i64, open: Open<'
         // Gone (deleted elsewhere): the list as it is.
         Ok((None, _, _)) => {
             let draft = Draft::default();
-            list_fragment(pool, content, StatusCode::OK, &draft, None, false).await
+            list_fragment(pool, owner, content, StatusCode::OK, &draft, None, false).await
         }
         Err(err) => {
             tracing::error!("reading a todo: {err}");
@@ -330,6 +375,7 @@ pub struct SubDraft {
 // POST /todos/{id}/subtasks — add one to the end of a todo's sub-tasks.
 pub async fn add_subtask(
     State(pool): State<Pool>,
+    owner: Owner,
     hx: Htmx,
     content: SiteContent,
     Path(id): Path<i64>,
@@ -342,11 +388,18 @@ pub async fn add_subtask(
                 title: &draft.title,
                 message,
             };
-            return item_fragment(&pool, &content, id, open).await;
+            return item_fragment(&pool, owner, &content, id, open).await;
         }
         Err(message) if draft.back == "edit" => {
-            return crate::todos::edit::refused_subtask(&pool, &content, id, &draft.title, message)
-                .await;
+            return crate::todos::edit::refused_subtask(
+                &pool,
+                owner,
+                &content,
+                id,
+                &draft.title,
+                message,
+            )
+            .await;
         }
         Err(message) => {
             let open = Some((
@@ -358,18 +411,20 @@ pub async fn add_subtask(
             ));
             let status = StatusCode::UNPROCESSABLE_ENTITY;
             let empty = Draft::default();
-            return list_page(&pool, &content, status, &empty, None, false, open).await;
+            return list_page(&pool, owner, &content, status, &empty, None, false, open).await;
         }
     };
-    match insert_subtask_tagged(&pool, id, &title, &tags).await {
+    match insert_subtask_tagged(&pool, owner, id, &title, &tags).await {
         Err(err) => unavailable(&hx, &content, "adding a sub-task", &err),
         // Gone, or itself a sub-task: nothing to add to; the list as it is.
         Ok(None) if hx.fragment() => {
             let draft = Draft::default();
-            list_fragment(&pool, &content, StatusCode::OK, &draft, None, false).await
+            list_fragment(&pool, owner, &content, StatusCode::OK, &draft, None, false).await
         }
         Ok(None) => Redirect::to("/todos").into_response(),
-        Ok(Some(_)) if hx.fragment() => item_fragment(&pool, &content, id, Open::Focused).await,
+        Ok(Some(_)) if hx.fragment() => {
+            item_fragment(&pool, owner, &content, id, Open::Focused).await
+        }
         // Back to the edit page, the cursor in the field for the next.
         Ok(Some(_)) if draft.back == "edit" => {
             Redirect::to(&format!("/todos/{id}/edit?adding=1")).into_response()
@@ -378,8 +433,10 @@ pub async fn add_subtask(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn list_page(
     pool: &Pool,
+    owner: Owner,
     content: &SiteContent,
     status: StatusCode,
     draft: &Draft,
@@ -388,7 +445,7 @@ async fn list_page(
     open: Option<(i64, Open<'_>)>,
 ) -> Response {
     let focus = focus.into();
-    match read_list(pool).await {
+    match read_list(pool, owner).await {
         Ok((todos, titles)) => {
             let body = html! {
                 h1 { "Todos" }
@@ -413,13 +470,17 @@ async fn list_page(
 }
 
 // The list and the titles to suggest.
-async fn read_list(pool: &Pool) -> Result<(Vec<Todo>, Vec<String>), crate::db::Error> {
-    Ok((todos(pool).await?, suggestions(pool).await?))
+async fn read_list(
+    pool: &Pool,
+    owner: Owner,
+) -> Result<(Vec<Todo>, Vec<String>), crate::db::Error> {
+    Ok((todos(pool, owner).await?, suggestions(pool, owner).await?))
 }
 
 // The list section alone, for htmx to swap in place of the old one.
 async fn list_fragment(
     pool: &Pool,
+    owner: Owner,
     content: &SiteContent,
     status: StatusCode,
     draft: &Draft,
@@ -429,7 +490,7 @@ async fn list_fragment(
     let focus = focus.into();
     // Retargeted, as a request about a row (a sub-task that's gone, say)
     // can fall back to the whole list: it replaces the list, never the row.
-    match read_list(pool).await {
+    match read_list(pool, owner).await {
         Ok((todos, titles)) => (
             status,
             Retarget::new("#todos", "outerHTML"),

@@ -77,7 +77,10 @@ pub async fn database() -> Result<Pool, BoxError> {
     let options = test_db
         .clone()
         .options([("search_path", format!("{schema},public"))]);
-    Ok(db::connect_with(options).await?)
+    let pool = db::connect_with(options).await?;
+    // Every test database has ada (`ADA`, id 1), whose data tests make.
+    crate::accounts::insert(&pool, "ada", &PASSWORD_HASH).await?;
+    Ok(pool)
 }
 
 // Run fixture SQL (statements separated by `;`). The tests' own text, so
@@ -108,8 +111,17 @@ pub async fn app_on(pool: Pool) -> Result<Router, BoxError> {
 }
 
 pub async fn app_with(pool: Pool, geocoder: Option<Geocoder>) -> Result<Router, BoxError> {
+    app_as(pool, geocoder, "ada").await
+}
+
+// The app on `pool`, signed in as `name` (made, unless it's ada).
+pub async fn app_as(
+    pool: Pool,
+    geocoder: Option<Geocoder>,
+    name: &str,
+) -> Result<Router, BoxError> {
     let app = signed_out(pool.clone(), geocoder).await?;
-    let cookie = sign_in(&app, &pool, "ada").await?;
+    let cookie = sign_in(&app, &pool, name).await?;
     Ok(app.layer(axum::middleware::map_request(
         move |mut req: Request<Body>| {
             let cookie = cookie.clone();
@@ -128,15 +140,21 @@ pub async fn signed_out(pool: Pool, geocoder: Option<Geocoder>) -> Result<Router
     Ok(site.router(&site.load()?))
 }
 
+// The account every test database starts with (`database`), which the
+// signed-in apps (`app_on`, `app_with`) are signed in as.
+pub const ADA: crate::accounts::Owner = crate::accounts::Owner(1);
+
 // The test accounts' password, hashed once (argon2 takes a while).
 pub const PASSWORD: &str = "correct horse";
 pub static PASSWORD_HASH: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| password_auth::generate_hash(PASSWORD));
 
-// An account `name` on `pool`, logged in through the form: its session
-// cookie.
+// An account `name` on `pool` (made, unless it's ada, who's always there),
+// logged in through the form: its session cookie.
 pub async fn sign_in(app: &Router, pool: &Pool, name: &str) -> Result<HeaderValue, BoxError> {
-    crate::accounts::insert(pool, name, &PASSWORD_HASH).await?;
+    if name != "ada" {
+        crate::accounts::insert(pool, name, &PASSWORD_HASH).await?;
+    }
     let form = format!("username={name}&password=correct+horse");
     let res = app.clone().oneshot(post("/login", &form, false)?).await?;
     let cookie = res
@@ -250,10 +268,10 @@ pub async fn shops() -> Result<(Router, Pool), BoxError> {
     let pool = database().await?;
     exec(
         &pool,
-        "INSERT INTO places (name, lat, lon) VALUES
-            ('Tesco', 54.32, -2.74), ('Co-op', 54.33, -2.75), ('Home', 54.30, -2.80);
-         INSERT INTO kinds (name) VALUES ('supermarket'), ('bakery');
-         INSERT INTO place_kinds (place_id, kind_id) VALUES (1, 1), (2, 1), (2, 2);",
+        "INSERT INTO places (user_id, name, lat, lon) VALUES
+            (1, 'Tesco', 54.32, -2.74), (1, 'Co-op', 54.33, -2.75), (1, 'Home', 54.30, -2.80);
+         INSERT INTO kinds (user_id, name) VALUES (1, 'supermarket'), (1, 'bakery');
+         INSERT INTO place_kinds (user_id, place_id, kind_id) VALUES (1, 1, 1), (1, 2, 1), (1, 2, 2);",
     )
     .await?;
     Ok((app_on(pool.clone()).await?, pool))
@@ -265,11 +283,11 @@ pub async fn shops() -> Result<(Router, Pool), BoxError> {
 pub async fn stocked() -> Result<(Router, Pool), BoxError> {
     let (app, pool) = shops().await?;
     for title in ["Milk", "Stamps", "Groceries", "Chores"] {
-        crate::todos::insert(&pool, title, None).await?;
+        crate::todos::insert(&pool, crate::testing::ADA, title, None).await?;
     }
-    crate::todos::insert_subtask(&pool, 3, "Bread").await?; // 5: Groceries' place
-    crate::todos::insert_subtask(&pool, 3, "Cake").await?; // 6: a bakery
-    crate::todos::insert_subtask(&pool, 4, "Eggs").await?; // 7: any supermarket
+    crate::todos::insert_subtask(&pool, crate::testing::ADA, 3, "Bread").await?; // 5: Groceries' place
+    crate::todos::insert_subtask(&pool, crate::testing::ADA, 3, "Cake").await?; // 6: a bakery
+    crate::todos::insert_subtask(&pool, crate::testing::ADA, 4, "Eggs").await?; // 7: any supermarket
     exec(
         &pool,
         "UPDATE todos SET kind_id = 1 WHERE id IN (1, 7);
@@ -319,6 +337,6 @@ pub async fn trip() -> Result<(Router, Pool), BoxError> {
     app.clone()
         .oneshot(post("/todos/5/done", "done=on", false)?)
         .await?;
-    crate::todos::insert_subtask(&pool, 1, "Snacks").await?;
+    crate::todos::insert_subtask(&pool, crate::testing::ADA, 1, "Snacks").await?;
     Ok((app, pool))
 }
