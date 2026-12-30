@@ -1,5 +1,8 @@
--- The todo's account, for every query on the view to filter by. Added at
--- the end, as CREATE OR REPLACE VIEW can only add columns there.
+-- The todo's account, for every query on the view to filter by (added at
+-- the end, as CREATE OR REPLACE VIEW can only add columns there). Each
+-- join is to the same account's rows too: the foreign keys make that so
+-- anyway, but it lets a filter on `user_id` reach the joined tables, so a
+-- list doesn't scan every account's todos for its parents.
 CREATE OR REPLACE VIEW todo_rows AS
 SELECT t.id, t.title, t.done, t.done_on, t.due, t.position,
     t.place_id, p.name::text AS place, t.kind_id, k.name::text AS kind,
@@ -18,8 +21,8 @@ SELECT t.id, t.title, t.done, t.done_on, t.due, t.position,
     COALESCE(pt.position, t.position) AS list_position,
     t.user_id
 FROM todos t
-    LEFT JOIN places p ON p.id = t.place_id
-    LEFT JOIN kinds k ON k.id = t.kind_id
-    LEFT JOIN todos pt ON pt.id = t.parent_id
-    LEFT JOIN places pp ON pp.id = pt.place_id
-    LEFT JOIN kinds pk ON pk.id = pt.kind_id;
+    LEFT JOIN places p ON p.id = t.place_id AND p.user_id = t.user_id
+    LEFT JOIN kinds k ON k.id = t.kind_id AND k.user_id = t.user_id
+    LEFT JOIN todos pt ON pt.id = t.parent_id AND pt.user_id = t.user_id
+    LEFT JOIN places pp ON pp.id = pt.place_id AND pp.user_id = t.user_id
+    LEFT JOIN kinds pk ON pk.id = pt.kind_id AND pk.user_id = t.user_id;

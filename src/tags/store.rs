@@ -16,7 +16,7 @@ pub async fn add(
     for tag in tags {
         sqlx::query!(
             "INSERT INTO tags (user_id, name) VALUES ($1, $2::text) ON CONFLICT DO NOTHING",
-            owner.0,
+            owner.id(),
             tag
         )
         .execute(&mut *conn)
@@ -25,7 +25,7 @@ pub async fn add(
             "INSERT INTO todo_tags (user_id, todo_id, tag_id)
              SELECT $1, $2, id FROM tags WHERE user_id = $1 AND name = $3::text::citext
              ON CONFLICT DO NOTHING",
-            owner.0,
+            owner.id(),
             todo,
             tag
         )
@@ -45,7 +45,7 @@ pub async fn set(
     sqlx::query!(
         "DELETE FROM todo_tags WHERE todo_id = $1 AND user_id = $2",
         todo,
-        owner.0
+        owner.id()
     )
     .execute(&mut *conn)
     .await?;
@@ -61,7 +61,7 @@ pub async fn find(pool: &Pool, owner: Owner, name: &str) -> Result<Option<(i64, 
     }
     let found = sqlx::query!(
         r#"SELECT id, name::text AS "name!" FROM tags WHERE user_id = $1 AND name = $2::text::citext"#,
-        owner.0,
+        owner.id(),
         name
     )
     .fetch_optional(pool)

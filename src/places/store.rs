@@ -11,7 +11,7 @@ pub async fn all(pool: &Pool, owner: Owner) -> Result<Vec<Place>, Error> {
         Place,
         r#"SELECT id, name::text AS "name!", address, lat, lon FROM places
            WHERE user_id = $1 ORDER BY name, id"#,
-        owner.0
+        owner.id()
     )
     .fetch_all(pool)
     .await
@@ -23,7 +23,7 @@ pub async fn find(pool: &Pool, owner: Owner, id: i64) -> Result<Option<Place>, E
         r#"SELECT id, name::text AS "name!", address, lat, lon FROM places
            WHERE id = $1 AND user_id = $2"#,
         id,
-        owner.0
+        owner.id()
     )
     .fetch_optional(pool)
     .await
@@ -47,7 +47,7 @@ pub(super) async fn set_point(
         point.map(|(lat, _)| lat),
         point.map(|(_, lon)| lon),
         id,
-        owner.0,
+        owner.id(),
         address
     )
     .execute(&mut *tx)
@@ -56,7 +56,7 @@ pub(super) async fn set_point(
         || sqlx::query_scalar!(
             r#"SELECT EXISTS (SELECT 1 FROM places WHERE id = $1 AND user_id = $2) AS "exists!""#,
             id,
-            owner.0
+            owner.id()
         )
         .fetch_one(&mut *tx)
         .await?;
@@ -75,7 +75,7 @@ pub(super) async fn insert(
     db::write_lock(&mut tx).await?;
     let id = sqlx::query_scalar!(
         "INSERT INTO places (user_id, name, address) VALUES ($1, $2::text, $3) RETURNING id",
-        owner.0,
+        owner.id(),
         name,
         address
     )
@@ -107,7 +107,7 @@ pub(super) async fn update(
         name,
         address,
         id,
-        owner.0
+        owner.id()
     )
     .fetch_optional(&mut *tx)
     .await?;
@@ -126,7 +126,7 @@ pub(super) async fn remove(pool: &Pool, owner: Owner, id: i64) -> Result<(), Err
     sqlx::query!(
         "DELETE FROM places WHERE id = $1 AND user_id = $2",
         id,
-        owner.0
+        owner.id()
     )
     .execute(&mut *tx)
     .await?;

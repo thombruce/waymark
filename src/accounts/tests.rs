@@ -177,6 +177,16 @@ async fn accounts_are_made_and_changed_by_command() -> TestResult {
     assert!(run(&pool, "remove-user", "ada", PASSWORD).await.is_err());
 
     let app: Router = signed_out(pool.clone(), None).await?;
+    // The new account's password works.
+    let res = app
+        .clone()
+        .oneshot(post(
+            "/login",
+            "username=cyd&password=correct+horse",
+            false,
+        )?)
+        .await?;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
     let res = app
         .clone()
         .oneshot(post(
@@ -364,38 +374,75 @@ async fn a_login_over_a_gone_account_gets_a_new_session() -> TestResult {
     Ok(())
 }
 
-// ada's: a todo (1) with a sub-task (2), tagged +shop; a place (1) of a
-// kind (1); a view (1). And bob, signed in on the same database.
+// ada's: a todo (1), due today at a place (1, located: Kendal) of a kind
+// (1), tagged +shop, with sub-tasks (2, 3: two, so a move has somewhere to
+// go); a view (1) of the tag. And bob, signed in on the same database.
 async fn ada_and_bob() -> Result<(Pool, Router, Router), BoxError> {
     let pool = database().await?;
     let ada = app_on(pool.clone()).await?;
     let bob = app_as(pool.clone(), None, "bob").await?;
+    let today = crate::dates::today();
     for (uri, form) in [
-        ("/todos", "title=Milk+%2Bshop"),
-        ("/todos/1/subtasks", "title=Oat"),
-        ("/places", "name=Tesco&address="),
-        ("/places/1/edit", "name=Tesco&address=&new_kind=supermarket"),
-        ("/views", "name=Shop&tags=shop&due=any&done=sink"),
+        ("/todos", "title=Milk+%2Bshop".to_owned()),
+        ("/todos/1/subtasks", "title=Oat".to_owned()),
+        ("/todos/1/subtasks", "title=Rye".to_owned()),
+        ("/places", "name=Tesco&address=Kendal".to_owned()),
+        (
+            "/places/1/edit",
+            "name=Tesco&address=Kendal&new_kind=supermarket".to_owned(),
+        ),
+        (
+            "/todos/1/edit",
+            format!("title=Milk&due={today}&place=place%3A1&tags=shop"),
+        ),
+        ("/views", "name=Shop&tags=shop&due=any&done=sink".to_owned()),
     ] {
-        let res = ada.clone().oneshot(post(uri, form, false)?).await?;
+        let res = ada.clone().oneshot(post(uri, &form, false)?).await?;
         assert_eq!(res.status(), StatusCode::SEE_OTHER, "{uri}");
     }
+    // Located (a GET, as a browser follows the redirect).
+    ada.clone().oneshot(get("/places/1/locate")?).await?;
     Ok((pool, ada, bob))
 }
 
+// What of ada's might show: none of it may, to bob.
+const HERS: [&str; 7] = [
+    "Milk",
+    "Oat",
+    "Rye",
+    "Tesco",
+    "Kendal",
+    "supermarket",
+    "Shop",
+];
+
 // Each account's data is its own: nothing of ada's shows to bob, by any
-// page; her ids are gone (404) to him.
+// page (each shows it to ada, so the check can fail); her ids are gone
+// (404) to him.
 #[tokio::test]
 async fn another_accounts_data_is_out_of_sight() -> TestResult {
-    let (_, _, bob) = ada_and_bob().await?;
-    for uri in ["/todos", "/places", "/views", "/calendar", "/map"] {
+    let (_, ada, bob) = ada_and_bob().await?;
+    for (uri, shows) in [
+        ("/todos", "Milk"),
+        ("/places", "Tesco"),
+        ("/views", "Shop"),
+        ("/calendar", "Milk"),
+        ("/map", "Milk"),
+        ("/places/1", "Milk"),
+        ("/tags/shop", "Oat"),
+        ("/views/1", "Oat"),
+    ] {
+        let hers = body_string(ada.clone().oneshot(get(uri)?).await?).await?;
+        assert!(hers.contains(shows), "ada's {uri} lacks {shows}: {hers}");
         let page = body_string(bob.clone().oneshot(get(uri)?).await?).await?;
-        for hers in ["Milk", "Tesco", "supermarket", "Shop"] {
-            assert!(!page.contains(hers), "{uri} shows {hers}: {page}");
+        for word in HERS {
+            assert!(!page.contains(word), "bob's {uri} shows {word}: {page}");
         }
     }
     for uri in [
         "/todos/1/edit",
+        "/todos/2/edit",
+        "/todos/3/edit",
         "/places/1",
         "/places/1/edit",
         "/kinds/1/edit",
@@ -409,20 +456,23 @@ async fn another_accounts_data_is_out_of_sight() -> TestResult {
     Ok(())
 }
 
-// Nor can bob change it, by any route, or point at it from his own; and
-// the same names are his to use.
+// Nor can bob change any of it, by any route (plain or htmx), or see it in
+// an answer; nor point at it from his own; and the same names are his.
 #[tokio::test]
 async fn another_accounts_data_is_out_of_reach() -> TestResult {
     let (pool, _, bob) = ada_and_bob().await?;
     let send = |req| bob.clone().oneshot(req);
+    let before = snapshot(&pool, 1).await?;
     for (uri, form) in [
         ("/todos/1/done", "done=on"),
         ("/todos/1/edit", "title=Bob%27s&due=&place=&tags="),
         ("/todos/1/subtasks", "title=Bob%27s"),
         ("/todos/2/up", ""),
-        ("/todos/order", "order=1"),
+        ("/todos/2/down", ""),
+        ("/todos/order", "order=2%2C1&parent=1"),
         ("/todos/1/delete", ""),
         ("/places/1/edit", "name=Bob%27s&address="),
+        ("/places/1/locate", "pick=54.32%2C-2.74&address=Kendal"),
         ("/places/1/tick", "todo=1&done=on"),
         ("/places/1/delete", ""),
         ("/kinds/1/edit", "name=bobs"),
@@ -433,22 +483,17 @@ async fn another_accounts_data_is_out_of_reach() -> TestResult {
         ("/tags/shop", "title=Bob%27s"),
         ("/tags/shop/tick", "todo=1&done=on"),
     ] {
-        send(post(uri, form, false)?).await?;
+        for htmx in [false, true] {
+            let body = body_string(send(post(uri, form, htmx)?).await?).await?;
+            for word in HERS {
+                assert!(
+                    !body.contains(word),
+                    "{uri} (htmx {htmx}) answered {word}: {body}"
+                );
+            }
+        }
     }
-    let hers = count(
-        &pool,
-        "SELECT COUNT(*) FROM todos WHERE user_id = 1 AND NOT done AND title IN ('Milk', 'Oat')",
-    )
-    .await?;
-    assert_eq!(hers, 2);
-    for (table, name) in [
-        ("places", "Tesco"),
-        ("kinds", "supermarket"),
-        ("views", "Shop"),
-    ] {
-        let query = format!("SELECT COUNT(*) FROM {table} WHERE user_id = 1 AND name = '{name}'");
-        assert_eq!(count(&pool, &query).await?, 1, "{table}");
-    }
+    assert_eq!(snapshot(&pool, 1).await?, before, "ada's rows changed");
     let made = count(&pool, "SELECT COUNT(*) FROM todos WHERE user_id = 2").await?;
     assert_eq!(made, 0, "bob's posts made nothing under ada's");
 
@@ -456,11 +501,11 @@ async fn another_accounts_data_is_out_of_reach() -> TestResult {
     send(post("/todos", "title=Bread", false)?).await?;
     for at in ["place%3A1", "kind%3A1"] {
         let form = format!("title=Bread&due=&place={at}&tags=");
-        let res = send(post("/todos/3/edit", &form, false)?).await?;
+        let res = send(post("/todos/4/edit", &form, false)?).await?;
         assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{at}");
     }
     let pointed =
-        "SELECT COUNT(*) FROM todos WHERE id = 3 AND (place_id IS NOT NULL OR kind_id IS NOT NULL)";
+        "SELECT COUNT(*) FROM todos WHERE id = 4 AND (place_id IS NOT NULL OR kind_id IS NOT NULL)";
     assert_eq!(count(&pool, pointed).await?, 0);
     // Nor take her tag into a view.
     let res = send(post(

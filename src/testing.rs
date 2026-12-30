@@ -142,7 +142,7 @@ pub async fn signed_out(pool: Pool, geocoder: Option<Geocoder>) -> Result<Router
 
 // The account every test database starts with (`database`), which the
 // signed-in apps (`app_on`, `app_with`) are signed in as.
-pub const ADA: crate::accounts::Owner = crate::accounts::Owner(1);
+pub const ADA: crate::accounts::Owner = crate::accounts::Owner::for_tests(1);
 
 // The test accounts' password, hashed once (argon2 takes a while).
 pub const PASSWORD: &str = "correct horse";
@@ -339,4 +339,29 @@ pub async fn trip() -> Result<(Router, Pool), BoxError> {
         .await?;
     crate::todos::insert_subtask(&pool, crate::testing::ADA, 1, "Snacks").await?;
     Ok((app, pool))
+}
+
+// Every row an account owns, in every owned table, as text: to compare
+// before and after something that mustn't touch them.
+pub async fn snapshot(pool: &Pool, user: i64) -> Result<String, BoxError> {
+    let mut all = Vec::new();
+    for table in [
+        "todos",
+        "places",
+        "kinds",
+        "tags",
+        "views",
+        "place_kinds",
+        "todo_tags",
+        "view_tags",
+    ] {
+        let rows: Option<String> = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT jsonb_agg(to_jsonb(x) ORDER BY to_jsonb(x)::text)::text
+             FROM {table} x WHERE user_id = {user}"
+        )))
+        .fetch_one(pool)
+        .await?;
+        all.push(format!("{table}: {}", rows.unwrap_or_default()));
+    }
+    Ok(all.join("\n"))
 }

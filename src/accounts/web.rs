@@ -191,10 +191,25 @@ pub async fn nav(req: FrameRequest<Pool>) -> Option<Markup> {
 }
 
 // The signed-in account, for a handler: its data is the only data it sees.
-// A newtype, so it can't be passed where a todo's or a place's id goes.
-// (Behind `private`, so there always is one; otherwise a 401.)
+// A newtype, so it can't be passed where a todo's or a place's id goes, and
+// made only here (from the session, or an SSH visitor's account), so a
+// handler can't conjure one from a number. (Behind `private`, so there
+// always is one; otherwise a 401.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Owner(pub i64);
+pub struct Owner(pub(in crate::accounts) i64);
+
+impl Owner {
+    // Its id, for queries.
+    pub const fn id(self) -> i64 {
+        self.0
+    }
+
+    // ada, for tests (`testing::ADA`).
+    #[cfg(test)]
+    pub(crate) const fn for_tests(id: i64) -> Self {
+        Self(id)
+    }
+}
 
 impl<S: Send + Sync> FromRequestParts<S> for Owner {
     type Rejection = StatusCode;

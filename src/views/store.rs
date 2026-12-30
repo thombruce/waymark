@@ -13,7 +13,7 @@ pub(super) async fn find(pool: &Pool, owner: Owner, id: i64) -> Result<Option<Vi
         View,
         r#"SELECT id, name::text AS "name!", due, done FROM views WHERE id = $1 AND user_id = $2"#,
         id,
-        owner.0
+        owner.id()
     )
     .fetch_optional(pool)
     .await
@@ -25,7 +25,7 @@ pub(super) async fn tag_names(pool: &Pool, owner: Owner, view: i64) -> Result<Ve
         r#"SELECT g.name::text AS "name!" FROM view_tags vt JOIN tags g ON g.id = vt.tag_id
            WHERE vt.view_id = $1 AND vt.user_id = $2 ORDER BY g.name"#,
         view,
-        owner.0
+        owner.id()
     )
     .fetch_all(pool)
     .await
@@ -45,14 +45,14 @@ async fn set_tags(
     sqlx::query!(
         "DELETE FROM view_tags WHERE view_id = $1 AND user_id = $2",
         view,
-        owner.0
+        owner.id()
     )
     .execute(&mut *conn)
     .await?;
     sqlx::query!(
         "INSERT INTO view_tags (user_id, view_id, tag_id)
          SELECT $1, $2, tag FROM UNNEST($3::bigint[]) AS tag ON CONFLICT DO NOTHING",
-        owner.0,
+        owner.id(),
         view,
         tags
     )
@@ -78,7 +78,7 @@ pub(super) async fn all(pool: &Pool, owner: Owner) -> Result<Vec<(View, Vec<Stri
         View,
         r#"SELECT id, name::text AS "name!", due, done FROM views
            WHERE user_id = $1 ORDER BY name, id"#,
-        owner.0
+        owner.id()
     )
     .fetch_all(pool)
     .await?;
@@ -96,7 +96,7 @@ pub(super) async fn insert(pool: &Pool, owner: Owner, checked: &Checked) -> Resu
     db::write_lock(&mut tx).await?;
     let id = sqlx::query_scalar!(
         "INSERT INTO views (user_id, name, due, done) VALUES ($1, $2::text, $3, $4) RETURNING id",
-        owner.0,
+        owner.id(),
         checked.name,
         checked.due,
         checked.done
@@ -123,7 +123,7 @@ pub(super) async fn update(
         checked.due,
         checked.done,
         id,
-        owner.0
+        owner.id()
     )
     .execute(&mut *tx)
     .await?;
@@ -141,7 +141,7 @@ pub(super) async fn remove(pool: &Pool, owner: Owner, id: i64) -> Result<(), Err
     sqlx::query!(
         "DELETE FROM views WHERE id = $1 AND user_id = $2",
         id,
-        owner.0
+        owner.id()
     )
     .execute(&mut *tx)
     .await?;

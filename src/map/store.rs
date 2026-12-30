@@ -40,7 +40,7 @@ pub(super) async fn stops(pool: &Pool, owner: Owner) -> Result<Vec<Stop>, Error>
                AND NOT t.under_history
            ORDER BY p.name, p.id, t.effective_due IS NULL, t.effective_due,
                t.list_position, t.parent_id IS NOT NULL, t.position, t.id"#,
-        owner.0
+        owner.id()
     )
     .fetch_all(pool)
     .await

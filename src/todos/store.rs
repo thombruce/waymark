@@ -54,7 +54,7 @@ pub(super) async fn set_order(
     let current = sqlx::query_scalar!(
         "SELECT id FROM todos WHERE user_id = $1 AND parent_id IS NOT DISTINCT FROM $2
          ORDER BY position, id",
-        owner.0,
+        owner.id(),
         parent
     )
     .fetch_all(&mut *tx)
@@ -72,7 +72,7 @@ pub(super) async fn set_order(
             "UPDATE todos SET position = $1 WHERE id = $2 AND user_id = $3",
             position,
             id,
-            owner.0
+            owner.id()
         )
         .execute(&mut *tx)
         .await?;
@@ -109,7 +109,7 @@ pub async fn insert_tagged(
         "INSERT INTO todos (user_id, title, due, position)
          VALUES ($1, $2, $3, (SELECT COALESCE(MAX(position), 0) + 1 FROM todos WHERE user_id = $1))
          RETURNING id",
-        owner.0,
+        owner.id(),
         title,
         due
     )
@@ -147,7 +147,7 @@ pub async fn insert_subtask_tagged(
         "INSERT INTO todos (user_id, title, parent_id, position)
          SELECT $1, $2, id, (SELECT COALESCE(MAX(position), 0) + 1 FROM todos WHERE user_id = $1)
          FROM todos WHERE id = $3 AND user_id = $1 AND parent_id IS NULL RETURNING id",
-        owner.0,
+        owner.id(),
         title,
         parent
     )
@@ -164,7 +164,7 @@ pub async fn insert_subtask_tagged(
 pub async fn subtasks(pool: &Pool, owner: Owner, parent: i64) -> Result<Vec<Todo>, Error> {
     select_todos!(
         "WHERE user_id = $1 AND parent_id = $2 ORDER BY position, id",
-        owner.0,
+        owner.id(),
         parent
     )
     .fetch_all(pool)
@@ -173,7 +173,7 @@ pub async fn subtasks(pool: &Pool, owner: Owner, parent: i64) -> Result<Vec<Todo
 
 // One todo, if it exists (and is this account's).
 pub async fn find(pool: &Pool, owner: Owner, id: i64) -> Result<Option<Todo>, Error> {
-    select_todos!("WHERE user_id = $1 AND id = $2", owner.0, id)
+    select_todos!("WHERE user_id = $1 AND id = $2", owner.id(), id)
         .fetch_optional(pool)
         .await
 }
@@ -212,7 +212,7 @@ pub async fn update(
         repeat.map(|r| r.unit.column()),
         repeat.map(|r| r.from.column()),
         id,
-        owner.0
+        owner.id()
     )
     .execute(&mut *tx)
     .await?;
@@ -233,7 +233,7 @@ pub async fn set_due(pool: &Pool, owner: Owner, id: i64, due: Option<Date>) -> R
         "UPDATE todos SET due = $1 WHERE id = $2 AND user_id = $3",
         due,
         id,
-        owner.0
+        owner.id()
     )
     .execute(&mut *tx)
     .await?;
@@ -259,7 +259,7 @@ pub async fn set_done(
         done,
         today,
         id,
-        owner.0
+        owner.id()
     )
     .execute(&mut *tx)
     .await?;
@@ -282,7 +282,7 @@ pub async fn toggle_done(pool: &Pool, owner: Owner, id: i64) -> Result<bool, Err
          WHERE t.id = $2 AND t.user_id = $3 AND NOT is_history(t) RETURNING done",
         today,
         id,
-        owner.0
+        owner.id()
     )
     .fetch_optional(&mut *tx)
     .await?;
@@ -303,7 +303,7 @@ async fn roll(conn: &mut PgConnection, owner: Owner, id: i64, today: Date) -> Re
                 repeat_every, repeat_unit, repeat_from, series_id
          FROM todos WHERE id = $1 AND user_id = $2",
         id,
-        owner.0
+        owner.id()
     )
     .fetch_optional(&mut *conn)
     .await?;
@@ -324,7 +324,7 @@ async fn roll(conn: &mut PgConnection, owner: Owner, id: i64, today: Date) -> Re
          LIMIT 1",
         series,
         id,
-        owner.0
+        owner.id()
     )
     .fetch_optional(&mut *conn)
     .await?;
@@ -335,7 +335,7 @@ async fn roll(conn: &mut PgConnection, owner: Owner, id: i64, today: Date) -> Re
     let first = sqlx::query_scalar!(
         "SELECT due FROM todos WHERE id = $1 AND user_id = $2",
         series,
-        owner.0
+        owner.id()
     )
     .fetch_optional(&mut *conn)
     .await?;
@@ -347,7 +347,7 @@ async fn roll(conn: &mut PgConnection, owner: Owner, id: i64, today: Date) -> Re
         "UPDATE todos SET series_id = $1 WHERE id = $2 AND user_id = $3",
         series,
         id,
-        owner.0
+        owner.id()
     )
     .execute(&mut *conn)
     .await?;
@@ -355,7 +355,7 @@ async fn roll(conn: &mut PgConnection, owner: Owner, id: i64, today: Date) -> Re
         "INSERT INTO todos (user_id, title, due, place_id, kind_id, position,
                             repeat_every, repeat_unit, repeat_from, series_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id",
-        owner.0,
+        owner.id(),
         ticked.title,
         next,
         ticked.place_id,
@@ -374,7 +374,7 @@ async fn roll(conn: &mut PgConnection, owner: Owner, id: i64, today: Date) -> Re
          WHERE parent_id = $2 AND user_id = $3",
         copy,
         id,
-        owner.0
+        owner.id()
     )
     .execute(&mut *conn)
     .await?;
@@ -384,7 +384,7 @@ async fn roll(conn: &mut PgConnection, owner: Owner, id: i64, today: Date) -> Re
          SELECT user_id, $1, tag_id FROM todo_tags WHERE todo_id = $2 AND user_id = $3",
         copy,
         id,
-        owner.0
+        owner.id()
     )
     .execute(&mut *conn)
     .await?;
@@ -397,7 +397,7 @@ pub(super) async fn next_copy(pool: &Pool, owner: Owner, id: i64) -> Result<Opti
         "SELECT n.id FROM todos t JOIN todos n ON n.series_id = t.series_id AND n.user_id = t.user_id
          WHERE t.id = $1 AND t.user_id = $2 AND NOT n.done ORDER BY n.id DESC LIMIT 1",
         id,
-        owner.0
+        owner.id()
     )
     .fetch_optional(pool)
     .await
@@ -409,7 +409,7 @@ pub async fn history(pool: &Pool, owner: Owner, series: i64) -> Result<Vec<Optio
         "SELECT COALESCE(done_on, due) FROM todos
          WHERE (series_id = $1 OR id = $1) AND user_id = $2 AND done ORDER BY id DESC LIMIT 12",
         series,
-        owner.0
+        owner.id()
     )
     .fetch_all(pool)
     .await
@@ -421,7 +421,7 @@ pub async fn remove(pool: &Pool, owner: Owner, id: i64) -> Result<(), Error> {
     sqlx::query!(
         "DELETE FROM todos WHERE id = $1 AND user_id = $2",
         id,
-        owner.0
+        owner.id()
     )
     .execute(&mut *tx)
     .await?;
@@ -442,7 +442,7 @@ pub async fn swap_with_neighbour(
     let found = sqlx::query!(
         "SELECT position, parent_id FROM todos WHERE id = $1 AND user_id = $2",
         id,
-        owner.0
+        owner.id()
     )
     .fetch_optional(&mut *tx)
     .await?;
@@ -458,7 +458,7 @@ pub async fn swap_with_neighbour(
              ORDER BY t.position DESC, t.id DESC LIMIT 1",
             found.position,
             found.parent_id,
-            owner.0
+            owner.id()
         )
         .fetch_optional(&mut *tx)
         .await?
@@ -470,7 +470,7 @@ pub async fn swap_with_neighbour(
              ORDER BY t.position, t.id LIMIT 1",
             found.position,
             found.parent_id,
-            owner.0
+            owner.id()
         )
         .fetch_optional(&mut *tx)
         .await?
@@ -484,7 +484,7 @@ pub async fn swap_with_neighbour(
             "UPDATE todos SET position = $1 WHERE id = $2 AND user_id = $3",
             to,
             todo,
-            owner.0
+            owner.id()
         )
         .execute(&mut *tx)
         .await?;
@@ -505,7 +505,7 @@ pub async fn due_between(
     select_todos!(
         "WHERE user_id = $1 AND effective_due BETWEEN $2 AND $3 AND NOT under_history
          ORDER BY effective_due, list_position, parent_id IS NOT NULL, position, id",
-        owner.0,
+        owner.id(),
         first,
         last
     )
@@ -526,7 +526,7 @@ pub async fn suggestions(pool: &Pool, owner: Owner) -> Result<Vec<String>, Error
         "SELECT title FROM todos
          WHERE id IN (SELECT MAX(id) FROM todos WHERE user_id = $1 GROUP BY lower(title))
          ORDER BY id DESC LIMIT 100",
-        owner.0
+        owner.id()
     )
     .fetch_all(pool)
     .await
@@ -542,7 +542,7 @@ pub async fn at_place(pool: &Pool, owner: Owner, place: i64) -> Result<Vec<Todo>
             OR effective_kind_id IN (SELECT kind_id FROM place_kinds WHERE place_id = $2))
          AND current
          ORDER BY list_position, parent_id IS NOT NULL, position, id",
-        owner.0,
+        owner.id(),
         place
     )
     .fetch_all(pool)
@@ -558,7 +558,7 @@ pub async fn tagged(pool: &Pool, owner: Owner, tag: i64) -> Result<Vec<Todo>, Er
                      WHERE todo_id IN (todo_rows.id, todo_rows.parent_id) AND tag_id = $2)
          AND current
          ORDER BY list_position, parent_id IS NOT NULL, position, id",
-        owner.0,
+        owner.id(),
         tag
     )
     .fetch_all(pool)
@@ -603,7 +603,7 @@ pub async fn in_view(
         today,
         due,
         done,
-        owner.0
+        owner.id()
     )
     .fetch_all(pool)
     .await
@@ -614,7 +614,7 @@ pub async fn todos(pool: &Pool, owner: Owner) -> Result<Vec<Todo>, Error> {
     select_todos!(
         "WHERE user_id = $1 AND current
          ORDER BY list_position, parent_id IS NOT NULL, position, id",
-        owner.0
+        owner.id()
     )
     .fetch_all(pool)
     .await
@@ -626,7 +626,7 @@ pub async fn is_current(pool: &Pool, owner: Owner, id: i64) -> Result<bool, Erro
     let found = sqlx::query_scalar!(
         "SELECT t.id FROM todos t WHERE t.id = $1 AND t.user_id = $2 AND NOT is_history(t)",
         id,
-        owner.0
+        owner.id()
     )
     .fetch_optional(pool)
     .await?;

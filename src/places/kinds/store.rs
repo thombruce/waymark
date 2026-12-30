@@ -10,7 +10,7 @@ pub async fn all(pool: &Pool, owner: Owner) -> Result<Vec<Kind>, Error> {
     sqlx::query_as!(
         Kind,
         r#"SELECT id, name::text AS "name!" FROM kinds WHERE user_id = $1 ORDER BY name, id"#,
-        owner.0
+        owner.id()
     )
     .fetch_all(pool)
     .await
@@ -22,7 +22,7 @@ pub async fn names_of(pool: &Pool, owner: Owner, place: i64) -> Result<Vec<Strin
         r#"SELECT k.name::text AS "name!" FROM kinds k JOIN place_kinds pk ON pk.kind_id = k.id
            WHERE pk.place_id = $1 AND pk.user_id = $2 ORDER BY k.name"#,
         place,
-        owner.0
+        owner.id()
     )
     .fetch_all(pool)
     .await
@@ -33,7 +33,7 @@ pub async fn of_place(pool: &Pool, owner: Owner, place: i64) -> Result<Vec<i64>,
     sqlx::query_scalar!(
         "SELECT kind_id FROM place_kinds WHERE place_id = $1 AND user_id = $2",
         place,
-        owner.0
+        owner.id()
     )
     .fetch_all(pool)
     .await
@@ -46,7 +46,7 @@ pub async fn with_places(pool: &Pool, owner: Owner) -> Result<Vec<(Kind, Vec<Str
     let links = sqlx::query!(
         r#"SELECT pk.kind_id, p.name::text AS "name!" FROM place_kinds pk
            JOIN places p ON p.id = pk.place_id WHERE pk.user_id = $1 ORDER BY p.name"#,
-        owner.0
+        owner.id()
     )
     .fetch_all(pool)
     .await?;
@@ -77,14 +77,14 @@ pub async fn set_for_place(
     sqlx::query!(
         "DELETE FROM place_kinds WHERE place_id = $1 AND user_id = $2",
         place,
-        owner.0
+        owner.id()
     )
     .execute(&mut *conn)
     .await?;
     sqlx::query!(
         "INSERT INTO place_kinds (user_id, place_id, kind_id)
          SELECT $1, $2, id FROM kinds WHERE user_id = $1 AND id = ANY($3) ON CONFLICT DO NOTHING",
-        owner.0,
+        owner.id(),
         place,
         kinds
     )
@@ -93,7 +93,7 @@ pub async fn set_for_place(
     if let Some(name) = new {
         sqlx::query!(
             "INSERT INTO kinds (user_id, name) VALUES ($1, $2::text) ON CONFLICT DO NOTHING",
-            owner.0,
+            owner.id(),
             name
         )
         .execute(&mut *conn)
@@ -102,7 +102,7 @@ pub async fn set_for_place(
             "INSERT INTO place_kinds (user_id, place_id, kind_id)
              SELECT $1, $2, id FROM kinds WHERE user_id = $1 AND name = $3::text::citext
              ON CONFLICT DO NOTHING",
-            owner.0,
+            owner.id(),
             place,
             name
         )
@@ -116,7 +116,7 @@ pub(super) async fn find(pool: &Pool, owner: Owner, id: i64) -> Result<Option<St
     sqlx::query_scalar!(
         r#"SELECT name::text AS "name!" FROM kinds WHERE id = $1 AND user_id = $2"#,
         id,
-        owner.0
+        owner.id()
     )
     .fetch_optional(pool)
     .await
@@ -130,7 +130,7 @@ pub(super) async fn rename(pool: &Pool, owner: Owner, id: i64, name: &str) -> Re
         "UPDATE kinds SET name = $1::text::citext WHERE id = $2 AND user_id = $3",
         name,
         id,
-        owner.0
+        owner.id()
     )
     .execute(&mut *tx)
     .await?;
@@ -146,7 +146,7 @@ pub(super) async fn remove(pool: &Pool, owner: Owner, id: i64) -> Result<(), Err
     sqlx::query!(
         "DELETE FROM kinds WHERE id = $1 AND user_id = $2",
         id,
-        owner.0
+        owner.id()
     )
     .execute(&mut *tx)
     .await?;
