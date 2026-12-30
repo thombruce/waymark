@@ -1282,6 +1282,31 @@ fn titles_are_trimmed_and_bounded() {
     assert!(validate("\u{1b}[31mMilk").is_err());
 }
 
+// The write lock is an account's: while ada's is held, bob's writes go
+// ahead and hers wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_accounts_writes_dont_wait_on_anothers() -> TestResult {
+    use crate::todos::insert;
+    use std::time::Duration;
+    let pool = crate::testing::database().await?;
+    let bob = crate::accounts::Owner::for_tests(
+        crate::accounts::insert(&pool, "bob", &PASSWORD_HASH).await?,
+    );
+    let mut held = pool.begin().await?;
+    crate::db::write_lock(&mut held, ADA).await?;
+
+    tokio::time::timeout(Duration::from_secs(2), insert(&pool, bob, "Bread", None)).await??;
+    let hers = tokio::spawn({
+        let pool = pool.clone();
+        async move { insert(&pool, ADA, "Milk", None).await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!hers.is_finished(), "ada's write went ahead of her lock");
+    held.commit().await?;
+    tokio::time::timeout(Duration::from_secs(2), hers).await???;
+    Ok(())
+}
+
 // Writes at once go one at a time (the write lock): adds take distinct
 // positions, tags in either order don't deadlock, and moves from either
 // side of a todo keep positions distinct...

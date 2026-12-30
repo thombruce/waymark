@@ -125,7 +125,7 @@ pub(super) async fn find(pool: &Pool, owner: Owner, id: i64) -> Result<Option<St
 // False if it's gone.
 pub(super) async fn rename(pool: &Pool, owner: Owner, id: i64, name: &str) -> Result<bool, Error> {
     let mut tx = pool.begin().await?;
-    db::write_lock(&mut tx).await?;
+    db::write_lock(&mut tx, owner).await?;
     let saved = sqlx::query!(
         "UPDATE kinds SET name = $1::text::citext WHERE id = $2 AND user_id = $3",
         name,
@@ -142,7 +142,7 @@ pub(super) async fn rename(pool: &Pool, owner: Owner, id: i64, name: &str) -> Re
 // and SET NULL (kind_id)).
 pub(super) async fn remove(pool: &Pool, owner: Owner, id: i64) -> Result<(), Error> {
     let mut tx = pool.begin().await?;
-    db::write_lock(&mut tx).await?;
+    db::write_lock(&mut tx, owner).await?;
     sqlx::query!(
         "DELETE FROM kinds WHERE id = $1 AND user_id = $2",
         id,

@@ -93,7 +93,7 @@ pub(super) async fn all(pool: &Pool, owner: Owner) -> Result<Vec<(View, Vec<Stri
 // A new view and its tags, in one transaction; its id.
 pub(super) async fn insert(pool: &Pool, owner: Owner, checked: &Checked) -> Result<i64, Error> {
     let mut tx = pool.begin().await?;
-    db::write_lock(&mut tx).await?;
+    db::write_lock(&mut tx, owner).await?;
     let id = sqlx::query_scalar!(
         "INSERT INTO views (user_id, name, due, done) VALUES ($1, $2::text, $3, $4) RETURNING id",
         owner.id(),
@@ -116,7 +116,7 @@ pub(super) async fn update(
     checked: &Checked,
 ) -> Result<bool, Error> {
     let mut tx = pool.begin().await?;
-    db::write_lock(&mut tx).await?;
+    db::write_lock(&mut tx, owner).await?;
     let saved = sqlx::query!(
         "UPDATE views SET name = $1::text, due = $2, done = $3 WHERE id = $4 AND user_id = $5",
         checked.name,
@@ -137,7 +137,7 @@ pub(super) async fn update(
 
 pub(super) async fn remove(pool: &Pool, owner: Owner, id: i64) -> Result<(), Error> {
     let mut tx = pool.begin().await?;
-    db::write_lock(&mut tx).await?;
+    db::write_lock(&mut tx, owner).await?;
     sqlx::query!(
         "DELETE FROM views WHERE id = $1 AND user_id = $2",
         id,
