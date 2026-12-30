@@ -7,10 +7,11 @@ use sqlx::{AssertSqlSafe, Connection, PgConnection};
 use tokio::sync::OnceCell;
 
 use crate::db::{self, Pool};
+use crate::places::geocode::Geocoder;
 use crate::site;
 use axum::Router;
 use axum::body::Body;
-use axum::http::header::LOCATION;
+use axum::http::header::{COOKIE, LOCATION, SET_COOKIE};
 use axum::http::{HeaderValue, Request, StatusCode};
 use tower::ServiceExt; // for `oneshot`
 
@@ -99,9 +100,52 @@ pub async fn test_app() -> Result<Router, BoxError> {
     app_on(database().await?).await
 }
 
+// The app on `pool`, signed in as a test account (every request carries its
+// session cookie).
 pub async fn app_on(pool: Pool) -> Result<Router, BoxError> {
-    let site = site(pool, Some(geocoder().await?));
+    let geocoder = geocoder().await?;
+    app_with(pool, Some(geocoder)).await
+}
+
+pub async fn app_with(pool: Pool, geocoder: Option<Geocoder>) -> Result<Router, BoxError> {
+    let app = signed_out(pool.clone(), geocoder).await?;
+    let cookie = sign_in(&app, &pool, "ada").await?;
+    Ok(app.layer(axum::middleware::map_request(
+        move |mut req: Request<Body>| {
+            let cookie = cookie.clone();
+            async move {
+                req.headers_mut().insert(COOKIE, cookie);
+                req
+            }
+        },
+    )))
+}
+
+// The app on `pool`, signed out.
+pub async fn signed_out(pool: Pool, geocoder: Option<Geocoder>) -> Result<Router, BoxError> {
+    let sessions = crate::accounts::session_store(&pool).await?;
+    let site = site(pool, geocoder, sessions);
     Ok(site.router(&site.load()?))
+}
+
+// The test accounts' password, hashed once (argon2 takes a while).
+pub const PASSWORD: &str = "correct horse";
+static HASH: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| password_auth::generate_hash(PASSWORD));
+
+// An account `name` on `pool`, logged in through the form: its session
+// cookie.
+pub async fn sign_in(app: &Router, pool: &Pool, name: &str) -> Result<HeaderValue, BoxError> {
+    crate::accounts::insert(pool, name, &HASH).await?;
+    let form = format!("username={name}&password=correct+horse");
+    let res = app.clone().oneshot(post("/login", &form, false)?).await?;
+    let cookie = res
+        .headers()
+        .get(SET_COOKIE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .ok_or("logging in set no cookie")?;
+    Ok(HeaderValue::from_str(cookie)?)
 }
 
 // A stand-in geocoder on a local port, answering by the address:

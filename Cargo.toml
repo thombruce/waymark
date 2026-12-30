@@ -16,6 +16,14 @@ sherwood = "0.11.2"
 # Postgres through sqlx: SQL as written, checked against the database's
 # schema at compile time (`query!`). Migrations embedded and run on start.
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "migrate", "macros", "time"] }
+# Accounts: sessions in Postgres, signed-in state, argon2 password hashes
+# (as the guestbook does; Waymark owns this code).
+axum-login = "0.19"
+password-auth = "2"
+tower-sessions = "0.15"
+tower-sessions-sqlx-store = { version = "0.16", default-features = false, features = ["postgres"] }
+# Encoding the login page's `next`.
+form_urlencoded = "1"
 # Due dates; already in the tree (via ratatui).
 time = { version = "0.3.55", default-features = false, features = ["std"] }
 tokio = { version = "1.53.1", features = ["full"] }
@@ -45,3 +53,7 @@ panic_in_result_fn = "deny"
 panic = "deny"
 exit = "deny"
 as_conversions = "deny"
+
+# Argon2 is slow by design and much slower unoptimised: tests log in.
+[profile.dev.package.argon2]
+opt-level = 3

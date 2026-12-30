@@ -1,18 +1,25 @@
 //! Waymark: todos that know where and when, on Sherwood.
 //!
 //!   cargo run    # serve on :3000 (and SSH on :2222)
+//!   cargo run -- add-user NAME    # an account (the password on stdin)
 //!
 //! `$DATABASE_URL` names the Postgres database (see the README), migrated
 //! on start. Places' addresses are located with `$WAYMARK_GEOCODER_URL` (default OpenStreetMap's Nominatim), naming
 //! `$WAYMARK_CONTACT` (an email or URL) in its User-Agent when set.
 
 use axum::Extension;
-use axum::routing::{get, post};
+use axum::routing::{MethodRouter, get, post};
+use axum_login::AuthManagerLayerBuilder;
 use include_dir::{Dir, include_dir};
 use sherwood::{Action, Site};
+use tower_sessions::cookie::SameSite;
+use tower_sessions::cookie::time::Duration;
+use tower_sessions::{ExpiredDeletion, Expiry, SessionManagerLayer};
+use tower_sessions_sqlx_store::PostgresStore;
 
 use crate::db::Pool;
 
+mod accounts;
 mod calendar;
 mod checklist;
 mod dates;
@@ -30,46 +37,78 @@ static CONTENT: Dir = include_dir!("$CARGO_MANIFEST_DIR/content");
 // script and SortableJS.
 static ASSETS: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets");
 
-// ponytail: one list, no accounts. Anyone who can reach the server can edit
-// it, so it's for running locally until accounts come.
+// Waymark's routes need a signed-in account (`private`); its content pages,
+// /login and /logout don't. Sessions are cookies backed by `sessions` (the
+// database), kept for 30 days of inactivity.
+// ponytail: one list, shared by every account, until each owns its data.
+// ponytail: with the database down, the session layer answers first, a
+// bare 500, before any page can say "can't reach its database"; a layer
+// mapping that to the message if an outage ever needs a kinder page.
 // Without a geocoder, places aren't located (`places::locate` skips them).
-fn site(pool: Pool, geocoder: Option<places::geocode::Geocoder>) -> Site<Pool> {
+fn site(
+    pool: Pool,
+    geocoder: Option<places::geocode::Geocoder>,
+    sessions: PostgresStore,
+) -> Site<Pool> {
+    // Lax, not the default Strict: a link here from elsewhere arrives signed
+    // in. Cross-site posts stay refused, by the browser (Lax cookies aren't
+    // sent on them) and by Sherwood. Secure: HTTPS only, which browsers
+    // count localhost as.
+    let sessions = SessionManagerLayer::new(sessions)
+        .with_same_site(SameSite::Lax)
+        .with_secure(true)
+        .with_expiry(Expiry::OnInactivity(Duration::days(30)));
+    let auth = AuthManagerLayerBuilder::new(accounts::Backend::new(pool.clone()), sessions).build();
     Site::with_state(&CONTENT, pool)
         .layer(Extension(geocoder))
-        .route("/todos", get(todos::show).post(todos::add))
-        .route("/calendar", get(calendar::show))
-        .route("/map", get(map::show))
-        .route("/places", get(places::show).post(places::add))
-        .route("/places/{id}", get(places::here))
-        .route("/places/{id}/tick", post(places::tick))
-        .route("/tags/{name}", get(tags::show).post(tags::add_todo))
-        .route("/tags/{name}/tick", post(tags::tick))
-        .route("/views", get(views::show).post(views::add))
-        .route("/views/{id}", get(views::view))
-        .route("/views/{id}/tick", post(views::tick))
-        .route("/views/{id}/edit", get(views::edit).post(views::save))
-        .route("/views/{id}/delete", post(views::delete))
-        .route("/places/{id}/edit", get(places::edit).post(places::save))
+        .route("/login", get(accounts::login_form).post(accounts::login))
+        .route("/logout", post(accounts::logout))
+        // Attempts at a password: 5 a minute per client.
+        .rate_limit("/login", 5)
+        .frame(accounts::nav)
+        .route("/todos", private(get(todos::show).post(todos::add)))
+        .route("/calendar", private(get(calendar::show)))
+        .route("/map", private(get(map::show)))
+        .route("/places", private(get(places::show).post(places::add)))
+        .route("/places/{id}", private(get(places::here)))
+        .route("/places/{id}/tick", private(post(places::tick)))
+        .route(
+            "/tags/{name}",
+            private(get(tags::show).post(tags::add_todo)),
+        )
+        .route("/tags/{name}/tick", private(post(tags::tick)))
+        .route("/views", private(get(views::show).post(views::add)))
+        .route("/views/{id}", private(get(views::view)))
+        .route("/views/{id}/tick", private(post(views::tick)))
+        .route(
+            "/views/{id}/edit",
+            private(get(views::edit).post(views::save)),
+        )
+        .route("/views/{id}/delete", private(post(views::delete)))
+        .route(
+            "/places/{id}/edit",
+            private(get(places::edit).post(places::save)),
+        )
         .route(
             "/places/{id}/locate",
-            get(places::locate).post(places::pick),
+            private(get(places::locate).post(places::pick)),
         )
-        .route("/places/{id}/delete", post(places::delete))
+        .route("/places/{id}/delete", private(post(places::delete)))
         .route(
             "/kinds/{id}/edit",
-            get(places::kinds::edit).post(places::kinds::save),
+            private(get(places::kinds::edit).post(places::kinds::save)),
         )
-        .route("/kinds/{id}/delete", post(places::kinds::delete))
-        .route("/todos/order", post(todos::order))
+        .route("/kinds/{id}/delete", private(post(places::kinds::delete)))
+        .route("/todos/order", private(post(todos::order)))
         .route(
             "/todos/{id}/edit",
-            get(todos::edit::form).post(todos::edit::save),
+            private(get(todos::edit::form).post(todos::edit::save)),
         )
-        .route("/todos/{id}/subtasks", post(todos::add_subtask))
-        .route("/todos/{id}/done", post(todos::done))
-        .route("/todos/{id}/delete", post(todos::delete))
-        .route("/todos/{id}/up", post(todos::move_up))
-        .route("/todos/{id}/down", post(todos::move_down))
+        .route("/todos/{id}/subtasks", private(post(todos::add_subtask)))
+        .route("/todos/{id}/done", private(post(todos::done)))
+        .route("/todos/{id}/delete", private(post(todos::delete)))
+        .route("/todos/{id}/up", private(post(todos::move_up)))
+        .route("/todos/{id}/down", private(post(todos::move_down)))
         .nav("/todos", "Todos", 2)
         .nav("/calendar", "Calendar", 3)
         .nav("/places", "Places", 4)
@@ -115,10 +154,16 @@ fn site(pool: Pool, geocoder: Option<places::geocode::Geocoder>) -> Site<Pool> {
         .assets(&ASSETS)
         .stylesheet("waymark.css")
         .htmx()
+        .layer(auth)
+}
+
+// A route for the signed in (`accounts::require_user`).
+fn private(route: MethodRouter<Pool>) -> MethodRouter<Pool> {
+    route.layer(axum::middleware::from_fn(accounts::require_user))
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let url = std::env::var("DATABASE_URL")
         .map_err(|_| "set DATABASE_URL to a Postgres database (see the README)")?;
     // A geocoder that can't be built (say, no CA certificates in a slim
@@ -132,7 +177,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("waymark: locating places is off: {err}{cause}");
         })
         .ok();
-    site(db::connect(&url).await?, geocoder).serve().await?;
+    let pool = db::connect(&url).await?;
+    // `waymark add-user NAME` / `set-password NAME`: sign-up is closed.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [command, name] = args.as_slice() {
+        let mut password = String::new();
+        std::io::stdin().read_line(&mut password)?;
+        let password = password.trim_end_matches(['\n', '\r']);
+        let said = accounts::cli::run(&pool, command, name, password).await?;
+        println!("{said}");
+        return Ok(());
+    }
+    if !args.is_empty() {
+        return Err(accounts::cli::USAGE.into());
+    }
+    // Sessions past their expiry, swept hourly.
+    let sessions = accounts::session_store(&pool).await?;
+    tokio::spawn(
+        sessions
+            .clone()
+            .continuously_delete_expired(tokio::time::Duration::from_hours(1)),
+    );
+    site(pool, geocoder, sessions).serve().await?;
     Ok(())
 }
 
