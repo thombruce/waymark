@@ -5,6 +5,7 @@
 // in the page and CSS shows one. Weeks start on Monday.
 use std::collections::BTreeMap;
 
+use crate::accounts::Owner;
 use crate::db::Pool;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
@@ -31,13 +32,14 @@ pub struct Month {
 // GET /calendar[?month=2026-12]
 pub async fn show(
     State(pool): State<Pool>,
+    owner: Owner,
     content: SiteContent,
     Query(query): Query<Month>,
 ) -> Response {
     let today = dates::today();
     let first = first_of(&query.month).unwrap_or_else(|| start_of(today));
     let last = end_of(first);
-    match todos::due_between(&pool, first, last).await {
+    match todos::due_between(&pool, owner, first, last).await {
         Ok(todos) => {
             let body = calendar(first, last, today, &todos);
             let title = month_name(first);
@@ -209,10 +211,13 @@ fn day_todos(todos: Option<&Vec<&Todo>>, cut: bool) -> Markup {
 
 // The calendar over SSH: this month's agenda (the screen has no state of its
 // own to page through months with; the web does that).
-pub async fn text(pool: Pool) -> Result<Text<'static>, crate::db::Error> {
+pub async fn text(pool: Pool, user: Option<String>) -> Result<Text<'static>, crate::db::Error> {
+    let Some(owner) = crate::accounts::ssh_owner(&pool, user).await? else {
+        return Ok(Text::from(crate::accounts::SSH_SIGN_IN));
+    };
     let today = dates::today();
     let first = start_of(today);
-    let todos = todos::due_between(&pool, first, end_of(first)).await?;
+    let todos = todos::due_between(&pool, owner, first, end_of(first)).await?;
     let days = by_day(&todos);
     let dim = Style::default().add_modifier(Modifier::DIM);
     let mut lines = vec![
@@ -300,9 +305,9 @@ mod tests {
     async fn the_terminal_shows_this_months_agenda() -> crate::testing::TestResult {
         let pool = crate::testing::database().await?;
         let today = crate::dates::today();
-        crate::todos::insert(&pool, "Today's thing", Some(today)).await?;
-        crate::todos::insert(&pool, "Undated", None).await?;
-        let text = super::text(pool.clone()).await?;
+        crate::todos::insert(&pool, crate::testing::ADA, "Today's thing", Some(today)).await?;
+        crate::todos::insert(&pool, crate::testing::ADA, "Undated", None).await?;
+        let text = super::text(pool.clone(), Some("ada".to_owned())).await?;
         let lines: Vec<String> = text.lines.iter().map(ToString::to_string).collect();
         assert_eq!(
             lines.first(),

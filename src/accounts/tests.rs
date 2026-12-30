@@ -8,6 +8,7 @@ use axum::http::header::{COOKIE, LOCATION, SET_COOKIE};
 use axum::http::{HeaderValue, StatusCode};
 use tower::ServiceExt; // for `oneshot`
 
+use crate::db::Pool;
 use crate::testing::*;
 use sherwood::testing::BoxError;
 
@@ -154,8 +155,8 @@ async fn accounts_are_made_and_changed_by_command() -> TestResult {
     use crate::accounts::cli::run;
     let pool = database().await?;
     assert_eq!(
-        run(&pool, "add-user", "ada", PASSWORD).await,
-        Ok("Added ada.".to_owned())
+        run(&pool, "add-user", "cyd", PASSWORD).await,
+        Ok("Added cyd.".to_owned())
     );
     assert_eq!(
         run(&pool, "add-user", "ADA", PASSWORD).await,
@@ -176,6 +177,16 @@ async fn accounts_are_made_and_changed_by_command() -> TestResult {
     assert!(run(&pool, "remove-user", "ada", PASSWORD).await.is_err());
 
     let app: Router = signed_out(pool.clone(), None).await?;
+    // The new account's password works.
+    let res = app
+        .clone()
+        .oneshot(post(
+            "/login",
+            "username=cyd&password=correct+horse",
+            false,
+        )?)
+        .await?;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
     let res = app
         .clone()
         .oneshot(post(
@@ -360,5 +371,181 @@ async fn a_login_over_a_gone_account_gets_a_new_session() -> TestResult {
     assert_ne!(new, cookie.to_str()?);
     let res = app.oneshot(with_cookie(get("/todos")?, &cookie)).await?;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    Ok(())
+}
+
+// ada's: a todo (1), due today at a place (1, located: Kendal) of a kind
+// (1), tagged +shop, with sub-tasks (2, 3: two, so a move has somewhere to
+// go); a view (1) of the tag. And bob, signed in on the same database.
+async fn ada_and_bob() -> Result<(Pool, Router, Router), BoxError> {
+    let pool = database().await?;
+    let ada = app_on(pool.clone()).await?;
+    let bob = app_as(pool.clone(), None, "bob").await?;
+    let today = crate::dates::today();
+    for (uri, form) in [
+        ("/todos", "title=Milk+%2Bshop".to_owned()),
+        ("/todos/1/subtasks", "title=Oat".to_owned()),
+        ("/todos/1/subtasks", "title=Rye".to_owned()),
+        ("/places", "name=Tesco&address=Kendal".to_owned()),
+        (
+            "/places/1/edit",
+            "name=Tesco&address=Kendal&new_kind=supermarket".to_owned(),
+        ),
+        (
+            "/todos/1/edit",
+            format!("title=Milk&due={today}&place=place%3A1&tags=shop"),
+        ),
+        ("/views", "name=Shop&tags=shop&due=any&done=sink".to_owned()),
+    ] {
+        let res = ada.clone().oneshot(post(uri, &form, false)?).await?;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER, "{uri}");
+    }
+    // Located (a GET, as a browser follows the redirect).
+    ada.clone().oneshot(get("/places/1/locate")?).await?;
+    let located = count(&pool, "SELECT COUNT(*) FROM places WHERE lat IS NOT NULL").await?;
+    assert_eq!(located, 1, "the map's check needs her place on it");
+    Ok((pool, ada, bob))
+}
+
+// What of ada's might show: none of it may, to bob.
+const HERS: [&str; 7] = [
+    "Milk",
+    "Oat",
+    "Rye",
+    "Tesco",
+    "Kendal",
+    "supermarket",
+    "Shop",
+];
+
+// Each account's data is its own: nothing of ada's shows to bob, by any
+// page (each shows it to ada, so the check can fail); her ids are gone
+// (404) to him.
+#[tokio::test]
+async fn another_accounts_data_is_out_of_sight() -> TestResult {
+    let (_, ada, bob) = ada_and_bob().await?;
+    for (uri, shows) in [
+        ("/todos", "Milk"),
+        ("/places", "Tesco"),
+        ("/views", "Shop"),
+        ("/calendar", "Milk"),
+        ("/map", "Milk"),
+        ("/places/1", "Milk"),
+        ("/tags/shop", "Oat"),
+        ("/views/1", "Oat"),
+    ] {
+        let hers = body_string(ada.clone().oneshot(get(uri)?).await?).await?;
+        assert!(hers.contains(shows), "ada's {uri} lacks {shows}: {hers}");
+        let page = body_string(bob.clone().oneshot(get(uri)?).await?).await?;
+        for word in HERS {
+            assert!(!page.contains(word), "bob's {uri} shows {word}: {page}");
+        }
+    }
+    for uri in [
+        "/todos/1/edit",
+        "/todos/2/edit",
+        "/todos/3/edit",
+        "/places/1",
+        "/places/1/edit",
+        "/kinds/1/edit",
+        "/views/1",
+        "/views/1/edit",
+        "/tags/shop",
+    ] {
+        let res = bob.clone().oneshot(get(uri)?).await?;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
+    Ok(())
+}
+
+// Nor can bob change any of it, by any route (plain or htmx), or see it in
+// an answer; nor point at it from his own; and the same names are his.
+#[tokio::test]
+async fn another_accounts_data_is_out_of_reach() -> TestResult {
+    let (pool, _, bob) = ada_and_bob().await?;
+    let send = |req| bob.clone().oneshot(req);
+    let before = snapshot(&pool, 1).await?;
+    for (uri, form) in [
+        ("/todos/1/done", "done=on"),
+        ("/todos/1/edit", "title=Bob%27s&due=&place=&tags="),
+        ("/todos/1/subtasks", "title=Bob%27s"),
+        ("/todos/2/up", ""),
+        ("/todos/2/down", ""),
+        ("/todos/order", "order=2%2C1&parent=1"),
+        ("/todos/1/delete", ""),
+        ("/places/1/edit", "name=Bob%27s&address="),
+        ("/places/1/locate", "pick=54.32%2C-2.74&address=Kendal"),
+        ("/places/1/tick", "todo=1&done=on"),
+        ("/places/1/delete", ""),
+        ("/kinds/1/edit", "name=bobs"),
+        ("/kinds/1/delete", ""),
+        ("/views/1/edit", "name=Bob%27s&tags=&due=any&done=sink"),
+        ("/views/1/tick", "todo=1&done=on"),
+        ("/views/1/delete", ""),
+        ("/tags/shop", "title=Bob%27s"),
+        ("/tags/shop/tick", "todo=1&done=on"),
+    ] {
+        for htmx in [false, true] {
+            let body = body_string(send(post(uri, form, htmx)?).await?).await?;
+            for word in HERS {
+                assert!(
+                    !body.contains(word),
+                    "{uri} (htmx {htmx}) answered {word}: {body}"
+                );
+            }
+        }
+    }
+    assert_eq!(snapshot(&pool, 1).await?, before, "ada's rows changed");
+    let made = count(&pool, "SELECT COUNT(*) FROM todos WHERE user_id = 2").await?;
+    assert_eq!(made, 0, "bob's posts at her ids made nothing of his");
+
+    // His own todo can't point at her place or kind: refused, as gone.
+    send(post("/todos", "title=Bread", false)?).await?;
+    for at in ["place%3A1", "kind%3A1"] {
+        let form = format!("title=Bread&due=&place={at}&tags=");
+        let res = send(post("/todos/4/edit", &form, false)?).await?;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{at}");
+    }
+    let pointed =
+        "SELECT COUNT(*) FROM todos WHERE id = 4 AND (place_id IS NOT NULL OR kind_id IS NOT NULL)";
+    assert_eq!(count(&pool, pointed).await?, 0);
+    // Nor take her tag into a view.
+    let res = send(post(
+        "/views",
+        "name=Mine&tags=shop&due=any&done=sink",
+        false,
+    )?)
+    .await?;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // The same names are his to use.
+    for (uri, form) in [
+        ("/places", "name=Tesco&address="),
+        ("/views", "name=Shop&tags=&due=any&done=sink"),
+        ("/todos", "title=Milk+%2Bshop"),
+    ] {
+        let res = send(post(uri, form, false)?).await?;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER, "{uri}");
+    }
+    let page = body_string(send(get("/tags/shop")?).await?).await?;
+    assert!(page.contains("Milk"), "{page}");
+    Ok(())
+}
+
+// Over SSH, an unrecognised visitor sees the sign-in line, not a list.
+#[tokio::test]
+async fn ssh_without_an_account_shows_nothing() -> TestResult {
+    let pool = database().await?;
+    crate::todos::insert(&pool, ADA, "Milk", None).await?;
+    for text in [
+        crate::todos::ssh::text(pool.clone(), None).await?,
+        crate::calendar::text(pool.clone(), None).await?,
+        crate::map::ssh::text(pool.clone(), None).await?,
+    ] {
+        let text = text.to_string();
+        assert_eq!(text, crate::accounts::SSH_SIGN_IN, "{text}");
+    }
+    let refused = crate::todos::ssh::add(pool, None, "Bread".to_owned()).await?;
+    assert!(matches!(refused, sherwood::Outcome::Rejected(_)));
     Ok(())
 }

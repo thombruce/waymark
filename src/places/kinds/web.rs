@@ -1,4 +1,5 @@
 // A kind's edit page, /kinds/{id}/edit: renaming and deleting.
+use crate::accounts::Owner;
 use crate::db::Pool;
 use crate::db::Refused;
 use crate::pages::Section;
@@ -14,8 +15,13 @@ use super::store::{find, remove, rename};
 use crate::todos::Refusal;
 
 // GET /kinds/{id}/edit
-pub async fn edit(State(pool): State<Pool>, content: SiteContent, Path(id): Path<i64>) -> Response {
-    match find(&pool, id).await {
+pub async fn edit(
+    State(pool): State<Pool>,
+    owner: Owner,
+    content: SiteContent,
+    Path(id): Path<i64>,
+) -> Response {
+    match find(&pool, owner, id).await {
         Ok(Some(name)) => edit_page(&content, id, &name, None, StatusCode::OK),
         Ok(None) => gone(&content),
         Err(err) => SECTION.unavailable(&content, &err),
@@ -25,6 +31,7 @@ pub async fn edit(State(pool): State<Pool>, content: SiteContent, Path(id): Path
 // POST /kinds/{id}/edit — rename, then back to the places page.
 pub async fn save(
     State(pool): State<Pool>,
+    owner: Owner,
     content: SiteContent,
     Path(id): Path<i64>,
     Form(draft): Form<Draft>,
@@ -36,7 +43,7 @@ pub async fn save(
             return edit_page(&content, id, &draft.name, Some(refusal), status);
         }
     };
-    match rename(&pool, id, &name).await {
+    match rename(&pool, owner, id, &name).await {
         Ok(true) => Redirect::to("/places").into_response(),
         Ok(false) => gone(&content),
         Err(err) if err.is_unique_violation() => {
@@ -55,10 +62,11 @@ pub async fn save(
 // a kind (ON DELETE CASCADE and SET NULL).
 pub async fn delete(
     State(pool): State<Pool>,
+    owner: Owner,
     content: SiteContent,
     Path(id): Path<i64>,
 ) -> Response {
-    match remove(&pool, id).await {
+    match remove(&pool, owner, id).await {
         Ok(()) => Redirect::to("/places").into_response(),
         Err(err) => SECTION.unavailable(&content, &err),
     }

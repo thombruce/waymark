@@ -2,6 +2,7 @@
 // checklist), editing, deleting, and locating (geocoding) a place.
 use std::collections::HashMap;
 
+use crate::accounts::Owner;
 use crate::db::Pool;
 use crate::pages::Section;
 use axum::extract::{Path, State};
@@ -21,13 +22,22 @@ use crate::places::geocode::{self, Geocoder};
 use crate::todos::{self, Refusal, Todo};
 
 // GET /places
-pub async fn show(State(pool): State<Pool>, content: SiteContent) -> Response {
-    places_page(&pool, &content, StatusCode::OK, &Draft::default(), None).await
+pub async fn show(State(pool): State<Pool>, owner: Owner, content: SiteContent) -> Response {
+    places_page(
+        &pool,
+        owner,
+        &content,
+        StatusCode::OK,
+        &Draft::default(),
+        None,
+    )
+    .await
 }
 
 // POST /places — add one, then back to the list.
 pub async fn add(
     State(pool): State<Pool>,
+    owner: Owner,
     content: SiteContent,
     Form(draft): Form<Draft>,
 ) -> Response {
@@ -35,25 +45,33 @@ pub async fn add(
         Ok(checked) => checked,
         Err(refusal) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
-            return places_page(&pool, &content, status, &draft, Some(refusal)).await;
+            return places_page(&pool, owner, &content, status, &draft, Some(refusal)).await;
         }
     };
-    match insert(&pool, &name, address.as_deref()).await {
+    match insert(&pool, owner, &name, address.as_deref()).await {
         Ok(id) if address.is_some() => Redirect::to(&locate_url(id)).into_response(),
         Ok(_) => Redirect::to("/places").into_response(),
         Err(err) if is_duplicate(&err) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
-            places_page(&pool, &content, status, &draft, Some(DUPLICATE)).await
+            places_page(&pool, owner, &content, status, &draft, Some(DUPLICATE)).await
         }
         Err(err) => SECTION.unavailable(&content, &err),
     }
 }
 
 // GET /places/{id}/edit
-pub async fn edit(State(pool): State<Pool>, content: SiteContent, Path(id): Path<i64>) -> Response {
+pub async fn edit(
+    State(pool): State<Pool>,
+    owner: Owner,
+    content: SiteContent,
+    Path(id): Path<i64>,
+) -> Response {
     let read = async {
-        let place = find(&pool, id).await?;
-        let kinds = (kinds::all(&pool).await?, kinds::of_place(&pool, id).await?);
+        let place = find(&pool, owner, id).await?;
+        let kinds = (
+            kinds::all(&pool, owner).await?,
+            kinds::of_place(&pool, owner, id).await?,
+        );
         Ok::<_, crate::db::Error>((place, kinds))
     };
     match read.await {
@@ -74,12 +92,13 @@ pub async fn edit(State(pool): State<Pool>, content: SiteContent, Path(id): Path
 // POST /places/{id}/edit — save, then back to the list.
 pub async fn save(
     State(pool): State<Pool>,
+    owner: Owner,
     content: SiteContent,
     Path(id): Path<i64>,
     Form(pairs): Form<Vec<(String, String)>>,
 ) -> Response {
     let draft = Draft::from_pairs(pairs);
-    let all_kinds = match kinds::all(&pool).await {
+    let all_kinds = match kinds::all(&pool, owner).await {
         Ok(all_kinds) => all_kinds,
         Err(err) => return SECTION.unavailable(&content, &err),
     };
@@ -97,6 +116,7 @@ pub async fn save(
     };
     let saved = update(
         &pool,
+        owner,
         id,
         &name,
         address.as_deref(),
@@ -138,11 +158,12 @@ pub(super) fn locate_url(id: i64) -> String {
 // straight back: the stored point is the cache.
 pub async fn locate(
     State(pool): State<Pool>,
+    owner: Owner,
     Extension(geocoder): Extension<Option<Geocoder>>,
     content: SiteContent,
     Path(id): Path<i64>,
 ) -> Response {
-    let place = match find(&pool, id).await {
+    let place = match find(&pool, owner, id).await {
         Ok(Some(place)) => place,
         Ok(None) => return gone(&content),
         Err(err) => return SECTION.unavailable(&content, &err),
@@ -160,7 +181,7 @@ pub async fn locate(
         }
     };
     match found.as_slice() {
-        [one] => match set_point(&pool, id, address, Some((one.lat, one.lon))).await {
+        [one] => match set_point(&pool, owner, id, address, Some((one.lat, one.lon))).await {
             Ok(_) => Redirect::to(&page_url(id)).into_response(),
             Err(err) => SECTION.unavailable(&content, &err),
         },
@@ -173,6 +194,7 @@ pub async fn locate(
 // place's page.
 pub async fn pick(
     State(pool): State<Pool>,
+    owner: Owner,
     content: SiteContent,
     Path(id): Path<i64>,
     Form(pick): Form<Pick>,
@@ -191,7 +213,7 @@ pub async fn pick(
     // since, or the field missing or altered): either way, its page, which
     // shows where it is. ponytail: a stale answer goes back quietly; a line
     // saying the list was for an old address, if that ever confuses.
-    match set_point(&pool, id, &pick.address, point).await {
+    match set_point(&pool, owner, id, &pick.address, point).await {
         Ok(Some(_)) => Redirect::to(&page_url(id)).into_response(),
         Ok(None) => gone(&content),
         Err(err) => SECTION.unavailable(&content, &err),
@@ -200,13 +222,22 @@ pub async fn pick(
 
 // GET /places/{id} — the place, and everything that can be done there (the
 // shopping list): its todos and its kinds', open first, done ones sinking.
-pub async fn here(State(pool): State<Pool>, content: SiteContent, Path(id): Path<i64>) -> Response {
+pub async fn here(
+    State(pool): State<Pool>,
+    owner: Owner,
+    content: SiteContent,
+    Path(id): Path<i64>,
+) -> Response {
     let read = async {
-        let Some(place) = find(&pool, id).await? else {
+        let Some(place) = find(&pool, owner, id).await? else {
             return Ok(None);
         };
-        let kinds = kinds::names_of(&pool, id).await?;
-        Ok::<_, crate::db::Error>(Some((place, kinds, todos::at_place(&pool, id).await?)))
+        let kinds = kinds::names_of(&pool, owner, id).await?;
+        Ok::<_, crate::db::Error>(Some((
+            place,
+            kinds,
+            todos::at_place(&pool, owner, id).await?,
+        )))
     };
     let (place, kinds, todos) = match read.await {
         Ok(Some(read)) => read,
@@ -243,18 +274,19 @@ pub async fn here(State(pool): State<Pool>, content: SiteContent, Path(id): Path
 // contents again (re-sorted), a plain post the page.
 pub async fn tick(
     State(pool): State<Pool>,
+    owner: Owner,
     hx: sherwood::Htmx,
     content: SiteContent,
     Path(id): Path<i64>,
     Form(form): Form<checklist::Tick>,
 ) -> Response {
-    if let Err(err) = checklist::apply(&pool, &form).await {
+    if let Err(err) = checklist::apply(&pool, owner, &form).await {
         return checklist::failed(&hx, &content, &err);
     }
     if !hx.fragment() {
         return Redirect::to(&page_url(id)).into_response();
     }
-    match todos::at_place(&pool, id).await {
+    match todos::at_place(&pool, owner, id).await {
         Ok(todos) => {
             let tick = format!("/places/{id}/tick");
             Html(checklist::contents(&content, &tick, &todos, None).into_string()).into_response()
@@ -266,10 +298,11 @@ pub async fn tick(
 // POST /places/{id}/delete — its todos stay, placeless (ON DELETE SET NULL).
 pub async fn delete(
     State(pool): State<Pool>,
+    owner: Owner,
     content: SiteContent,
     Path(id): Path<i64>,
 ) -> Response {
-    match remove(&pool, id).await {
+    match remove(&pool, owner, id).await {
         Ok(()) => Redirect::to("/places").into_response(),
         Err(err) => SECTION.unavailable(&content, &err),
     }
@@ -277,15 +310,16 @@ pub async fn delete(
 
 async fn places_page(
     pool: &Pool,
+    owner: Owner,
     content: &SiteContent,
     status: StatusCode,
     draft: &Draft,
     problem: Option<Refusal>,
 ) -> Response {
     let read = async {
-        let places = all(pool).await?;
-        let todos = todos::todos(pool).await?;
-        Ok::<_, crate::db::Error>((places, todos, kinds::with_places(pool).await?))
+        let places = all(pool, owner).await?;
+        let todos = todos::todos(pool, owner).await?;
+        Ok::<_, crate::db::Error>((places, todos, kinds::with_places(pool, owner).await?))
     };
     let (places, todos, kinds) = match read.await {
         Ok(read) => read,

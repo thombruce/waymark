@@ -542,7 +542,7 @@ async fn kinds_hold_through_a_refusal_and_never_join_a_place() -> TestResult {
     assert!(form.contains(r#"name="new_kind" value="bakery""#), "{form}");
 
     // The database refuses a todo at both a place and a kind.
-    crate::todos::insert(&pool, "Milk", None).await?;
+    crate::todos::insert(&pool, crate::testing::ADA, "Milk", None).await?;
     let both = crate::testing::exec(
         &pool,
         "UPDATE todos SET place_id = 1, kind_id = 1 WHERE id = 1",
@@ -562,10 +562,14 @@ async fn kinds_hold_through_a_refusal_and_never_join_a_place() -> TestResult {
         "UPDATE todos SET title = 'Groceries', place_id = 1 WHERE id = 1",
     )
     .await?;
-    crate::todos::insert_subtask(&pool, 1, "Bread").await?;
-    crate::todos::insert_subtask(&pool, 1, "Cake").await?;
+    crate::todos::insert_subtask(&pool, crate::testing::ADA, 1, "Bread").await?;
+    crate::todos::insert_subtask(&pool, crate::testing::ADA, 1, "Cake").await?;
     // (A bakery: Tesco isn't one, so it's at no pinned place.)
-    crate::testing::exec(&pool, "INSERT INTO kinds (name) VALUES ('bakery')").await?;
+    crate::testing::exec(
+        &pool,
+        "INSERT INTO kinds (user_id, name) VALUES (1, 'bakery')",
+    )
+    .await?;
     crate::testing::exec(&pool, "UPDATE todos SET kind_id = 2 WHERE id = 3").await?;
     let page = body_string(app.oneshot(get("/map")?).await?).await?;
     assert!(page.contains(">Bread (Groceries)</a>"), "{page}");
@@ -687,7 +691,7 @@ async fn ticking_at_a_place_sinks_what_is_done() -> TestResult {
 #[tokio::test]
 async fn a_places_checklist_shows_a_repeating_todos_next_not_its_history() -> TestResult {
     let (app, pool) = shops().await?;
-    crate::todos::insert(&pool, "Stamps", None).await?;
+    crate::todos::insert(&pool, crate::testing::ADA, "Stamps", None).await?;
     crate::testing::exec(&pool, "UPDATE todos SET place_id = 1, repeat_every = 1, repeat_unit = 'month', repeat_from = 'done'").await?;
     app.clone()
         .oneshot(post("/places/1/tick", "todo=1&done=on", true)?)

@@ -2,8 +2,9 @@
 // Waymark's routes.
 use axum::Form;
 use axum::body::HttpBody;
-use axum::extract::{Query, Request};
+use axum::extract::{FromRequestParts, Query, Request};
 use axum::http::header::{HOST, REFERER};
+use axum::http::request::Parts;
 use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -187,4 +188,39 @@ pub async fn nav(req: FrameRequest<Pool>) -> Option<Markup> {
             a href="/login" { "Log in" }
         }
     })
+}
+
+// The signed-in account, for a handler: its data is the only data it sees.
+// A newtype, so it can't be passed where a todo's or a place's id goes, and
+// made only here (from the session, or an SSH visitor's account), so a
+// handler can't conjure one from a number. (Behind `private`, so there
+// always is one; otherwise a 401.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Owner(pub(in crate::accounts) i64);
+
+impl Owner {
+    // Its id, for queries.
+    pub const fn id(self) -> i64 {
+        self.0
+    }
+
+    // ada, for tests (`testing::ADA`).
+    #[cfg(test)]
+    pub(crate) const fn for_tests(id: i64) -> Self {
+        Self(id)
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for Owner {
+    type Rejection = StatusCode;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, StatusCode> {
+        let auth = parts
+            .extensions
+            .get::<AuthSession>()
+            .cloned()
+            .ok_or(StatusCode::UNAUTHORIZED)?;
+        let user = auth.user().await.ok_or(StatusCode::UNAUTHORIZED)?;
+        Ok(Self(user.id))
+    }
 }

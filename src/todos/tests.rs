@@ -589,16 +589,16 @@ async fn sub_tasks_take_their_parents_date_and_place() -> TestResult {
     let tomorrow = today.next_day().ok_or("date")?;
     crate::testing::exec(
         &pool,
-        "INSERT INTO places (name, lat, lon) VALUES ('Tesco', 54.32, -2.74)",
+        "INSERT INTO places (user_id, name, lat, lon) VALUES (1, 'Tesco', 54.32, -2.74)",
     )
     .await?;
     crate::testing::exec(
         &pool,
-        &format!("INSERT INTO todos (title, due, place_id, position) VALUES ('Groceries', '{today}', 1, 1)"),
+        &format!("INSERT INTO todos (user_id, title, due, place_id, position) VALUES (1, 'Groceries', '{today}', 1, 1)"),
     )
     .await?;
-    crate::todos::insert_subtask(&pool, 1, "Milk").await?;
-    crate::todos::insert_subtask(&pool, 1, "Cake").await?;
+    crate::todos::insert_subtask(&pool, crate::testing::ADA, 1, "Milk").await?;
+    crate::todos::insert_subtask(&pool, crate::testing::ADA, 1, "Cake").await?;
     // Cake has a date of its own.
     crate::testing::exec(
         &pool,
@@ -834,12 +834,12 @@ async fn other_views_list_sub_tasks_after_their_todo() -> TestResult {
         let due = due.map_or_else(|| "NULL".to_owned(), |d| format!("'{d}'"));
         crate::testing::exec(
             &pool,
-            &format!("INSERT INTO todos (title, due, position) VALUES ('{title}', {due}, (SELECT COALESCE(MAX(position), 0) + 1 FROM todos))"),
+            &format!("INSERT INTO todos (user_id, title, due, position) VALUES (1, '{title}', {due}, (SELECT COALESCE(MAX(position), 0) + 1 FROM todos))"),
         )
         .await?;
     }
-    crate::todos::insert_subtask(&pool, 1, "Milk").await?;
-    crate::todos::insert_subtask(&pool, 1, "Bread").await?;
+    crate::todos::insert_subtask(&pool, crate::testing::ADA, 1, "Milk").await?;
+    crate::todos::insert_subtask(&pool, crate::testing::ADA, 1, "Bread").await?;
     // Post first, then the sub-tasks reordered: ranks 1 and 2 now
     // repeat across the two sets.
     app.clone()
@@ -1101,14 +1101,15 @@ async fn history_stays_out_of_the_way() -> TestResult {
     )
     .await?;
     assert_eq!(open, 1);
-    let refused = crate::todos::ssh::done(pool.clone(), "2".to_owned()).await?;
+    let refused =
+        crate::todos::ssh::done(pool.clone(), Some("ada".to_owned()), "2".to_owned()).await?;
     assert!(matches!(refused, sherwood::Outcome::Rejected(_)));
 
     // A repeating todo's sub-task left open stays with its history: off
     // the map and the calendar (whose history it still shows).
     crate::testing::exec(
         &pool,
-        "INSERT INTO places (name, lat, lon) VALUES ('Shop', 54.3, -2.7)",
+        "INSERT INTO places (user_id, name, lat, lon) VALUES (1, 'Shop', 54.3, -2.7)",
     )
     .await?;
     crate::testing::exec(
@@ -1116,7 +1117,7 @@ async fn history_stays_out_of_the_way() -> TestResult {
         "UPDATE todos SET place_id = 1, repeat_from = 'done', due = NULL WHERE id = 4",
     )
     .await?;
-    crate::todos::insert_subtask(&pool, 4, "Milk").await?;
+    crate::todos::insert_subtask(&pool, crate::testing::ADA, 4, "Milk").await?;
     // Dated today itself: on today's map and this month's calendar, but
     // for the filters.
     crate::testing::exec(
@@ -1248,8 +1249,18 @@ async fn the_calendar_shows_a_month_of_due_todos() -> TestResult {
 #[tokio::test]
 async fn a_missing_place_is_a_foreign_key_violation() -> crate::testing::TestResult {
     let pool = crate::testing::database().await?;
-    super::insert(&pool, "Milk", None).await?;
-    let Err(err) = super::update(&pool, 1, "Milk", None, super::Where::Place(99), None, &[]).await
+    super::insert(&pool, crate::testing::ADA, "Milk", None).await?;
+    let Err(err) = super::update(
+        &pool,
+        crate::testing::ADA,
+        1,
+        "Milk",
+        None,
+        super::Where::Place(99),
+        None,
+        &[],
+    )
+    .await
     else {
         return Err("a missing place was accepted".into());
     };
@@ -1272,22 +1283,18 @@ fn titles_are_trimmed_and_bounded() {
 }
 
 // Writes at once go one at a time (the write lock): adds take distinct
-// positions, tags in either order don't deadlock, moves from either side
-// of a todo keep positions distinct, a tick racing an untick of a
-// repeating todo leaves one open copy, a sub-task added as its todo goes
-// is added first or refused, never an error, and deleting a todo while
-// its sub-tasks are dragged doesn't deadlock (the cascade).
+// positions, tags in either order don't deadlock, and moves from either
+// side of a todo keep positions distinct...
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn writes_at_once_go_one_at_a_time() -> TestResult {
-    use crate::todos::{
-        Direction, insert, insert_subtask, insert_tagged, remove, set_done, set_order,
-        swap_with_neighbour,
-    };
+    use crate::todos::{Direction, insert, insert_subtask, insert_tagged, swap_with_neighbour};
     let pool = crate::testing::database().await?;
     let mut adds = tokio::task::JoinSet::new();
     for n in 0..20 {
         let pool = pool.clone();
-        adds.spawn(async move { insert(&pool, &format!("Todo {n}"), None).await });
+        adds.spawn(
+            async move { insert(&pool, crate::testing::ADA, &format!("Todo {n}"), None).await },
+        );
     }
     while let Some(add) = adds.join_next().await {
         add??;
@@ -1302,8 +1309,8 @@ async fn writes_at_once_go_one_at_a_time() -> TestResult {
     );
     for _ in 0..30 {
         let (ab, ba) = tokio::join!(
-            insert_tagged(&pool, "AB", None, &forwards),
-            insert_tagged(&pool, "BA", None, &backwards),
+            insert_tagged(&pool, crate::testing::ADA, "AB", None, &forwards),
+            insert_tagged(&pool, crate::testing::ADA, "BA", None, &backwards),
         );
         ab?;
         ba?;
@@ -1312,11 +1319,17 @@ async fn writes_at_once_go_one_at_a_time() -> TestResult {
     // Three sub-tasks: the top one down and the bottom one up at once both
     // swap with the middle one, which, from stale positions, ties two.
     for round in 0..10 {
-        let parent = insert(&pool, &format!("Shopping {round}"), None).await?;
+        let parent = insert(
+            &pool,
+            crate::testing::ADA,
+            &format!("Shopping {round}"),
+            None,
+        )
+        .await?;
         let mut subs = Vec::new();
         for title in ["Milk", "Bread", "Eggs"] {
             subs.push(
-                insert_subtask(&pool, parent, title)
+                insert_subtask(&pool, crate::testing::ADA, parent, title)
                     .await?
                     .ok_or("no sub-task")?,
             );
@@ -1325,8 +1338,8 @@ async fn writes_at_once_go_one_at_a_time() -> TestResult {
             return Err("no sub-tasks".into());
         };
         let (down, up) = tokio::join!(
-            swap_with_neighbour(&pool, top, Direction::Down),
-            swap_with_neighbour(&pool, bottom, Direction::Up),
+            swap_with_neighbour(&pool, crate::testing::ADA, top, Direction::Down),
+            swap_with_neighbour(&pool, crate::testing::ADA, bottom, Direction::Up),
         );
         down?;
         up?;
@@ -1337,9 +1350,26 @@ async fn writes_at_once_go_one_at_a_time() -> TestResult {
         .await?;
         assert_eq!(positions, 3, "round {round}");
     }
+    Ok(())
+}
+
+// ...and a tick racing an untick of a repeating todo leaves one open copy,
+// a sub-task added as its todo goes is added first or refused, never an
+// error, and deleting a todo while its sub-tasks are dragged doesn't
+// deadlock (the cascade).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn writes_at_once_go_one_at_a_time_through_rolls_and_deletes() -> TestResult {
+    use crate::todos::{insert, insert_subtask, remove, set_done, set_order};
+    let pool = crate::testing::database().await?;
 
     for round in 0..10 {
-        let id = insert(&pool, &format!("Water plants {round}"), None).await?;
+        let id = insert(
+            &pool,
+            crate::testing::ADA,
+            &format!("Water plants {round}"),
+            None,
+        )
+        .await?;
         crate::testing::exec(
             &pool,
             &format!(
@@ -1348,7 +1378,10 @@ async fn writes_at_once_go_one_at_a_time() -> TestResult {
             ),
         )
         .await?;
-        let (tick, untick) = tokio::join!(set_done(&pool, id, true), set_done(&pool, id, false));
+        let (tick, untick) = tokio::join!(
+            set_done(&pool, crate::testing::ADA, id, true),
+            set_done(&pool, crate::testing::ADA, id, false)
+        );
         tick?;
         untick?;
         let open = crate::testing::count(
@@ -1362,9 +1395,17 @@ async fn writes_at_once_go_one_at_a_time() -> TestResult {
     }
 
     for round in 0..10 {
-        let parent = insert(&pool, &format!("Groceries {round}"), None).await?;
-        let (added, removed) =
-            tokio::join!(insert_subtask(&pool, parent, "Milk"), remove(&pool, parent));
+        let parent = insert(
+            &pool,
+            crate::testing::ADA,
+            &format!("Groceries {round}"),
+            None,
+        )
+        .await?;
+        let (added, removed) = tokio::join!(
+            insert_subtask(&pool, crate::testing::ADA, parent, "Milk"),
+            remove(&pool, crate::testing::ADA, parent)
+        );
         added?;
         removed?;
     }
@@ -1372,18 +1413,20 @@ async fn writes_at_once_go_one_at_a_time() -> TestResult {
     // A deadlock here is a matter of timing: without the lock, 200 rounds
     // hit one in most runs, not all.
     for round in 0..200 {
-        let parent = insert(&pool, &format!("Chores {round}"), None).await?;
+        let parent = insert(&pool, crate::testing::ADA, &format!("Chores {round}"), None).await?;
         let mut subs = Vec::new();
         for title in ["Sweep", "Dust", "Mop"] {
             subs.push(
-                insert_subtask(&pool, parent, title)
+                insert_subtask(&pool, crate::testing::ADA, parent, title)
                     .await?
                     .ok_or("no sub-task")?,
             );
         }
         subs.reverse();
-        let (dragged, removed) =
-            tokio::join!(set_order(&pool, Some(parent), &subs), remove(&pool, parent));
+        let (dragged, removed) = tokio::join!(
+            set_order(&pool, crate::testing::ADA, Some(parent), &subs),
+            remove(&pool, crate::testing::ADA, parent)
+        );
         dragged?;
         removed?;
     }

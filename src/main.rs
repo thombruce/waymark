@@ -35,7 +35,6 @@ static ASSETS: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets");
 
 // Waymark's routes need a signed-in account (`private`); its content pages,
 // /login and /logout don't (`accounts::layer` for the sessions).
-// ponytail: one list, shared by every account, until each owns its data.
 // Without a geocoder, places aren't located (`places::locate` skips them).
 fn site(
     pool: Pool,
@@ -50,6 +49,7 @@ fn site(
         // Attempts at a password: 5 a minute per client.
         .rate_limit("/login", 5)
         .frame(accounts::nav)
+        .ssh_identity(accounts::ssh_identity)
         .route("/todos", private(get(todos::show).post(todos::add)))
         .route("/calendar", private(get(calendar::show)))
         .route("/map", private(get(map::show)))
@@ -98,42 +98,44 @@ fn site(
         .nav("/places", "Places", 4)
         .nav("/map", "Map", 5)
         .nav("/views", "Views", 6)
-        .screen("/calendar", |ctx| calendar::text(ctx.state))
-        .screen("/map", |ctx| map::ssh::text(ctx.state))
+        .screen("/calendar", |ctx| calendar::text(ctx.state, ctx.user))
+        .screen("/map", |ctx| map::ssh::text(ctx.state, ctx.user))
         // Over SSH: the list as a screen, its writes as keys.
-        .screen("/todos", |ctx| todos::ssh::text(ctx.state))
+        .screen("/todos", |ctx| todos::ssh::text(ctx.state, ctx.user))
         .action(
             "/todos",
-            Action::new('a', "add", "New todo"),
-            |ctx, input| todos::ssh::add(ctx.state, input),
+            Action::new('a', "add", "New todo").signed_in(),
+            |ctx, input| todos::ssh::add(ctx.state, ctx.user, input),
         )
         .action(
             "/todos",
-            Action::new('s', "sub-task", "Number and title"),
-            |ctx, input| todos::ssh::subtask(ctx.state, input),
+            Action::new('s', "sub-task", "Number and title").signed_in(),
+            |ctx, input| todos::ssh::subtask(ctx.state, ctx.user, input),
         )
         .action(
             "/todos",
-            Action::new('d', "done/undo", "Number"),
-            |ctx, input| todos::ssh::done(ctx.state, input),
+            Action::new('d', "done/undo", "Number").signed_in(),
+            |ctx, input| todos::ssh::done(ctx.state, ctx.user, input),
         )
         .action(
             "/todos",
-            Action::new('w', "when", "Number and date"),
-            |ctx, input| todos::ssh::due(ctx.state, input),
+            Action::new('w', "when", "Number and date").signed_in(),
+            |ctx, input| todos::ssh::due(ctx.state, ctx.user, input),
         )
         .action(
             "/todos",
-            Action::new('x', "delete", "Number"),
-            |ctx, input| todos::ssh::delete(ctx.state, input),
+            Action::new('x', "delete", "Number").signed_in(),
+            |ctx, input| todos::ssh::delete(ctx.state, ctx.user, input),
         )
-        .action("/todos", Action::new('k', "up", "Number"), |ctx, input| {
-            todos::ssh::move_by(ctx.state, input, todos::Direction::Up)
-        })
         .action(
             "/todos",
-            Action::new('j', "down", "Number"),
-            |ctx, input| todos::ssh::move_by(ctx.state, input, todos::Direction::Down),
+            Action::new('k', "up", "Number").signed_in(),
+            |ctx, input| todos::ssh::move_by(ctx.state, ctx.user, input, todos::Direction::Up),
+        )
+        .action(
+            "/todos",
+            Action::new('j', "down", "Number").signed_in(),
+            |ctx, input| todos::ssh::move_by(ctx.state, ctx.user, input, todos::Direction::Down),
         )
         .assets(&ASSETS)
         .stylesheet("waymark.css")

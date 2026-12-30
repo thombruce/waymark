@@ -1,5 +1,6 @@
 // A tag's page, /tags/{name}: its checklist and a form adding a todo
 // with the tag.
+use crate::accounts::Owner;
 use crate::db::Pool;
 use crate::pages::Section;
 use axum::Form;
@@ -31,17 +32,30 @@ pub struct Again {
 // sinking; a form to add one with the tag.
 pub async fn show(
     State(pool): State<Pool>,
+    owner: Owner,
     content: SiteContent,
     Path(name): Path<String>,
     Query(again): Query<Again>,
 ) -> Response {
     let focus = !again.adding.is_empty();
-    tag_page(&pool, &content, &name, StatusCode::OK, "", None, focus).await
+    tag_page(
+        &pool,
+        owner,
+        &content,
+        &name,
+        StatusCode::OK,
+        "",
+        None,
+        focus,
+    )
+    .await
 }
 
 // The tag's page; `draft` and `problem` a refused add's.
+#[allow(clippy::too_many_arguments)]
 async fn tag_page(
     pool: &Pool,
+    owner: Owner,
     content: &SiteContent,
     name: &str,
     status: StatusCode,
@@ -50,10 +64,10 @@ async fn tag_page(
     focus: bool,
 ) -> Response {
     let read = async {
-        let Some((id, name)) = find(pool, name).await? else {
+        let Some((id, name)) = find(pool, owner, name).await? else {
             return Ok(None);
         };
-        Ok::<_, crate::db::Error>(Some((name, todos::tagged(pool, id).await?)))
+        Ok::<_, crate::db::Error>(Some((name, todos::tagged(pool, owner, id).await?)))
     };
     let (name, todos) = match read.await {
         Ok(Some(read)) => read,
@@ -90,11 +104,12 @@ pub struct Adding {
 // exists; a refused title is shown with its message.
 pub async fn add_todo(
     State(pool): State<Pool>,
+    owner: Owner,
     content: SiteContent,
     Path(name): Path<String>,
     Form(form): Form<Adding>,
 ) -> Response {
-    let name = match find(&pool, &name).await {
+    let name = match find(&pool, owner, &name).await {
         Ok(Some((_, name))) => name,
         Ok(None) => return gone(&content),
         Err(err) => return SECTION.unavailable(&content, &err),
@@ -105,6 +120,7 @@ pub async fn add_todo(
             let status = StatusCode::UNPROCESSABLE_ENTITY;
             return tag_page(
                 &pool,
+                owner,
                 &content,
                 &name,
                 status,
@@ -116,7 +132,7 @@ pub async fn add_todo(
         }
     };
     tags.insert(0, name.clone());
-    match todos::insert_tagged(&pool, &title, None, &tags).await {
+    match todos::insert_tagged(&pool, owner, &title, None, &tags).await {
         Ok(_) => Redirect::to(&format!("{}?adding=1", page_url(&name))).into_response(),
         Err(err) => SECTION.unavailable(&content, &err),
     }
@@ -125,13 +141,14 @@ pub async fn add_todo(
 // POST /tags/{name}/tick — tick on the tag's checklist.
 pub async fn tick(
     State(pool): State<Pool>,
+    owner: Owner,
     hx: Htmx,
     content: SiteContent,
     Path(name): Path<String>,
     Form(form): Form<checklist::Tick>,
 ) -> Response {
     // Only on a tag that exists, by its stored name.
-    let (id, name) = match find(&pool, &name).await {
+    let (id, name) = match find(&pool, owner, &name).await {
         Ok(Some(found)) => found,
         Ok(None) => {
             let back = ("/todos", "Back to the list");
@@ -139,13 +156,13 @@ pub async fn tick(
         }
         Err(err) => return checklist::failed(&hx, &content, &err),
     };
-    if let Err(err) = checklist::apply(&pool, &form).await {
+    if let Err(err) = checklist::apply(&pool, owner, &form).await {
         return checklist::failed(&hx, &content, &err);
     }
     if !hx.fragment() {
         return Redirect::to(&page_url(&name)).into_response();
     }
-    match todos::tagged(&pool, id).await {
+    match todos::tagged(&pool, owner, id).await {
         Ok(todos) => {
             let url = format!("{}/tick", page_url(&name));
             Html(checklist::contents(&content, &url, &todos, None).into_string()).into_response()
