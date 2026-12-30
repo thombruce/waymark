@@ -4,7 +4,7 @@ use time::Date;
 
 use super::model::{Checked, View};
 use crate::dates;
-use crate::db::{Error, Pool};
+use crate::db::{self, Error, Pool};
 use crate::todos;
 
 pub(super) async fn find(pool: &Pool, id: i64) -> Result<Option<View>, Error> {
@@ -73,6 +73,7 @@ pub(super) async fn all(pool: &Pool) -> Result<Vec<(View, Vec<String>)>, Error> 
 // A new view and its tags, in one transaction; its id.
 pub(super) async fn insert(pool: &Pool, checked: &Checked) -> Result<i64, Error> {
     let mut tx = pool.begin().await?;
+    db::write_lock(&mut tx).await?;
     let id = sqlx::query_scalar!(
         "INSERT INTO views (name, due, done) VALUES ($1::text, $2, $3) RETURNING id",
         checked.name,
@@ -89,6 +90,7 @@ pub(super) async fn insert(pool: &Pool, checked: &Checked) -> Result<i64, Error>
 // A view and its tags saved, in one transaction; false if it's gone.
 pub(super) async fn update(pool: &Pool, id: i64, checked: &Checked) -> Result<bool, Error> {
     let mut tx = pool.begin().await?;
+    db::write_lock(&mut tx).await?;
     let saved = sqlx::query!(
         "UPDATE views SET name = $1::text, due = $2, done = $3 WHERE id = $4",
         checked.name,
@@ -107,8 +109,10 @@ pub(super) async fn update(pool: &Pool, id: i64, checked: &Checked) -> Result<bo
 }
 
 pub(super) async fn remove(pool: &Pool, id: i64) -> Result<(), Error> {
+    let mut tx = pool.begin().await?;
+    db::write_lock(&mut tx).await?;
     sqlx::query!("DELETE FROM views WHERE id = $1", id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
-    Ok(())
+    tx.commit().await
 }

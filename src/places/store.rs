@@ -1,5 +1,5 @@
 // Places in the database.
-use crate::db::{Error, Pool};
+use crate::db::{self, Error, Pool};
 use crate::places::kinds;
 
 use super::model::Place;
@@ -30,26 +30,33 @@ pub(super) async fn set_point(
     id: i64,
     point: Option<(f64, f64)>,
 ) -> Result<bool, Error> {
+    let mut tx = pool.begin().await?;
+    db::write_lock(&mut tx).await?;
     let saved = sqlx::query!(
         "UPDATE places SET lat = $1, lon = $2 WHERE id = $3",
         point.map(|(lat, _)| lat),
         point.map(|(_, lon)| lon),
         id
     )
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(saved.rows_affected() > 0)
 }
 
 // A new place; its id.
 pub(super) async fn insert(pool: &Pool, name: &str, address: Option<&str>) -> Result<i64, Error> {
-    sqlx::query_scalar!(
+    let mut tx = pool.begin().await?;
+    db::write_lock(&mut tx).await?;
+    let id = sqlx::query_scalar!(
         "INSERT INTO places (name, address) VALUES ($1::text, $2) RETURNING id",
         name,
         address
     )
-    .fetch_one(pool)
-    .await
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(id)
 }
 
 // A place and its kinds saved together, or neither: whether it's still
@@ -64,6 +71,7 @@ pub(super) async fn update(
     new_kind: Option<&str>,
 ) -> Result<Option<bool>, Error> {
     let mut tx = pool.begin().await?;
+    db::write_lock(&mut tx).await?;
     let saved = sqlx::query!(
         "UPDATE places SET name = $1::text, address = $2,
              lat = CASE WHEN address IS NOT DISTINCT FROM $2 THEN lat END,
@@ -85,8 +93,10 @@ pub(super) async fn update(
 
 // Its todos stay, placeless (ON DELETE SET NULL).
 pub(super) async fn remove(pool: &Pool, id: i64) -> Result<(), Error> {
+    let mut tx = pool.begin().await?;
+    db::write_lock(&mut tx).await?;
     sqlx::query!("DELETE FROM places WHERE id = $1", id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
-    Ok(())
+    tx.commit().await
 }
