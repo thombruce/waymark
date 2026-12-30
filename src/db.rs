@@ -6,6 +6,8 @@ use std::time::Duration;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{PgConnection, PgPool};
 
+use crate::accounts::Owner;
+
 pub type Pool = PgPool;
 pub type Error = sqlx::Error;
 
@@ -26,26 +28,36 @@ pub async fn connect_with(options: PgConnectOptions) -> Result<Pool, Error> {
     Ok(pool)
 }
 
-// Writes go one at a time, as they did on SQLite (`BEGIN IMMEDIATE`):
-// every write is a transaction that takes this lock first, held until it
-// ends. So positions don't tie, moves, tags and cascading deletes can't
-// deadlock, and each statement after it sees every earlier write (a
-// repeating todo's next copy, a parent deleted meanwhile). It waits at most
-// a few seconds, then the write fails rather than holding its connection.
-// ponytail: one lock for everything (the whole database, tests' schemas
-// too); a key per account once there are accounts, so one account's writes
-// don't wait on another's. Its ceilings, unreachable for one user: writes
-// queued on it hold their connections, so ten at once leave reads waiting
-// (up to the 5s); and a timed-out one answers "can't reach its database"
-// (a 500), where "busy, try again" would be truer (SQLSTATE 55P03).
-pub async fn write_lock(conn: &mut PgConnection) -> Result<(), Error> {
-    const KEY: i64 = 0x0077_6179_6d61_726b; // "waymark"
+// An account's writes go one at a time, as they did on SQLite (`BEGIN
+// IMMEDIATE`): every write to its data is a transaction that takes this
+// lock first, held until it ends. So positions don't tie, moves, tags and
+// cascading deletes can't deadlock, and each statement after it sees every
+// earlier write (a repeating todo's next copy, a parent deleted meanwhile).
+// One lock per account, as writes never cross accounts (the foreign keys),
+// so one's don't wait on another's. It waits at most a few seconds, then
+// the write fails rather than holding its connection.
+// The key is a pair, Waymark's class and the account's id: pairs are a key
+// space of their own, apart from single keys (sqlx's migration lock's).
+// ponytail: an id past 2^31 is refused (int4); hash it into the pair then
+// (two accounts on one key would only share a lock, never miss one).
+// Deleting an account (nothing does yet) must take its lock first: its
+// cascade against the account's own writes could otherwise deadlock.
+// Its ceilings, unreachable for one person: one account's writes queued on
+// it hold their connections, so ten at once leave reads waiting (up to the
+// 5s); and a timed-out one answers "can't reach its database" (a 500),
+// where "busy, try again" would be truer (SQLSTATE 55P03).
+pub async fn write_lock(conn: &mut PgConnection, owner: Owner) -> Result<(), Error> {
+    const CLASS: i32 = 0x776d; // "wm"
     sqlx::query!("SET LOCAL lock_timeout = '5s'")
         .execute(&mut *conn)
         .await?;
-    sqlx::query!("SELECT pg_advisory_xact_lock($1)", KEY)
-        .execute(conn)
-        .await?;
+    sqlx::query!(
+        "SELECT pg_advisory_xact_lock($1::int4, ($2::int8)::int4)",
+        CLASS,
+        owner.id()
+    )
+    .execute(conn)
+    .await?;
     Ok(())
 }
 

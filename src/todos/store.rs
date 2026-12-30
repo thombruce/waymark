@@ -50,7 +50,7 @@ pub(super) async fn set_order(
     ids: &[i64],
 ) -> Result<(), Error> {
     let mut tx = pool.begin().await?;
-    db::write_lock(&mut tx).await?;
+    db::write_lock(&mut tx, owner).await?;
     let current = sqlx::query_scalar!(
         "SELECT id FROM todos WHERE user_id = $1 AND parent_id IS NOT DISTINCT FROM $2
          ORDER BY position, id",
@@ -104,7 +104,7 @@ pub async fn insert_tagged(
     tags: &[String],
 ) -> Result<i64, Error> {
     let mut tx = pool.begin().await?;
-    db::write_lock(&mut tx).await?;
+    db::write_lock(&mut tx, owner).await?;
     let id = sqlx::query_scalar!(
         "INSERT INTO todos (user_id, title, due, position)
          VALUES ($1, $2, $3, (SELECT COALESCE(MAX(position), 0) + 1 FROM todos WHERE user_id = $1))
@@ -142,7 +142,7 @@ pub async fn insert_subtask_tagged(
     tags: &[String],
 ) -> Result<Option<i64>, Error> {
     let mut tx = pool.begin().await?;
-    db::write_lock(&mut tx).await?;
+    db::write_lock(&mut tx, owner).await?;
     let id = sqlx::query_scalar!(
         "INSERT INTO todos (user_id, title, parent_id, position)
          SELECT $1, $2, id, (SELECT COALESCE(MAX(position), 0) + 1 FROM todos WHERE user_id = $1)
@@ -199,7 +199,7 @@ pub async fn update(
     };
     // The todo and its tags together.
     let mut tx = pool.begin().await?;
-    db::write_lock(&mut tx).await?;
+    db::write_lock(&mut tx, owner).await?;
     let saved = sqlx::query!(
         "UPDATE todos SET title = $1, due = $2, place_id = $3, kind_id = $4,
              repeat_every = $5, repeat_unit = $6, repeat_from = $7
@@ -228,7 +228,7 @@ pub async fn update(
 // meanwhile; false if it's gone.
 pub async fn set_due(pool: &Pool, owner: Owner, id: i64, due: Option<Date>) -> Result<bool, Error> {
     let mut tx = pool.begin().await?;
-    db::write_lock(&mut tx).await?;
+    db::write_lock(&mut tx, owner).await?;
     let saved = sqlx::query!(
         "UPDATE todos SET due = $1 WHERE id = $2 AND user_id = $3",
         due,
@@ -251,7 +251,7 @@ pub async fn set_done(
 ) -> Result<Option<Todo>, Error> {
     let today = dates::today();
     let mut tx = pool.begin().await?;
-    db::write_lock(&mut tx).await?;
+    db::write_lock(&mut tx, owner).await?;
     // History stays done: unticking it would open a second copy.
     sqlx::query!(
         "UPDATE todos AS t SET done = $1, done_on = CASE WHEN $1 THEN COALESCE(done_on, $2) END
@@ -274,7 +274,7 @@ pub async fn set_done(
 pub async fn toggle_done(pool: &Pool, owner: Owner, id: i64) -> Result<bool, Error> {
     let today = dates::today();
     let mut tx = pool.begin().await?;
-    db::write_lock(&mut tx).await?;
+    db::write_lock(&mut tx, owner).await?;
     // The right-hand sides read the row as it was. History stays done
     // (nothing to toggle).
     let now = sqlx::query_scalar!(
@@ -417,7 +417,7 @@ pub async fn history(pool: &Pool, owner: Owner, series: i64) -> Result<Vec<Optio
 
 pub async fn remove(pool: &Pool, owner: Owner, id: i64) -> Result<(), Error> {
     let mut tx = pool.begin().await?;
-    db::write_lock(&mut tx).await?;
+    db::write_lock(&mut tx, owner).await?;
     sqlx::query!(
         "DELETE FROM todos WHERE id = $1 AND user_id = $2",
         id,
@@ -438,7 +438,7 @@ pub async fn swap_with_neighbour(
     direction: Direction,
 ) -> Result<bool, Error> {
     let mut tx = pool.begin().await?;
-    db::write_lock(&mut tx).await?;
+    db::write_lock(&mut tx, owner).await?;
     let found = sqlx::query!(
         "SELECT position, parent_id FROM todos WHERE id = $1 AND user_id = $2",
         id,

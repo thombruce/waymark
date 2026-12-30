@@ -41,7 +41,7 @@ pub(super) async fn set_point(
     point: Option<(f64, f64)>,
 ) -> Result<Option<bool>, Error> {
     let mut tx = pool.begin().await?;
-    db::write_lock(&mut tx).await?;
+    db::write_lock(&mut tx, owner).await?;
     let saved = sqlx::query!(
         "UPDATE places SET lat = $1, lon = $2 WHERE id = $3 AND user_id = $4 AND address = $5",
         point.map(|(lat, _)| lat),
@@ -72,7 +72,7 @@ pub(super) async fn insert(
     address: Option<&str>,
 ) -> Result<i64, Error> {
     let mut tx = pool.begin().await?;
-    db::write_lock(&mut tx).await?;
+    db::write_lock(&mut tx, owner).await?;
     let id = sqlx::query_scalar!(
         "INSERT INTO places (user_id, name, address) VALUES ($1, $2::text, $3) RETURNING id",
         owner.id(),
@@ -98,7 +98,7 @@ pub(super) async fn update(
     new_kind: Option<&str>,
 ) -> Result<Option<bool>, Error> {
     let mut tx = pool.begin().await?;
-    db::write_lock(&mut tx).await?;
+    db::write_lock(&mut tx, owner).await?;
     let saved = sqlx::query!(
         "UPDATE places SET name = $1::text, address = $2,
              lat = CASE WHEN address IS NOT DISTINCT FROM $2 THEN lat END,
@@ -122,7 +122,7 @@ pub(super) async fn update(
 // Its todos stay, placeless (ON DELETE SET NULL (place_id)).
 pub(super) async fn remove(pool: &Pool, owner: Owner, id: i64) -> Result<(), Error> {
     let mut tx = pool.begin().await?;
-    db::write_lock(&mut tx).await?;
+    db::write_lock(&mut tx, owner).await?;
     sqlx::query!(
         "DELETE FROM places WHERE id = $1 AND user_id = $2",
         id,

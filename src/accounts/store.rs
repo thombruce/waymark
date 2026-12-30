@@ -5,7 +5,7 @@ use super::sessions::Sessions;
 
 use super::model::User;
 use super::web::Owner;
-use crate::db::{self, Error, Pool};
+use crate::db::{Error, Pool};
 
 // By name, ignoring case (citext).
 pub(super) async fn by_name(pool: &Pool, name: &str) -> Result<Option<User>, Error> {
@@ -31,16 +31,13 @@ pub(super) async fn by_id(pool: &Pool, id: i64) -> Result<Option<User>, Error> {
 
 // A new account; its id. A name taken (ignoring case) is a unique violation.
 pub async fn insert(pool: &Pool, name: &str, password_hash: &str) -> Result<i64, Error> {
-    let mut tx = pool.begin().await?;
-    db::write_lock(&mut tx).await?;
     let id = sqlx::query_scalar!(
         "INSERT INTO users (username, password_hash) VALUES ($1::text, $2) RETURNING id",
         name,
         password_hash
     )
-    .fetch_one(&mut *tx)
+    .fetch_one(pool)
     .await?;
-    tx.commit().await?;
     Ok(id)
 }
 
@@ -50,16 +47,13 @@ pub(super) async fn set_password(
     name: &str,
     password_hash: &str,
 ) -> Result<bool, Error> {
-    let mut tx = pool.begin().await?;
-    db::write_lock(&mut tx).await?;
     let saved = sqlx::query!(
         "UPDATE users SET password_hash = $1 WHERE username = $2::text::citext",
         password_hash,
         name
     )
-    .execute(&mut *tx)
+    .execute(pool)
     .await?;
-    tx.commit().await?;
     Ok(saved.rows_affected() > 0)
 }
 
