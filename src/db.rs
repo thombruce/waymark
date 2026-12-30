@@ -32,8 +32,12 @@ pub async fn connect_with(options: PgConnectOptions) -> Result<Pool, Error> {
 // deadlock, and each statement after it sees every earlier write (a
 // repeating todo's next copy, a parent deleted meanwhile). It waits at most
 // a few seconds, then the write fails rather than holding its connection.
-// ponytail: one lock for everything; a key per account once there are
-// accounts, so one account's writes don't wait on another's.
+// ponytail: one lock for everything (the whole database, tests' schemas
+// too); a key per account once there are accounts, so one account's writes
+// don't wait on another's. Its ceilings, unreachable for one user: writes
+// queued on it hold their connections, so ten at once leave reads waiting
+// (up to the 5s); and a timed-out one answers "can't reach its database"
+// (a 500), where "busy, try again" would be truer (SQLSTATE 55P03).
 pub async fn write_lock(conn: &mut PgConnection) -> Result<(), Error> {
     const KEY: i64 = 0x0077_6179_6d61_726b; // "waymark"
     sqlx::query!("SET LOCAL lock_timeout = '5s'")
