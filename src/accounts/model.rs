@@ -14,6 +14,23 @@ pub struct User {
     pub id: i64,
     pub username: String,
     pub(super) password_hash: String,
+    // What a session holds to notice a password change: a digest of the
+    // hash, not the hash, which session rows (and their backups) would
+    // otherwise carry, crackable offline.
+    auth_hash: [u8; 32],
+}
+
+impl User {
+    pub(super) fn new(id: i64, username: String, password_hash: String) -> Self {
+        use sha2::{Digest, Sha256};
+        let auth_hash = Sha256::digest(password_hash.as_bytes()).into();
+        Self {
+            id,
+            username,
+            password_hash,
+            auth_hash,
+        }
+    }
 }
 
 // Without the hash, which mustn't reach a log.
@@ -35,7 +52,7 @@ impl AuthUser for User {
 
     // Changing the password changes this, which signs out every session.
     fn session_auth_hash(&self) -> &[u8] {
-        self.password_hash.as_bytes()
+        &self.auth_hash
     }
 }
 
@@ -63,16 +80,23 @@ pub(super) fn check_username(name: &str) -> Result<(), &'static str> {
 }
 
 pub(super) fn check_password(password: &str) -> Result<(), &'static str> {
-    if PASSWORD.contains(&password.chars().count()) {
-        Ok(())
-    } else {
+    if !PASSWORD.contains(&password.chars().count()) {
         Err("Use 8 to 1024 characters for the password.")
+    } else if password.chars().any(char::is_control) {
+        // Not typeable in a browser's password field.
+        Err("Leave control characters (tabs, newlines) out of the password.")
+    } else {
+        Ok(())
     }
 }
 
 // Where to go after logging in: `next` if it's a path on this site, else
-// the list. Not `//host` or `/\host`, which browsers take as another site.
+// the list. Visible ASCII only, and no backslash: browsers drop tabs and
+// newlines from a URL and read `\` as `/`, so `/<tab>/host` and `/\host`
+// would both be `//host`, another site.
 pub(super) fn after_login(next: &str) -> &str {
-    let local = next.starts_with('/') && !next.starts_with("//") && !next.starts_with("/\\");
+    let local = next.starts_with('/')
+        && !next.starts_with("//")
+        && next.bytes().all(|b| b.is_ascii_graphic() && b != b'\\');
     if local { next } else { "/todos" }
 }

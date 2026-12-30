@@ -7,6 +7,8 @@ use super::model::{check_password, check_username};
 use super::store;
 use crate::db::{Pool, Refused};
 
+pub const COMMANDS: [&str; 2] = ["add-user", "set-password"];
+
 pub const USAGE: &str =
     "usage: waymark [add-user NAME | set-password NAME] (the password on stdin)";
 

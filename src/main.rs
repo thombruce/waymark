@@ -9,12 +9,9 @@
 
 use axum::Extension;
 use axum::routing::{MethodRouter, get, post};
-use axum_login::AuthManagerLayerBuilder;
 use include_dir::{Dir, include_dir};
 use sherwood::{Action, Site};
-use tower_sessions::cookie::SameSite;
-use tower_sessions::cookie::time::Duration;
-use tower_sessions::{ExpiredDeletion, Expiry, SessionManagerLayer};
+use tower_sessions::ExpiredDeletion;
 use tower_sessions_sqlx_store::PostgresStore;
 
 use crate::db::Pool;
@@ -38,27 +35,15 @@ static CONTENT: Dir = include_dir!("$CARGO_MANIFEST_DIR/content");
 static ASSETS: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets");
 
 // Waymark's routes need a signed-in account (`private`); its content pages,
-// /login and /logout don't. Sessions are cookies backed by `sessions` (the
-// database), kept for 30 days of inactivity.
+// /login and /logout don't (`accounts::layer` for the sessions).
 // ponytail: one list, shared by every account, until each owns its data.
-// ponytail: with the database down, the session layer answers first, a
-// bare 500, before any page can say "can't reach its database"; a layer
-// mapping that to the message if an outage ever needs a kinder page.
 // Without a geocoder, places aren't located (`places::locate` skips them).
 fn site(
     pool: Pool,
     geocoder: Option<places::geocode::Geocoder>,
     sessions: PostgresStore,
 ) -> Site<Pool> {
-    // Lax, not the default Strict: a link here from elsewhere arrives signed
-    // in. Cross-site posts stay refused, by the browser (Lax cookies aren't
-    // sent on them) and by Sherwood. Secure: HTTPS only, which browsers
-    // count localhost as.
-    let sessions = SessionManagerLayer::new(sessions)
-        .with_same_site(SameSite::Lax)
-        .with_secure(true)
-        .with_expiry(Expiry::OnInactivity(Duration::days(30)));
-    let auth = AuthManagerLayerBuilder::new(accounts::Backend::new(pool.clone()), sessions).build();
+    let auth = accounts::layer(pool.clone(), sessions);
     Site::with_state(&CONTENT, pool)
         .layer(Extension(geocoder))
         .route("/login", get(accounts::login_form).post(accounts::login))
@@ -155,6 +140,7 @@ fn site(
         .stylesheet("waymark.css")
         .htmx()
         .layer(auth)
+        .layer(axum::middleware::from_fn(accounts::outage))
 }
 
 // A route for the signed in (`accounts::require_user`).
@@ -180,7 +166,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let pool = db::connect(&url).await?;
     // `waymark add-user NAME` / `set-password NAME`: sign-up is closed.
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if let [command, name] = args.as_slice() {
+    if let [command, name] = args.as_slice()
+        && accounts::cli::COMMANDS.contains(&command.as_str())
+    {
         let mut password = String::new();
         std::io::stdin().read_line(&mut password)?;
         let password = password.trim_end_matches(['\n', '\r']);
@@ -191,13 +179,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if !args.is_empty() {
         return Err(accounts::cli::USAGE.into());
     }
-    // Sessions past their expiry, swept hourly.
+    // Sessions past their expiry, swept hourly; a failed sweep is logged
+    // and the next tried (they're never honoured once expired either way).
     let sessions = accounts::session_store(&pool).await?;
-    tokio::spawn(
-        sessions
-            .clone()
-            .continuously_delete_expired(tokio::time::Duration::from_hours(1)),
-    );
+    let sweeper = sessions.clone();
+    tokio::spawn(async move {
+        let mut hourly = tokio::time::interval(tokio::time::Duration::from_hours(1));
+        loop {
+            hourly.tick().await;
+            if let Err(err) = sweeper.delete_expired().await {
+                tracing::warn!("sweeping expired sessions: {err}");
+            }
+        }
+    });
     site(pool, geocoder, sessions).serve().await?;
     Ok(())
 }

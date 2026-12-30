@@ -25,15 +25,36 @@ async fn signed_out_pages_go_to_the_login() -> TestResult {
         location(&res),
         Some("/login?next=%2Ftodos%2F3%2Fedit%3Fx%3D1")
     );
-    let res = app
-        .clone()
-        .oneshot(post("/todos/1/done", "done=on", true)?)
-        .await?;
-    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(
-        res.headers().get("hx-redirect").map(HeaderValue::as_bytes),
-        Some(&b"/login?next=%2Ftodos%2F1%2Fdone"[..])
-    );
+    // A post's own URL is POST-only: back to the page it came from instead,
+    // if that's this site, else just the login.
+    let tick = |from: Option<&'static str>| -> Result<_, axum::http::Error> {
+        let mut req = post("/todos/1/done", "done=on", true)?;
+        req.headers_mut()
+            .insert("host", HeaderValue::from_static("waymark.test"));
+        if let Some(from) = from {
+            req.headers_mut()
+                .insert("hx-current-url", HeaderValue::from_static(from));
+        }
+        Ok(req)
+    };
+    for (from, to) in [
+        (
+            Some("https://waymark.test/places/2?x=1"),
+            "/login?next=%2Fplaces%2F2%3Fx%3D1",
+        ),
+        (Some("https://evil.example/todos"), "/login"),
+        (None, "/login"),
+    ] {
+        let res = app.clone().oneshot(tick(from)?).await?;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            res.headers()
+                .get("hx-redirect")
+                .and_then(|v| v.to_str().ok()),
+            Some(to),
+            "{from:?}"
+        );
+    }
     let res = app.clone().oneshot(get("/")?).await?;
     assert_eq!(res.status(), StatusCode::OK);
     let page = body_string(res).await?;
@@ -62,15 +83,34 @@ async fn logging_in_says_little_and_goes_on() -> TestResult {
         );
         assert_eq!(page.matches(r#"aria-describedby="login-error""#).count(), 2);
     }
-    for (next, to) in [
-        ("%2Fplaces%2F1", "/places/1"),
+    // Browsers drop tabs and newlines from a URL and read `\` as `/`.
+    let hostile = [
         ("%2F%2Fevil.example", "/todos"),
         ("%2F%5Cevil.example", "/todos"),
+        ("%2F%09%2Fevil.example", "/todos"),
+        ("%2F%09%5Cevil.example", "/todos"),
+        ("%2F%0A%2Fevil.example", "/todos"),
         ("https%3A%2F%2Fevil.example", "/todos"),
+        ("javascript%3Aalert(1)", "/todos"),
         ("", "/todos"),
-    ] {
+        ("%2Fplaces%2F1", "/places/1"),
+    ];
+    let mut cookie = None;
+    for (next, to) in hostile {
         let form = format!("username=ADA&password=correct+horse&next={next}");
         let res = app.clone().oneshot(post("/login", &form, false)?).await?;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER, "{next}");
+        assert_eq!(location(&res), Some(to), "{next}");
+        cookie = res.headers().get(SET_COOKIE).cloned();
+    }
+    // Signed in, the login page goes straight on: by the same rule.
+    let cookie = cookie.ok_or("no cookie")?;
+    let cookie = HeaderValue::from_str(cookie.to_str()?.split(';').next().unwrap_or(""))?;
+    for (next, to) in hostile {
+        let res = app
+            .clone()
+            .oneshot(with_cookie(get(&format!("/login?next={next}"))?, &cookie))
+            .await?;
         assert_eq!(res.status(), StatusCode::SEE_OTHER, "{next}");
         assert_eq!(location(&res), Some(to), "{next}");
     }
@@ -123,6 +163,11 @@ async fn accounts_are_made_and_changed_by_command() -> TestResult {
     assert!(run(&pool, "add-user", "a d", PASSWORD).await.is_err());
     assert!(run(&pool, "add-user", "bob", "short").await.is_err());
     assert!(
+        run(&pool, "add-user", "bob", "correct\thorse")
+            .await
+            .is_err()
+    );
+    assert!(
         run(&pool, "set-password", "nobody", PASSWORD)
             .await
             .is_err()
@@ -146,7 +191,90 @@ async fn accounts_are_made_and_changed_by_command() -> TestResult {
         .ok_or("no cookie")?;
     let cookie = HeaderValue::from_str(cookie)?;
     run(&pool, "set-password", "ada", "another horse").await?;
-    let res = app.oneshot(with_cookie(get("/todos")?, &cookie)).await?;
+    let res = app
+        .clone()
+        .oneshot(with_cookie(get("/todos")?, &cookie))
+        .await?;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    // The new one logs in; the old one doesn't.
+    let res = app
+        .clone()
+        .oneshot(post(
+            "/login",
+            "username=ada&password=another+horse",
+            false,
+        )?)
+        .await?;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let res = app
+        .oneshot(post(
+            "/login",
+            "username=ada&password=correct+horse",
+            false,
+        )?)
+        .await?;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    Ok(())
+}
+
+// The cookie: host-only (`__Host-`), Secure, HttpOnly, Lax, for the whole
+// site; saved on every request, so 30 days idle, not 30 days from login; a
+// new id at every login, even over another's; holding no password hash.
+#[tokio::test]
+async fn the_session_cookie_is_tight_and_kept_fresh() -> TestResult {
+    let pool = database().await?;
+    let app = signed_out(pool.clone(), None).await?;
+    let cookie = sign_in(&app, &pool, "ada").await?;
+    let res = app
+        .clone()
+        .oneshot(with_cookie(get("/todos")?, &cookie))
+        .await?;
+    let set = res
+        .headers()
+        .get(SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .ok_or("a visit didn't renew the session")?;
+    assert!(set.starts_with("__Host-id="), "{set}");
+    for part in [
+        "Secure",
+        "HttpOnly",
+        "SameSite=Lax",
+        "Path=/",
+        "Max-Age=2592000",
+    ] {
+        assert!(set.split("; ").any(|p| p == part), "{part}: {set}");
+    }
+    crate::accounts::insert(&pool, "bob", PASSWORD_HASH.as_str()).await?;
+    let login = post("/login", "username=bob&password=correct+horse", false)?;
+    let res = app.oneshot(with_cookie(login, &cookie)).await?;
+    let again = res
+        .headers()
+        .get(SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .ok_or("no cookie")?;
+    assert_ne!(again, cookie.to_str()?);
+    let hashes = count(
+        &pool,
+        "SELECT COUNT(*) FROM sessions WHERE position('$argon2' in encode(data, 'escape')) > 0",
+    )
+    .await?;
+    assert_eq!(hashes, 0);
+    Ok(())
+}
+
+// With the database down, a page says so rather than an empty 500.
+#[tokio::test]
+async fn an_outage_says_so() -> TestResult {
+    let pool = database().await?;
+    let app = signed_out(pool.clone(), None).await?;
+    let cookie = sign_in(&app, &pool, "ada").await?;
+    pool.close().await;
+    for uri in ["/todos", "/"] {
+        let res = app.clone().oneshot(with_cookie(get(uri)?, &cookie)).await?;
+        assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR, "{uri}");
+        let page = body_string(res).await?;
+        assert!(page.contains(crate::todos::UNAVAILABLE), "{uri}: {page}");
+    }
     Ok(())
 }

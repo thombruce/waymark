@@ -6,24 +6,24 @@ use crate::db::{self, Error, Pool};
 
 // By name, ignoring case (citext).
 pub(super) async fn by_name(pool: &Pool, name: &str) -> Result<Option<User>, Error> {
-    sqlx::query_as!(
-        User,
+    let row = sqlx::query!(
         r#"SELECT id, username::text AS "username!", password_hash FROM users
            WHERE username = $1::text::citext"#,
         name
     )
     .fetch_optional(pool)
-    .await
+    .await?;
+    Ok(row.map(|row| User::new(row.id, row.username, row.password_hash)))
 }
 
 pub(super) async fn by_id(pool: &Pool, id: i64) -> Result<Option<User>, Error> {
-    sqlx::query_as!(
-        User,
+    let row = sqlx::query!(
         r#"SELECT id, username::text AS "username!", password_hash FROM users WHERE id = $1"#,
         id
     )
     .fetch_optional(pool)
-    .await
+    .await?;
+    Ok(row.map(|row| User::new(row.id, row.username, row.password_hash)))
 }
 
 // A new account; its id. A name taken (ignoring case) is a unique violation.

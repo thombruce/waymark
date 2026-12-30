@@ -1,13 +1,16 @@
 // Logging in and out, the nav's account line, and sign-in required for
 // Waymark's routes.
 use axum::Form;
+use axum::body::HttpBody;
 use axum::extract::{Query, Request};
-use axum::http::StatusCode;
+use axum::http::header::{HOST, REFERER};
+use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use maud::{Markup, html};
 use serde::Deserialize;
 use sherwood::{FrameRequest, Htmx, SiteContent, page};
+use tower_sessions::Session;
 
 use super::auth::AuthSession;
 use super::html;
@@ -40,10 +43,13 @@ pub async fn login_form(
     Html(page("Log in", &body, &content)).into_response()
 }
 
-// POST /login, then on to `next` (else the list).
+// POST /login, then on to `next` (else the list). A new session id every
+// time, even over an existing login (axum-login renews it only from signed
+// out), so a session planted before can't become this one.
 pub async fn login(
     content: SiteContent,
     auth: AuthSession,
+    session: Session,
     Form(creds): Form<Credentials>,
 ) -> Response {
     let username = creds.username.trim().to_owned();
@@ -57,6 +63,9 @@ pub async fn login(
         }
         Err(err) => return failed(&content, &err),
     };
+    if let Err(err) = session.cycle_id().await {
+        return failed(&content, &err);
+    }
     match auth.login(&user).await {
         Ok(()) => Redirect::to(&next).into_response(),
         Err(err) => failed(&content, &err),
@@ -88,19 +97,58 @@ pub async fn require_user(auth: AuthSession, hx: Htmx, req: Request, next: Next)
     if auth.user().await.is_some() {
         return next.run(req).await;
     }
-    let here = req
-        .uri()
-        .path_and_query()
-        .map_or("/", axum::http::uri::PathAndQuery::as_str);
-    let query = form_urlencoded::Serializer::new(String::new())
-        .append_pair("next", here)
-        .finish();
-    let login = format!("/login?{query}");
+    // Back to this page after, for a GET; for a post (a tick, a save), to
+    // the page it was posted from, as the post's own URL is POST-only.
+    let back = if req.method() == Method::GET {
+        req.uri().path_and_query().map(|pq| pq.as_str().to_owned())
+    } else {
+        came_from(req.headers())
+    };
+    let login = back.map_or_else(
+        || "/login".to_owned(),
+        |back| {
+            let query = form_urlencoded::Serializer::new(String::new())
+                .append_pair("next", &back)
+                .finish();
+            format!("/login?{query}")
+        },
+    );
     if hx.request {
         (StatusCode::UNAUTHORIZED, [("hx-redirect", login)]).into_response()
     } else {
         Redirect::to(&login).into_response()
     }
+}
+
+// The path of the page a request came from (htmx's `HX-Current-URL`, else
+// `Referer`), if it's on this site.
+fn came_from(headers: &HeaderMap) -> Option<String> {
+    let host = headers.get(HOST)?.to_str().ok()?;
+    let url = headers
+        .get("hx-current-url")
+        .or_else(|| headers.get(REFERER))?
+        .to_str()
+        .ok()?;
+    let (_, rest) = url.split_once("://")?;
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    (authority == host).then(|| format!("/{path}"))
+}
+
+// With the database down, the session layer answers first, before any
+// page renders: an empty 500, even for a content page or the stylesheet.
+// This (outside it) puts the message there.
+pub async fn outage(content: SiteContent, req: Request, next: Next) -> Response {
+    let res = next.run(req).await;
+    if res.status() == StatusCode::INTERNAL_SERVER_ERROR
+        && res.body().size_hint().exact() == Some(0)
+    {
+        return SECTION.message(
+            &content,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            crate::todos::UNAVAILABLE,
+        );
+    }
+    res
 }
 
 // The nav's account line: who's signed in and Log out, else Log in.

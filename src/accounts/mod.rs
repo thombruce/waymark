@@ -11,7 +11,7 @@ pub mod cli;
 #[cfg(test)]
 mod tests;
 
-pub use auth::Backend;
+pub use auth::layer;
 #[cfg(test)]
 pub use store::insert;
 pub use store::session_store;

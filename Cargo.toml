@@ -20,6 +20,8 @@ sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio
 # (as the guestbook does; Waymark owns this code).
 axum-login = "0.19"
 password-auth = "2"
+# A digest of the password hash, for sessions to hold (not the hash).
+sha2 = "0.10"
 tower-sessions = "0.15"
 tower-sessions-sqlx-store = { version = "0.16", default-features = false, features = ["postgres"] }
 # Encoding the login page's `next`.

@@ -130,13 +130,13 @@ pub async fn signed_out(pool: Pool, geocoder: Option<Geocoder>) -> Result<Router
 
 // The test accounts' password, hashed once (argon2 takes a while).
 pub const PASSWORD: &str = "correct horse";
-static HASH: std::sync::LazyLock<String> =
+pub static PASSWORD_HASH: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| password_auth::generate_hash(PASSWORD));
 
 // An account `name` on `pool`, logged in through the form: its session
 // cookie.
 pub async fn sign_in(app: &Router, pool: &Pool, name: &str) -> Result<HeaderValue, BoxError> {
-    crate::accounts::insert(pool, name, &HASH).await?;
+    crate::accounts::insert(pool, name, &PASSWORD_HASH).await?;
     let form = format!("username={name}&password=correct+horse");
     let res = app.clone().oneshot(post("/login", &form, false)?).await?;
     let cookie = res
