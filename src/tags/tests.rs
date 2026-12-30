@@ -165,7 +165,14 @@ async fn a_tags_page_adds_only_to_a_tag_and_says_what_was_wrong() -> TestResult 
         .oneshot(post("/todos", "title=Gloves+%2Bski-trip", false)?)
         .await?;
     // Not a tag (no such one, or not a name): nothing made.
-    for path in ["/tags/foo%20bar", "/tags/caf%C3%A9", "/tags/nope"] {
+    for path in [
+        "/tags/foo%20bar",
+        "/tags/caf%C3%A9",
+        "/tags/nope",
+        "/tags/a%00b",
+    ] {
+        let res = app.clone().oneshot(get(path)?).await?;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path}");
         let res = app.clone().oneshot(post(path, "title=Wax", false)?).await?;
         assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path}");
         let res = app

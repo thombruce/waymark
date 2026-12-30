@@ -34,8 +34,13 @@ pub async fn set(conn: &mut PgConnection, todo: i64, tags: &[String]) -> Result<
     add(conn, todo, tags).await
 }
 
-// A tag by name (ignoring case): its id and name as stored.
+// A tag by name (ignoring case): its id and name as stored. None, without
+// asking, for a name no tag can have (from a URL, say: one with a NUL,
+// which Postgres would refuse, or a space).
 pub async fn find(pool: &Pool, name: &str) -> Result<Option<(i64, String)>, Error> {
+    if super::model::name(name) != Some(name) {
+        return Ok(None);
+    }
     let found = sqlx::query!(
         r#"SELECT id, name::text AS "name!" FROM tags WHERE name = $1::text::citext"#,
         name

@@ -689,3 +689,24 @@ async fn a_places_checklist_shows_a_repeating_todos_next_not_its_history() -> Te
     );
     Ok(())
 }
+
+// A new kind named as an existing one in another case is that kind.
+#[tokio::test]
+async fn a_new_kind_in_another_case_is_the_same_kind() -> TestResult {
+    let app = kinded().await?;
+    let res = app
+        .clone()
+        .oneshot(post(
+            "/places/2/edit",
+            "name=Co-op&address=&new_kind=SUPERMARKET",
+            false,
+        )?)
+        .await?;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let page = body_string(app.oneshot(get("/places")?).await?).await?;
+    // No second kind (the unique index on names, ignoring case), and the
+    // one there is linked to both places (the lookup by name, likewise).
+    assert!(!page.contains("SUPERMARKET"), "{page}");
+    assert!(page.contains("Co-op, Tesco"), "{page}");
+    Ok(())
+}
