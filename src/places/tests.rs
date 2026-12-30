@@ -725,8 +725,8 @@ async fn a_new_kind_in_another_case_is_the_same_kind() -> TestResult {
 }
 
 // A "Which one?" answered after the place's address has changed is for
-// the old address: its point isn't stored (the new address was looked up
-// on its own save).
+// the old address: its point isn't stored, and the new address's point
+// (looked up on its own save) is kept.
 #[tokio::test]
 async fn a_stale_pick_leaves_a_place_alone() -> TestResult {
     let app = test_app().await?;
@@ -734,9 +734,9 @@ async fn a_stale_pick_leaves_a_place_alone() -> TestResult {
     app.clone()
         .oneshot(post("/places", "name=Shop&address=Tesco", false)?)
         .await?;
-    // The address changes, to one that isn't found.
+    // The address changes, to one found once: located there.
     app.clone()
-        .oneshot(post("/places/1/edit", "name=Shop&address=Atlantis", false)?)
+        .oneshot(post("/places/1/edit", "name=Shop&address=Kendal", false)?)
         .await?;
     app.clone().oneshot(get("/places/1/locate")?).await?;
     let res = app
@@ -748,8 +748,13 @@ async fn a_stale_pick_leaves_a_place_alone() -> TestResult {
         )?)
         .await?;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        res.headers().get(LOCATION).map(HeaderValue::as_bytes),
+        Some(&b"/places/1"[..])
+    );
+    // Kendal's point kept; the old list's not stored.
     let page = body_string(app.oneshot(get("/places")?).await?).await?;
+    assert!(page.contains("mlat=54.33&amp;mlon=-2.75"), "{page}");
     assert!(!page.contains("mlat=54.32"), "{page}");
-    assert!(page.contains("data-unlocated"), "{page}");
     Ok(())
 }

@@ -169,7 +169,7 @@ pub async fn locate(
 }
 
 // POST /places/{id}/locate — the match picked (or none), then back to the
-// list.
+// place's page.
 pub async fn pick(
     State(pool): State<Pool>,
     content: SiteContent,
@@ -186,8 +186,10 @@ pub async fn pick(
         };
         Some(point)
     };
-    // Stored, or not as its address has changed since (saving that looked
-    // it up again): either way, its page.
+    // Stored, or not, as the list wasn't for its address now (changed
+    // since, or the field missing or altered): either way, its page, which
+    // shows where it is. ponytail: a stale answer goes back quietly; a line
+    // saying the list was for an old address, if that ever confuses.
     match set_point(&pool, id, &pick.address, point).await {
         Ok(Some(_)) => Redirect::to(&page_url(id)).into_response(),
         Ok(None) => gone(&content),

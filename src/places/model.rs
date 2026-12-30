@@ -87,6 +87,8 @@ pub(super) fn check(draft: &Draft) -> Result<(String, Option<String>), Refusal> 
 pub struct Pick {
     // `lat,lon` from the list, or empty for none of these.
     pub(super) pick: String,
-    // The address the list was found for.
+    // The address the list was found for. Missing (a page from before it
+    // was sent), it's empty, so never the place's: the answer is dropped as
+    // stale, which is safe.
     pub(super) address: String,
 }
