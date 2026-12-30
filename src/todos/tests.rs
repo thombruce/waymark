@@ -1266,3 +1266,79 @@ fn titles_are_trimmed_and_bounded() {
     );
     assert!(validate("\u{1b}[31mMilk").is_err());
 }
+
+// Writes at once go one at a time (the write lock): adds take distinct
+// positions, tags in either order and neighbours' moves don't deadlock, a
+// tick racing an untick of a repeating todo leaves one open copy, and a
+// sub-task added as its todo goes is added first or refused, never an
+// error.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn writes_at_once_go_one_at_a_time() -> TestResult {
+    use crate::todos::{
+        Direction, insert, insert_subtask, insert_tagged, remove, set_done, swap_with_neighbour,
+    };
+    let pool = crate::testing::database().await?;
+    let mut adds = tokio::task::JoinSet::new();
+    for n in 0..20 {
+        let pool = pool.clone();
+        adds.spawn(async move { insert(&pool, &format!("Todo {n}"), None).await });
+    }
+    while let Some(add) = adds.join_next().await {
+        add??;
+    }
+    let positions =
+        crate::testing::count(&pool, "SELECT COUNT(DISTINCT position) FROM todos").await?;
+    assert_eq!(positions, 20);
+
+    let (forwards, backwards) = (
+        ["a".to_owned(), "b".to_owned()],
+        ["b".to_owned(), "a".to_owned()],
+    );
+    for _ in 0..10 {
+        let (ab, ba) = tokio::join!(
+            insert_tagged(&pool, "AB", None, &forwards),
+            insert_tagged(&pool, "BA", None, &backwards),
+        );
+        ab?;
+        ba?;
+        // Todos 1 and 2 are neighbours: 1 down and 2 up at once.
+        let (down, up) = tokio::join!(
+            swap_with_neighbour(&pool, 1, Direction::Down),
+            swap_with_neighbour(&pool, 2, Direction::Up),
+        );
+        down?;
+        up?;
+    }
+
+    for round in 0..10 {
+        let id = insert(&pool, &format!("Water plants {round}"), None).await?;
+        crate::testing::exec(
+            &pool,
+            &format!(
+                "UPDATE todos SET repeat_every = 1, repeat_unit = 'week', repeat_from = 'done'
+                 WHERE id = {id}"
+            ),
+        )
+        .await?;
+        let (tick, untick) = tokio::join!(set_done(&pool, id, true), set_done(&pool, id, false));
+        tick?;
+        untick?;
+        let open = crate::testing::count(
+            &pool,
+            &format!(
+                "SELECT COUNT(*) FROM todos WHERE (id = {id} OR series_id = {id}) AND NOT done"
+            ),
+        )
+        .await?;
+        assert_eq!(open, 1, "round {round}");
+    }
+
+    for round in 0..10 {
+        let parent = insert(&pool, &format!("Groceries {round}"), None).await?;
+        let (added, removed) =
+            tokio::join!(insert_subtask(&pool, parent, "Milk"), remove(&pool, parent));
+        added?;
+        removed?;
+    }
+    Ok(())
+}
