@@ -1,26 +1,29 @@
 // Saved views in the database.
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::PgConnection;
 use time::Date;
 
-use super::model::Checked;
-use super::model::View;
+use super::model::{Checked, View};
 use crate::dates;
+use crate::db::{Error, Pool};
 use crate::todos;
 
-pub(super) async fn find(pool: &SqlitePool, id: i64) -> Result<Option<View>, sqlx::Error> {
-    sqlx::query_as("SELECT id, name, due, done FROM views WHERE id = ?")
-        .bind(id)
-        .fetch_optional(pool)
-        .await
+pub(super) async fn find(pool: &Pool, id: i64) -> Result<Option<View>, Error> {
+    sqlx::query_as!(
+        View,
+        r#"SELECT id, name::text AS "name!", due, done FROM views WHERE id = $1"#,
+        id
+    )
+    .fetch_optional(pool)
+    .await
 }
 
 // A view's tags' names, by name.
-pub(super) async fn tag_names(pool: &SqlitePool, view: i64) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT g.name FROM view_tags vt JOIN tags g ON g.id = vt.tag_id
-         WHERE vt.view_id = ? ORDER BY g.name COLLATE NOCASE",
+pub(super) async fn tag_names(pool: &Pool, view: i64) -> Result<Vec<String>, Error> {
+    sqlx::query_scalar!(
+        r#"SELECT g.name::text AS "name!" FROM view_tags vt JOIN tags g ON g.id = vt.tag_id
+           WHERE vt.view_id = $1 ORDER BY g.name"#,
+        view
     )
-    .bind(view)
     .fetch_all(pool)
     .await
 }
@@ -29,37 +32,36 @@ pub(super) async fn tag_names(pool: &SqlitePool, view: i64) -> Result<Vec<String
 // with views using them first (refuse, or say so): `view_tags` cascades, so
 // a view whose tags all go would quietly show everything.
 // A view's tags, made exactly these.
-async fn set_tags(conn: &mut SqliteConnection, view: i64, tags: &[i64]) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM view_tags WHERE view_id = ?")
-        .bind(view)
+async fn set_tags(conn: &mut PgConnection, view: i64, tags: &[i64]) -> Result<(), Error> {
+    sqlx::query!("DELETE FROM view_tags WHERE view_id = $1", view)
         .execute(&mut *conn)
         .await?;
-    for tag in tags {
-        sqlx::query("INSERT OR IGNORE INTO view_tags (view_id, tag_id) VALUES (?, ?)")
-            .bind(view)
-            .bind(tag)
-            .execute(&mut *conn)
-            .await?;
-    }
+    sqlx::query!(
+        "INSERT INTO view_tags (view_id, tag_id) SELECT $1, tag FROM UNNEST($2::bigint[]) AS tag
+         ON CONFLICT DO NOTHING",
+        view,
+        tags
+    )
+    .execute(&mut *conn)
+    .await?;
     Ok(())
 }
 
 // The view's todos, as its filter says, today.
-pub(super) async fn todos_of(
-    pool: &SqlitePool,
-    view: &View,
-) -> Result<Vec<todos::Todo>, sqlx::Error> {
+pub(super) async fn todos_of(pool: &Pool, view: &View) -> Result<Vec<todos::Todo>, Error> {
     let today = dates::today();
     let week_end = Date::from_julian_day(today.to_julian_day().saturating_add(7)).unwrap_or(today);
     todos::in_view(pool, view.id, &view.due, &view.done, today, week_end).await
 }
 
 // Every view with its tags' names, by name.
-pub(super) async fn all(pool: &SqlitePool) -> Result<Vec<(View, Vec<String>)>, sqlx::Error> {
-    let views: Vec<View> =
-        sqlx::query_as("SELECT id, name, due, done FROM views ORDER BY name COLLATE NOCASE, id")
-            .fetch_all(pool)
-            .await?;
+pub(super) async fn all(pool: &Pool) -> Result<Vec<(View, Vec<String>)>, Error> {
+    let views = sqlx::query_as!(
+        View,
+        r#"SELECT id, name::text AS "name!", due, done FROM views ORDER BY name, id"#
+    )
+    .fetch_all(pool)
+    .await?;
     let mut listed = Vec::new();
     for view in views {
         let tags = tag_names(pool, view.id).await?;
@@ -69,35 +71,34 @@ pub(super) async fn all(pool: &SqlitePool) -> Result<Vec<(View, Vec<String>)>, s
 }
 
 // A new view and its tags, in one transaction; its id.
-pub(super) async fn insert(pool: &SqlitePool, checked: &Checked) -> Result<i64, sqlx::Error> {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let id: i64 =
-        sqlx::query_scalar("INSERT INTO views (name, due, done) VALUES (?, ?, ?) RETURNING id")
-            .bind(&checked.name)
-            .bind(checked.due)
-            .bind(checked.done)
-            .fetch_one(&mut *tx)
-            .await?;
+pub(super) async fn insert(pool: &Pool, checked: &Checked) -> Result<i64, Error> {
+    let mut tx = pool.begin().await?;
+    let id = sqlx::query_scalar!(
+        "INSERT INTO views (name, due, done) VALUES ($1::text, $2, $3) RETURNING id",
+        checked.name,
+        checked.due,
+        checked.done
+    )
+    .fetch_one(&mut *tx)
+    .await?;
     set_tags(&mut tx, id, &checked.tags).await?;
     tx.commit().await?;
     Ok(id)
 }
 
 // A view and its tags saved, in one transaction; false if it's gone.
-pub(super) async fn update(
-    pool: &SqlitePool,
-    id: i64,
-    checked: &Checked,
-) -> Result<bool, sqlx::Error> {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let updated = sqlx::query("UPDATE views SET name = ?, due = ?, done = ? WHERE id = ?")
-        .bind(&checked.name)
-        .bind(checked.due)
-        .bind(checked.done)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-    if updated.rows_affected() == 0 {
+pub(super) async fn update(pool: &Pool, id: i64, checked: &Checked) -> Result<bool, Error> {
+    let mut tx = pool.begin().await?;
+    let saved = sqlx::query!(
+        "UPDATE views SET name = $1::text, due = $2, done = $3 WHERE id = $4",
+        checked.name,
+        checked.due,
+        checked.done,
+        id
+    )
+    .execute(&mut *tx)
+    .await?;
+    if saved.rows_affected() == 0 {
         return Ok(false);
     }
     set_tags(&mut tx, id, &checked.tags).await?;
@@ -105,10 +106,9 @@ pub(super) async fn update(
     Ok(true)
 }
 
-pub(super) async fn remove(pool: &SqlitePool, id: i64) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM views WHERE id = ?")
-        .bind(id)
+pub(super) async fn remove(pool: &Pool, id: i64) -> Result<(), Error> {
+    sqlx::query!("DELETE FROM views WHERE id = $1", id)
         .execute(pool)
-        .await
-        .map(drop)
+        .await?;
+    Ok(())
 }

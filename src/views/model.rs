@@ -1,6 +1,7 @@
 // A saved view: its settings, the summary of them, and its form.
 use serde::Deserialize;
 
+use crate::db::Refused;
 use crate::todos::{self, Refusal};
 
 // When a view's todos are due.
@@ -15,7 +16,6 @@ pub(super) const DUES: [(&str, &str); 4] = [
 pub(super) const DONES: [(&str, &str); 2] =
     [("sink", "done ones last"), ("hide", "done ones hidden")];
 
-#[derive(sqlx::FromRow)]
 pub(super) struct View {
     pub(super) id: i64,
     pub(super) name: String,
@@ -64,9 +64,8 @@ pub(super) struct Checked {
     pub(super) done: &'static str,
 }
 
-pub(super) fn is_duplicate(err: &sqlx::Error) -> bool {
-    err.as_database_error()
-        .is_some_and(sqlx::error::DatabaseError::is_unique_violation)
+pub(super) fn is_duplicate(err: &crate::db::Error) -> bool {
+    err.is_unique_violation()
 }
 
 pub(super) const DUPLICATE: Refusal = Refusal {

@@ -3,10 +3,10 @@
 // list's writes, a key each. Todos are picked by their id (`#17`), not their
 // place in the list: the screen can be stale (it reloads on `r` or after an
 // action), and a place would then pick a different todo than the one seen.
+use crate::db::Pool;
 use sherwood::Outcome;
 use sherwood::ratatui::style::{Modifier, Style};
 use sherwood::ratatui::text::{Line, Text};
-use sqlx::SqlitePool;
 use time::Date;
 
 use crate::dates;
@@ -15,7 +15,7 @@ use crate::todos::{self, Direction, Todo};
 // The screen: each todo with its id, ticked off ones crossed out, its
 // sub-tasks indented under it (always shown: a screen holds no state to
 // open and close them with).
-pub async fn text(pool: SqlitePool) -> Result<Text<'static>, sqlx::Error> {
+pub async fn text(pool: Pool) -> Result<Text<'static>, crate::db::Error> {
     let todos = todos::todos(&pool).await?;
     let dim = Style::default().add_modifier(Modifier::DIM);
     let mut lines = vec![
@@ -52,7 +52,7 @@ fn line(todo: &Todo, subs: &[&Todo], today: Date) -> Line<'static> {
         line.push_str(&at);
     }
     // When it's due, as on the web: "· 30 Dec", ", overdue" if not done.
-    if let Some(due) = todo.due.as_deref().and_then(dates::parse) {
+    if let Some(due) = todo.due {
         line.push_str(" · ");
         line.push_str(&dates::label(due, today));
         if !todo.done && due < today {
@@ -83,7 +83,7 @@ fn line(todo: &Todo, subs: &[&Todo], today: Date) -> Line<'static> {
 }
 
 // `a`: the input is the new todo's title.
-pub async fn add(pool: SqlitePool, input: String) -> Result<Outcome, sqlx::Error> {
+pub async fn add(pool: Pool, input: String) -> Result<Outcome, crate::db::Error> {
     // `+tag` words are its tags, as on the web.
     match crate::tags::title_and_tags(&input) {
         Ok((title, tags)) => todos::insert_tagged(&pool, &title, None, &tags)
@@ -94,7 +94,7 @@ pub async fn add(pool: SqlitePool, input: String) -> Result<Outcome, sqlx::Error
 }
 
 // `s`: a sub-task. The input is its todo's id and the title (`17 Milk`).
-pub async fn subtask(pool: SqlitePool, input: String) -> Result<Outcome, sqlx::Error> {
+pub async fn subtask(pool: Pool, input: String) -> Result<Outcome, crate::db::Error> {
     let input = input.trim();
     let input = input.strip_prefix('#').map_or(input, str::trim_start);
     let (number, title) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
@@ -123,7 +123,7 @@ pub async fn subtask(pool: SqlitePool, input: String) -> Result<Outcome, sqlx::E
 }
 
 // `d`: tick off (or un-tick) the todo with that id.
-pub async fn done(pool: SqlitePool, input: String) -> Result<Outcome, sqlx::Error> {
+pub async fn done(pool: Pool, input: String) -> Result<Outcome, crate::db::Error> {
     match pick(&pool, &input).await? {
         Ok(id) => todos::toggle_done(&pool, id).await.map(|_| Outcome::Done),
         Err(rejected) => Ok(rejected),
@@ -132,7 +132,7 @@ pub async fn done(pool: SqlitePool, input: String) -> Result<Outcome, sqlx::Erro
 
 // `w`: when it's due. The input is the id and a date (`17 2026-12-30`), or
 // the id alone to clear its date.
-pub async fn due(pool: SqlitePool, input: String) -> Result<Outcome, sqlx::Error> {
+pub async fn due(pool: Pool, input: String) -> Result<Outcome, crate::db::Error> {
     // A leading `#` may have a space after it, as for the other keys.
     let input = input.trim();
     let input = input.strip_prefix('#').map_or(input, str::trim_start);
@@ -164,7 +164,7 @@ pub async fn due(pool: SqlitePool, input: String) -> Result<Outcome, sqlx::Error
 }
 
 // `x`: delete the todo with that id.
-pub async fn delete(pool: SqlitePool, input: String) -> Result<Outcome, sqlx::Error> {
+pub async fn delete(pool: Pool, input: String) -> Result<Outcome, crate::db::Error> {
     match pick(&pool, &input).await? {
         Ok(id) => todos::remove(&pool, id).await.map(|()| Outcome::Done),
         Err(rejected) => Ok(rejected),
@@ -174,10 +174,10 @@ pub async fn delete(pool: SqlitePool, input: String) -> Result<Outcome, sqlx::Er
 // `k` and `j`: move the todo with that id up or down one. At either end
 // that's refused rather than silently doing nothing.
 pub async fn move_by(
-    pool: SqlitePool,
+    pool: Pool,
     input: String,
     direction: Direction,
-) -> Result<Outcome, sqlx::Error> {
+) -> Result<Outcome, crate::db::Error> {
     let id = match pick(&pool, &input).await? {
         Ok(id) => id,
         Err(rejected) => return Ok(rejected),
@@ -194,7 +194,7 @@ pub async fn move_by(
 
 // The id typed (`17` or `#17`), if that todo exists; else the refusal to
 // show, with the prompt left open.
-async fn pick(pool: &SqlitePool, input: &str) -> Result<Result<i64, Outcome>, sqlx::Error> {
+async fn pick(pool: &Pool, input: &str) -> Result<Result<i64, Outcome>, crate::db::Error> {
     let input = input.trim();
     let Ok(id) = input
         .strip_prefix('#')
@@ -221,9 +221,9 @@ mod tests {
     use sherwood::Outcome;
     use sherwood::ratatui::style::Modifier;
 
-    type TestResult = Result<(), Box<dyn std::error::Error>>;
+    type TestResult = crate::testing::TestResult;
 
-    async fn lines(pool: &sqlx::SqlitePool) -> Result<Vec<String>, sqlx::Error> {
+    async fn lines(pool: &crate::db::Pool) -> Result<Vec<String>, crate::db::Error> {
         let text = text(pool.clone()).await?;
         Ok(text.lines.iter().skip(3).map(ToString::to_string).collect())
     }
@@ -237,7 +237,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_terminal_lists_and_edits_by_id() -> TestResult {
-        let pool = crate::connect("sqlite::memory:").await?;
+        let pool = crate::testing::database().await?;
         assert_eq!(lines(&pool).await?, ["Nothing to do."]);
 
         for title in ["Milk", "Eggs", "Bread"] {
@@ -298,7 +298,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_id_is_never_reused() -> TestResult {
-        let pool = crate::connect("sqlite::memory:").await?;
+        let pool = crate::testing::database().await?;
         for title in ["Milk", "Eggs"] {
             add(pool.clone(), title.to_owned()).await?;
         }
@@ -315,7 +315,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_terminal_sets_and_clears_due_dates() -> TestResult {
-        let pool = crate::connect("sqlite::memory:").await?;
+        let pool = crate::testing::database().await?;
         crate::todos::insert(&pool, "Milk", None).await?;
         assert!(matches!(
             super::due(pool.clone(), "#1 2099-10-01".to_owned()).await?,
@@ -351,7 +351,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_terminal_shows_sub_tasks_under_their_todo() -> TestResult {
-        let pool = crate::connect("sqlite::memory:").await?;
+        let pool = crate::testing::database().await?;
         crate::todos::insert(&pool, "Groceries", None).await?;
         assert!(matches!(
             subtask(pool.clone(), "#1 Milk".to_owned()).await?,
@@ -388,26 +388,22 @@ mod tests {
 
     #[tokio::test]
     async fn the_terminal_shows_kinds_of_place() -> TestResult {
-        let pool = crate::connect("sqlite::memory:").await?;
-        sqlx::query("INSERT INTO kinds (name) VALUES ('supermarket')")
-            .execute(&pool)
-            .await?;
+        let pool = crate::testing::database().await?;
+        crate::testing::exec(&pool, "INSERT INTO kinds (name) VALUES ('supermarket')").await?;
         crate::todos::insert(&pool, "Milk", None).await?;
-        sqlx::query("UPDATE todos SET kind_id = 1")
-            .execute(&pool)
-            .await?;
+        crate::testing::exec(&pool, "UPDATE todos SET kind_id = 1").await?;
         assert_eq!(lines(&pool).await?, ["#1 ☐ Milk · at any supermarket"]);
         Ok(())
     }
 
     #[tokio::test]
     async fn the_terminal_ticks_repeating_todos_into_their_next() -> TestResult {
-        let pool = crate::connect("sqlite::memory:").await?;
+        let pool = crate::testing::database().await?;
         crate::todos::insert(&pool, "Water the plants", None).await?;
-        sqlx::query(
+        crate::testing::exec(
+            &pool,
             "UPDATE todos SET repeat_every = 1, repeat_unit = 'week', repeat_from = 'done'",
         )
-        .execute(&pool)
         .await?;
         assert_eq!(
             lines(&pool).await?,
@@ -430,21 +426,17 @@ mod tests {
 
     #[tokio::test]
     async fn the_terminal_shows_places() -> TestResult {
-        let pool = crate::connect("sqlite::memory:").await?;
-        sqlx::query("INSERT INTO places (name) VALUES ('Tesco')")
-            .execute(&pool)
-            .await?;
+        let pool = crate::testing::database().await?;
+        crate::testing::exec(&pool, "INSERT INTO places (name) VALUES ('Tesco')").await?;
         crate::todos::insert(&pool, "Milk", None).await?;
-        sqlx::query("UPDATE todos SET place_id = 1")
-            .execute(&pool)
-            .await?;
+        crate::testing::exec(&pool, "UPDATE todos SET place_id = 1").await?;
         assert_eq!(lines(&pool).await?, ["#1 ☐ Milk · at Tesco"]);
         Ok(())
     }
 
     #[tokio::test]
     async fn the_terminal_shows_due_dates() -> TestResult {
-        let pool = crate::connect("sqlite::memory:").await?;
+        let pool = crate::testing::database().await?;
         let past = crate::dates::parse("2001-01-02").ok_or("date")?;
         crate::todos::insert(&pool, "Renew passport", Some(past)).await?;
         crate::todos::insert(&pool, "Milk", None).await?;

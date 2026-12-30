@@ -3,7 +3,6 @@ use serde::Deserialize;
 
 use crate::todos::{self, Refusal, TextProblem};
 
-#[derive(sqlx::FromRow)]
 pub struct Kind {
     pub id: i64,
     pub name: String,

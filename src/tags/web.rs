@@ -1,5 +1,6 @@
 // A tag's page, /tags/{name}: its checklist and a form adding a todo
 // with the tag.
+use crate::db::Pool;
 use axum::Form;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -7,7 +8,6 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use maud::html;
 use serde::Deserialize;
 use sherwood::{Htmx, SiteContent, page};
-use sqlx::SqlitePool;
 
 use super::model::title_and_tags;
 use super::store::find;
@@ -29,7 +29,7 @@ pub struct Again {
 // sub-tasks too, and a tagged todo's sub-tasks), open first, done ones
 // sinking; a form to add one with the tag.
 pub async fn show(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     content: SiteContent,
     Path(name): Path<String>,
     Query(again): Query<Again>,
@@ -40,7 +40,7 @@ pub async fn show(
 
 // The tag's page; `draft` and `problem` a refused add's.
 async fn tag_page(
-    pool: &SqlitePool,
+    pool: &Pool,
     content: &SiteContent,
     name: &str,
     status: StatusCode,
@@ -52,7 +52,7 @@ async fn tag_page(
         let Some((id, name)) = find(pool, name).await? else {
             return Ok(None);
         };
-        Ok::<_, sqlx::Error>(Some((name, todos::tagged(pool, id).await?)))
+        Ok::<_, crate::db::Error>(Some((name, todos::tagged(pool, id).await?)))
     };
     let (name, todos) = match read.await {
         Ok(Some(read)) => read,
@@ -88,7 +88,7 @@ pub struct Adding {
 // to the page, the cursor in the field for the next. Only to a tag that
 // exists; a refused title is shown with its message.
 pub async fn add_todo(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     content: SiteContent,
     Path(name): Path<String>,
     Form(form): Form<Adding>,
@@ -123,7 +123,7 @@ pub async fn add_todo(
 
 // POST /tags/{name}/tick — tick on the tag's checklist.
 pub async fn tick(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     hx: Htmx,
     content: SiteContent,
     Path(name): Path<String>,
@@ -157,7 +157,7 @@ fn gone(content: &SiteContent) -> Response {
     message(content, StatusCode::NOT_FOUND, "There's no such tag.")
 }
 
-fn unavailable(content: &SiteContent, err: &sqlx::Error) -> Response {
+fn unavailable(content: &SiteContent, err: &crate::db::Error) -> Response {
     tracing::error!("tags: {err}");
     message(
         content,

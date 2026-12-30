@@ -9,7 +9,6 @@ use axum::http::{HeaderValue, StatusCode};
 use tower::ServiceExt; // for `oneshot`
 
 use super::validate;
-use crate::connect;
 use crate::testing::*;
 
 #[tokio::test]
@@ -187,12 +186,12 @@ async fn todos_move_up_and_down_but_not_past_the_ends() -> TestResult {
 
 #[tokio::test]
 async fn database_failures_answer_htmx_where_the_message_fits() -> TestResult {
-    let pool = connect("sqlite::memory:").await?;
+    let pool = database().await?;
     let app = app_on(pool.clone()).await?;
     app.clone()
         .oneshot(post("/todos", "title=Milk", false)?)
         .await?;
-    sqlx::query("DROP TABLE todos").execute(&pool).await?;
+    crate::testing::exec(&pool, "DROP TABLE todos CASCADE").await?;
 
     // Every failure goes to the status line, leaving the list, a row
     // with its sub-tasks, and a draft.
@@ -580,24 +579,28 @@ async fn sub_tasks_go_one_level_and_edit_with_their_parent() -> TestResult {
 
 #[tokio::test]
 async fn sub_tasks_take_their_parents_date_and_place() -> TestResult {
-    let pool = connect("sqlite::memory:").await?;
+    let pool = database().await?;
     let app = app_on(pool.clone()).await?;
     let today = crate::dates::today();
     let tomorrow = today.next_day().ok_or("date")?;
-    sqlx::query("INSERT INTO places (name, lat, lon) VALUES ('Tesco', 54.32, -2.74)")
-        .execute(&pool)
-        .await?;
-    sqlx::query("INSERT INTO todos (title, due, place_id, position) VALUES ('Groceries', ?, 1, 1)")
-        .bind(today.to_string())
-        .execute(&pool)
-        .await?;
+    crate::testing::exec(
+        &pool,
+        "INSERT INTO places (name, lat, lon) VALUES ('Tesco', 54.32, -2.74)",
+    )
+    .await?;
+    crate::testing::exec(
+        &pool,
+        &format!("INSERT INTO todos (title, due, place_id, position) VALUES ('Groceries', '{today}', 1, 1)"),
+    )
+    .await?;
     crate::todos::insert_subtask(&pool, 1, "Milk").await?;
     crate::todos::insert_subtask(&pool, 1, "Cake").await?;
     // Cake has a date of its own.
-    sqlx::query("UPDATE todos SET due = ? WHERE id = 3")
-        .bind(tomorrow.to_string())
-        .execute(&pool)
-        .await?;
+    crate::testing::exec(
+        &pool,
+        &format!("UPDATE todos SET due = '{tomorrow}' WHERE id = 3"),
+    )
+    .await?;
 
     // "Same as" names the parent's place; saving it keeps none of its own.
     let page = body_string(app.clone().oneshot(get("/todos/2/edit")?).await?).await?;
@@ -608,10 +611,13 @@ async fn sub_tasks_take_their_parents_date_and_place() -> TestResult {
     app.clone()
         .oneshot(post("/todos/2/edit", "title=Milk&due=&place=", false)?)
         .await?;
-    let own: Option<i64> = sqlx::query_scalar("SELECT place_id FROM todos WHERE id = 2")
-        .fetch_one(&pool)
-        .await?;
-    assert_eq!(own, None);
+    // None of its own (and still there).
+    let own = crate::testing::count(
+        &pool,
+        "SELECT COUNT(*) FROM todos WHERE id = 2 AND place_id IS NULL",
+    )
+    .await?;
+    assert_eq!(own, 1);
     // The places page lists it at the parent's place, labelled.
     let page = body_string(app.clone().oneshot(get("/places")?).await?).await?;
     assert!(page.contains(">Milk (Groceries)</a>"), "{page}");
@@ -649,10 +655,11 @@ async fn sub_tasks_take_their_parents_date_and_place() -> TestResult {
     );
     assert!(!page.contains("Milk"), "{page}");
     // Moving the parent moves Milk with it.
-    sqlx::query("UPDATE todos SET due = ? WHERE id = 1")
-        .bind(tomorrow.to_string())
-        .execute(&pool)
-        .await?;
+    crate::testing::exec(
+        &pool,
+        &format!("UPDATE todos SET due = '{tomorrow}' WHERE id = 1"),
+    )
+    .await?;
     let page = body_string(app.oneshot(get(&format!("/map?day={tomorrow}"))?).await?).await?;
     assert!(page.contains(">Milk (Groceries)</a>"), "{page}");
     Ok(())
@@ -813,18 +820,19 @@ async fn only_a_todo_has_sub_tasks_to_order() -> TestResult {
 
 #[tokio::test]
 async fn other_views_list_sub_tasks_after_their_todo() -> TestResult {
-    let pool = connect("sqlite::memory:").await?;
+    let pool = database().await?;
     let app = app_on(pool.clone()).await?;
     let today = crate::dates::today().to_string();
     for (title, due) in [
         ("Groceries", Some(today.as_str())),
         ("Post", Some(today.as_str())),
     ] {
-        sqlx::query("INSERT INTO todos (title, due, position) VALUES (?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM todos))")
-            .bind(title)
-            .bind(due)
-            .execute(&pool)
-            .await?;
+        let due = due.map_or_else(|| "NULL".to_owned(), |d| format!("'{d}'"));
+        crate::testing::exec(
+            &pool,
+            &format!("INSERT INTO todos (title, due, position) VALUES ('{title}', {due}, (SELECT COALESCE(MAX(position), 0) + 1 FROM todos))"),
+        )
+        .await?;
     }
     crate::todos::insert_subtask(&pool, 1, "Milk").await?;
     crate::todos::insert_subtask(&pool, 1, "Bread").await?;
@@ -908,7 +916,7 @@ async fn titles_already_used_are_suggested() -> TestResult {
 
 #[tokio::test]
 async fn repeating_todos_come_again_when_ticked() -> TestResult {
-    let pool = connect("sqlite::memory:").await?;
+    let pool = database().await?;
     let app = app_on(pool.clone()).await?;
     let today = crate::dates::today();
     let next_week = crate::dates::parse(&{
@@ -958,9 +966,7 @@ async fn repeating_todos_come_again_when_ticked() -> TestResult {
     app.clone()
         .oneshot(post("/todos/1/done", "done=on", true)?)
         .await?;
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM todos")
-        .fetch_one(&pool)
-        .await?;
+    let count: i64 = crate::testing::count(&pool, "SELECT COUNT(*) FROM todos").await?;
     assert_eq!(count, 2);
     // The next one's page: the rule, and when it was done before.
     let form = body_string(app.clone().oneshot(get("/todos/2/edit")?).await?).await?;
@@ -1000,9 +1006,8 @@ async fn repeating_todos_come_again_when_ticked() -> TestResult {
         "{page}"
     );
     // The database refuses half a rule.
-    let half = sqlx::query("UPDATE todos SET repeat_from = NULL WHERE id = 2")
-        .execute(&pool)
-        .await;
+    let half =
+        crate::testing::exec(&pool, "UPDATE todos SET repeat_from = NULL WHERE id = 2").await;
     assert!(half.is_err(), "{half:?}");
     Ok(())
 }
@@ -1050,7 +1055,7 @@ async fn after_done_repeats_carry_their_sub_tasks() -> TestResult {
 
 #[tokio::test]
 async fn history_stays_out_of_the_way() -> TestResult {
-    let pool = connect("sqlite::memory:").await?;
+    let pool = database().await?;
     let app = app_on(pool.clone()).await?;
     let today = crate::dates::today();
     for title in ["X", "S", "Y"] {
@@ -1086,29 +1091,35 @@ async fn history_stays_out_of_the_way() -> TestResult {
         .oneshot(post("/todos/2/done", "", false)?)
         .await?;
     assert_eq!(titles(&app).await?, ["X", "S", "Y"]);
-    let open: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM todos WHERE series_id = 2 AND NOT done")
-            .fetch_one(&pool)
-            .await?;
+    let open: i64 = crate::testing::count(
+        &pool,
+        "SELECT COUNT(*) FROM todos WHERE series_id = 2 AND NOT done",
+    )
+    .await?;
     assert_eq!(open, 1);
     let refused = crate::todos::ssh::done(pool.clone(), "2".to_owned()).await?;
     assert!(matches!(refused, sherwood::Outcome::Rejected(_)));
 
     // A repeating todo's sub-task left open stays with its history: off
     // the map and the calendar (whose history it still shows).
-    sqlx::query("INSERT INTO places (name, lat, lon) VALUES ('Shop', 54.3, -2.7)")
-        .execute(&pool)
-        .await?;
-    sqlx::query("UPDATE todos SET place_id = 1, repeat_from = 'done', due = NULL WHERE id = 4")
-        .execute(&pool)
-        .await?;
+    crate::testing::exec(
+        &pool,
+        "INSERT INTO places (name, lat, lon) VALUES ('Shop', 54.3, -2.7)",
+    )
+    .await?;
+    crate::testing::exec(
+        &pool,
+        "UPDATE todos SET place_id = 1, repeat_from = 'done', due = NULL WHERE id = 4",
+    )
+    .await?;
     crate::todos::insert_subtask(&pool, 4, "Milk").await?;
     // Dated today itself: on today's map and this month's calendar, but
     // for the filters.
-    sqlx::query("UPDATE todos SET due = ? WHERE id = 5")
-        .bind(today.to_string())
-        .execute(&pool)
-        .await?;
+    crate::testing::exec(
+        &pool,
+        &format!("UPDATE todos SET due = '{today}' WHERE id = 5"),
+    )
+    .await?;
     app.clone()
         .oneshot(post("/todos/4/done", "done=on", false)?)
         .await?;
@@ -1231,14 +1242,14 @@ async fn the_calendar_shows_a_month_of_due_todos() -> TestResult {
 }
 
 #[tokio::test]
-async fn a_missing_place_is_a_foreign_key_violation() -> Result<(), Box<dyn std::error::Error>> {
-    let pool = crate::connect("sqlite::memory:").await?;
+async fn a_missing_place_is_a_foreign_key_violation() -> crate::testing::TestResult {
+    let pool = crate::testing::database().await?;
     super::insert(&pool, "Milk", None).await?;
     let Err(err) = super::update(&pool, 1, "Milk", None, super::Where::Place(99), None, &[]).await
     else {
         return Err("a missing place was accepted".into());
     };
-    assert!(super::is_foreign_key_violation(&err), "{err}");
+    assert!(crate::db::Refused::is_foreign_key_violation(&err), "{err}");
     Ok(())
 }
 

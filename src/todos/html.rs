@@ -167,7 +167,7 @@ pub(super) fn item(
                 span id=(format!("place-{}", todo.id)) data-place { (at) }
             }
             @if let Some(due) = &todo.due {
-                (due_date(todo.id, due, todo.done, today))
+                (due_date(todo.id, *due, todo.done, today))
             }
             @if let Some(rule) = todo.repeat() {
                 span id=(format!("repeat-{}", todo.id)) data-repeat { "↻ " (rule.label()) }
@@ -290,13 +290,11 @@ fn described_by(todo: &Todo) -> Option<String> {
 // words rather than only colour (data-overdue styles it), beside the
 // <time>, whose content is the date alone. The id lets the checkbox be
 // described by it, so a screen reader hears the date with the title.
-pub fn due_date(todo_id: i64, due: &str, done: bool, today: Date) -> Markup {
-    let date = dates::parse(due);
-    let overdue = !done && date.is_some_and(|date| date < today);
-    let text = date.map_or_else(|| due.to_owned(), |date| dates::label(date, today));
+pub fn due_date(todo_id: i64, due: Date, done: bool, today: Date) -> Markup {
+    let overdue = !done && due < today;
     html! {
         span id=(format!("due-{todo_id}")) data-due data-overdue[overdue] {
-            time datetime=(due) { (text) }
+            time datetime=(due) { (dates::label(due, today)) }
             @if overdue { ", overdue" }
         }
     }

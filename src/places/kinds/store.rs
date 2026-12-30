@@ -1,41 +1,44 @@
 // Kinds in the database, and places' links to them.
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::PgConnection;
 
 use super::model::Kind;
+use crate::db::{Error, Pool};
 
-// Every kind, by name.
-pub async fn all(pool: &SqlitePool) -> Result<Vec<Kind>, sqlx::Error> {
-    sqlx::query_as("SELECT id, name FROM kinds ORDER BY name COLLATE NOCASE, id")
-        .fetch_all(pool)
-        .await
+// Every kind, by name (citext: ignoring case).
+pub async fn all(pool: &Pool) -> Result<Vec<Kind>, Error> {
+    sqlx::query_as!(
+        Kind,
+        r#"SELECT id, name::text AS "name!" FROM kinds ORDER BY name, id"#
+    )
+    .fetch_all(pool)
+    .await
 }
 
 // The names of the kinds a place is.
-pub async fn names_of(pool: &SqlitePool, place: i64) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT k.name FROM kinds k JOIN place_kinds pk ON pk.kind_id = k.id
-         WHERE pk.place_id = ? ORDER BY k.name COLLATE NOCASE",
+pub async fn names_of(pool: &Pool, place: i64) -> Result<Vec<String>, Error> {
+    sqlx::query_scalar!(
+        r#"SELECT k.name::text AS "name!" FROM kinds k JOIN place_kinds pk ON pk.kind_id = k.id
+           WHERE pk.place_id = $1 ORDER BY k.name"#,
+        place
     )
-    .bind(place)
     .fetch_all(pool)
     .await
 }
 
 // The kinds a place is.
-pub async fn of_place(pool: &SqlitePool, place: i64) -> Result<Vec<i64>, sqlx::Error> {
-    sqlx::query_scalar("SELECT kind_id FROM place_kinds WHERE place_id = ?")
-        .bind(place)
+pub async fn of_place(pool: &Pool, place: i64) -> Result<Vec<i64>, Error> {
+    sqlx::query_scalar!("SELECT kind_id FROM place_kinds WHERE place_id = $1", place)
         .fetch_all(pool)
         .await
 }
 
 // Each kind with the names of the places that are it (none, for a kind no
 // place is yet).
-pub async fn with_places(pool: &SqlitePool) -> Result<Vec<(Kind, Vec<String>)>, sqlx::Error> {
+pub async fn with_places(pool: &Pool) -> Result<Vec<(Kind, Vec<String>)>, Error> {
     let kinds = all(pool).await?;
-    let links: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT pk.kind_id, p.name FROM place_kinds pk JOIN places p ON p.id = pk.place_id
-         ORDER BY p.name COLLATE NOCASE",
+    let links = sqlx::query!(
+        r#"SELECT pk.kind_id, p.name::text AS "name!" FROM place_kinds pk
+           JOIN places p ON p.id = pk.place_id ORDER BY p.name"#
     )
     .fetch_all(pool)
     .await?;
@@ -44,8 +47,8 @@ pub async fn with_places(pool: &SqlitePool) -> Result<Vec<(Kind, Vec<String>)>, 
         .map(|kind| {
             let places = links
                 .iter()
-                .filter(|(id, _)| *id == kind.id)
-                .map(|(_, name)| name.clone())
+                .filter(|link| link.kind_id == kind.id)
+                .map(|link| link.name.clone())
                 .collect();
             (kind, places)
         })
@@ -56,64 +59,67 @@ pub async fn with_places(pool: &SqlitePool) -> Result<Vec<(Kind, Vec<String>)>, 
 // name, created unless a kind already has that name (ignoring case). On the
 // caller's transaction, so it saves with the rest of the place or not at all.
 pub async fn set_for_place(
-    tx: &mut SqliteConnection,
+    conn: &mut PgConnection,
     place: i64,
     kinds: &[i64],
     new: Option<&str>,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM place_kinds WHERE place_id = ?")
-        .bind(place)
-        .execute(&mut *tx)
+) -> Result<(), Error> {
+    sqlx::query!("DELETE FROM place_kinds WHERE place_id = $1", place)
+        .execute(&mut *conn)
         .await?;
-    for kind in kinds {
-        sqlx::query(
-            "INSERT OR IGNORE INTO place_kinds (place_id, kind_id) SELECT ?, id FROM kinds WHERE id = ?",
-        )
-        .bind(place)
-        .bind(kind)
-        .execute(&mut *tx)
-        .await?;
-    }
+    sqlx::query!(
+        "INSERT INTO place_kinds (place_id, kind_id)
+         SELECT $1, id FROM kinds WHERE id = ANY($2) ON CONFLICT DO NOTHING",
+        place,
+        kinds
+    )
+    .execute(&mut *conn)
+    .await?;
     if let Some(name) = new {
-        sqlx::query("INSERT INTO kinds (name) VALUES (?) ON CONFLICT DO NOTHING")
-            .bind(name)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query(
-            "INSERT OR IGNORE INTO place_kinds (place_id, kind_id)
-             SELECT ?, id FROM kinds WHERE name = ? COLLATE NOCASE",
+        sqlx::query!(
+            "INSERT INTO kinds (name) VALUES ($1::text) ON CONFLICT DO NOTHING",
+            name
         )
-        .bind(place)
-        .bind(name)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query!(
+            "INSERT INTO place_kinds (place_id, kind_id)
+             SELECT $1, id FROM kinds WHERE name = $2::text::citext ON CONFLICT DO NOTHING",
+            place,
+            name
+        )
+        .execute(&mut *conn)
         .await?;
     }
     Ok(())
 }
 
-pub(super) async fn find(pool: &SqlitePool, id: i64) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar("SELECT name FROM kinds WHERE id = ?")
-        .bind(id)
-        .fetch_optional(pool)
-        .await
+pub(super) async fn find(pool: &Pool, id: i64) -> Result<Option<String>, Error> {
+    sqlx::query_scalar!(
+        r#"SELECT name::text AS "name!" FROM kinds WHERE id = $1"#,
+        id
+    )
+    .fetch_optional(pool)
+    .await
 }
 
 // False if it's gone.
-pub(super) async fn rename(pool: &SqlitePool, id: i64, name: &str) -> Result<bool, sqlx::Error> {
-    let done = sqlx::query("UPDATE kinds SET name = ? WHERE id = ?")
-        .bind(name)
-        .bind(id)
-        .execute(pool)
-        .await?;
-    Ok(done.rows_affected() > 0)
+pub(super) async fn rename(pool: &Pool, id: i64, name: &str) -> Result<bool, Error> {
+    let saved = sqlx::query!(
+        "UPDATE kinds SET name = $1::text::citext WHERE id = $2",
+        name,
+        id
+    )
+    .execute(pool)
+    .await?;
+    Ok(saved.rows_affected() > 0)
 }
 
 // Places stop being it; its todos stay, without a kind (ON DELETE CASCADE
 // and SET NULL).
-pub(super) async fn remove(pool: &SqlitePool, id: i64) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM kinds WHERE id = ?")
-        .bind(id)
+pub(super) async fn remove(pool: &Pool, id: i64) -> Result<(), Error> {
+    sqlx::query!("DELETE FROM kinds WHERE id = $1", id)
         .execute(pool)
-        .await
-        .map(drop)
+        .await?;
+    Ok(())
 }

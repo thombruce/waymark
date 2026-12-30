@@ -13,7 +13,9 @@ serde = { version = "1.0.230", features = ["derive"] }
 # The engine, developed in its own repo. For local co-development, a
 # gitignored .cargo/config.toml patches this to ../sherwood.
 sherwood = "0.11"
-sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+# Postgres through sqlx: SQL as written, checked against the database's
+# schema at compile time (`query!`). Migrations embedded and run on start.
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "migrate", "macros", "time"] }
 # Due dates; already in the tree (via ratatui).
 time = { version = "0.3.55", default-features = false, features = ["std"] }
 tokio = { version = "1.53.1", features = ["full"] }

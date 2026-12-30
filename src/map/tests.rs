@@ -6,12 +6,11 @@
 use axum::http::StatusCode;
 use tower::ServiceExt; // for `oneshot`
 
-use crate::connect;
 use crate::testing::*;
 
 #[tokio::test]
 async fn the_map_shows_a_days_todos_by_place() -> TestResult {
-    let pool = connect("sqlite::memory:").await?;
+    let pool = database().await?;
     let app = app_on(pool.clone()).await?;
     let page = body_string(app.clone().oneshot(get("/map")?).await?).await?;
     assert!(page.contains("Nothing at a place this day."), "{page}");
@@ -20,12 +19,12 @@ async fn the_map_shows_a_days_todos_by_place() -> TestResult {
     let today = crate::dates::today();
     let tomorrow = today.next_day().ok_or("date")?;
     let overdue = today.previous_day().ok_or("date")?;
-    sqlx::query(
+    crate::testing::exec(
+        &pool,
         "INSERT INTO places (name, lat, lon) VALUES
             ('Home', 54.3, -2.8), ('Tesco', 54.32, -2.74), ('Dentist', 54.33, -2.75),
             ('Lost', NULL, NULL)",
     )
-    .execute(&pool)
     .await?;
     for (title, due, place, done) in [
         ("Paint", None, 1, false),
@@ -35,14 +34,14 @@ async fn the_map_shows_a_days_todos_by_place() -> TestResult {
         ("Check-up", Some(tomorrow), 3, false),
         ("Wander", Some(today), 4, false),
     ] {
-        sqlx::query(
-            "INSERT INTO todos (title, due, place_id, done, position) VALUES (?, ?, ?, ?, 0)",
+        let due = due.map_or_else(|| "NULL".to_owned(), |d| format!("'{d}'"));
+        exec(
+            &pool,
+            &format!(
+                "INSERT INTO todos (title, due, place_id, done, position)
+                 VALUES ('{title}', {due}, {place}, {done}, 0)"
+            ),
         )
-        .bind(title)
-        .bind(due.map(|d| d.to_string()))
-        .bind(place)
-        .bind(done)
-        .execute(&pool)
         .await?;
     }
 
@@ -126,9 +125,7 @@ async fn the_map_shows_a_days_todos_by_place() -> TestResult {
 async fn a_kinds_todos_are_at_every_place_of_it_on_the_map() -> TestResult {
     let (app, pool) = shops().await?;
     crate::todos::insert(&pool, "Milk", None).await?;
-    sqlx::query("UPDATE todos SET kind_id = 1")
-        .execute(&pool)
-        .await?;
+    crate::testing::exec(&pool, "UPDATE todos SET kind_id = 1").await?;
     let page = body_string(app.oneshot(get("/map")?).await?).await?;
     // At both supermarkets, saying why; not at home.
     assert_eq!(page.matches(r#">Milk</a> <span data-when="any">any time</span> <span data-via>any supermarket</span>"#).count(), 2, "{page}");
