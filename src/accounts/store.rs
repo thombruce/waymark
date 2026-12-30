@@ -5,6 +5,8 @@ use super::sessions::Sessions;
 
 use super::model::User;
 use super::web::Owner;
+use sherwood::SshKey;
+
 use crate::db::{Error, Pool};
 
 // By name, ignoring case (citext).
@@ -81,10 +83,57 @@ pub async fn ssh_owner(pool: &Pool, user: Option<String>) -> Result<Option<Owner
     Ok(by_name(pool, &name).await?.map(|user| Owner(user.id)))
 }
 
-// Sherwood's SSH key lookup (`Site::ssh_identity`): the account a key is
-// linked to.
-// ponytail: no keys yet, so no one; linking keys to accounts is next.
-#[allow(clippy::unused_async)]
-pub async fn ssh_identity(_pool: Pool, _key: sherwood::SshKey) -> Result<Option<String>, Error> {
-    Ok(None)
+// Sherwood's SSH key lookup (`Site::ssh_identity`): the name of the
+// account a key is linked to, which `ssh_owner` then finds again.
+pub async fn ssh_identity(pool: Pool, key: SshKey) -> Result<Option<String>, Error> {
+    sqlx::query_scalar!(
+        "SELECT u.username::text AS \"name!\" FROM ssh_keys k JOIN users u ON u.id = k.user_id
+         WHERE k.key = $1",
+        key.openssh()
+    )
+    .fetch_optional(&pool)
+    .await
+}
+
+// One of an account's linked keys, as its keys page lists it.
+pub(super) struct Linked {
+    pub id: i64,
+    pub fingerprint: String,
+    pub added: time::Date,
+}
+
+pub(super) async fn keys(pool: &Pool, owner: Owner) -> Result<Vec<Linked>, Error> {
+    sqlx::query_as!(
+        Linked,
+        "SELECT id, fingerprint, added FROM ssh_keys WHERE user_id = $1 ORDER BY id",
+        owner.0
+    )
+    .fetch_all(pool)
+    .await
+}
+
+// A key linked to any account already is a unique violation. (One
+// statement on its own table, so no write lock.)
+pub(super) async fn link(pool: &Pool, owner: Owner, key: &SshKey) -> Result<(), Error> {
+    sqlx::query!(
+        "INSERT INTO ssh_keys (user_id, key, fingerprint) VALUES ($1, $2, $3)",
+        owner.0,
+        key.openssh(),
+        key.fingerprint()
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+// False if the account has no such key.
+pub(super) async fn unlink(pool: &Pool, owner: Owner, id: i64) -> Result<bool, Error> {
+    let gone = sqlx::query!(
+        "DELETE FROM ssh_keys WHERE id = $1 AND user_id = $2",
+        id,
+        owner.0
+    )
+    .execute(pool)
+    .await?;
+    Ok(gone.rows_affected() > 0)
 }
