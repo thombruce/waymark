@@ -1,4 +1,5 @@
 // The map over SSH.
+use crate::accounts::Owner;
 use crate::db::Pool;
 use sherwood::ratatui::style::{Modifier, Style};
 use sherwood::ratatui::text::{Line, Text};
@@ -8,8 +9,8 @@ use crate::dates;
 
 // The map over SSH: the places on it with all their open todos, by place
 // (a screen holds no state to step through days with; the web does that).
-pub async fn text(pool: Pool, user: Option<String>) -> Result<Text<'static>, crate::db::Error> {
-    let Some(owner) = crate::accounts::ssh_owner(&pool, user).await? else {
+pub async fn text(pool: Pool, owner: Option<Owner>) -> Result<Text<'static>, crate::db::Error> {
+    let Some(owner) = owner else {
         return Ok(Text::from(crate::accounts::SSH_SIGN_IN));
     };
     let today = dates::today();
@@ -68,7 +69,7 @@ mod tests {
         )
         .await?;
         crate::testing::exec(&pool, "UPDATE todos SET done = true WHERE id = 2").await?;
-        let text = crate::map::ssh::text(pool, Some("ada".to_owned())).await?;
+        let text = crate::map::ssh::text(pool, Some(crate::testing::ADA)).await?;
         let lines: Vec<String> = text.lines.iter().map(ToString::to_string).collect();
         assert_eq!(
             lines,

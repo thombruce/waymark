@@ -3630,22 +3630,29 @@ dependencies = [
 
 [[package]]
 name = "sherwood"
-version = "0.11.2"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02dee73f1c48845d4d9e9025fb08af49b42e1dd60230f6b92c88d0f3a339b5dc"
+checksum = "99b0cab288c11cee57bdc098a7671d0842009ac6a6c91b6f71a53936ea8dd28d"
 dependencies = [
+ "async-trait",
  "axum",
+ "axum-login",
  "drizzle-css",
+ "form_urlencoded",
  "governor",
  "include_dir",
  "maud",
+ "password-auth",
  "pulldown-cmark",
  "rand 0.10.5",
  "ratatui",
  "russh",
+ "serde",
+ "sha2 0.10.9",
  "tokio",
  "tower",
  "tower-http 0.7.1",
+ "tower-sessions",
  "tracing",
  "tracing-subscriber",
 ]
@@ -4839,23 +4846,17 @@ dependencies = [
 name = "waymark"
 version = "0.1.0"
 dependencies = [
- "async-trait",
  "axum",
- "axum-login",
- "form_urlencoded",
  "include_dir",
  "maud",
  "password-auth",
  "reqwest",
- "rmp-serde",
  "serde",
- "sha2 0.10.9",
  "sherwood",
  "sqlx",
  "time",
  "tokio",
  "tower",
- "tower-sessions",
  "tower-sessions-sqlx-store",
  "tracing",
 ]

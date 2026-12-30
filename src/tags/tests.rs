@@ -140,7 +140,7 @@ async fn tags_go_with_a_repeating_todo_and_over_ssh() -> TestResult {
     let app = app_on(pool.clone()).await?;
     crate::todos::ssh::add(
         pool.clone(),
-        Some("ada".to_owned()),
+        Some(crate::testing::ADA),
         "Water the plants +home".to_owned(),
     )
     .await?;
@@ -151,7 +151,7 @@ async fn tags_go_with_a_repeating_todo_and_over_ssh() -> TestResult {
     app.clone()
         .oneshot(post("/todos/1/done", "done=on", false)?)
         .await?;
-    let text = crate::todos::ssh::text(pool, Some("ada".to_owned())).await?;
+    let text = crate::todos::ssh::text(pool, Some(crate::testing::ADA)).await?;
     let lines: Vec<String> = text.lines.iter().map(ToString::to_string).collect();
     assert!(
         lines
@@ -221,7 +221,7 @@ async fn a_tags_page_adds_only_to_a_tag_and_says_what_was_wrong() -> TestResult 
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert!(body_string(res).await?.contains("Keep it to 20 tags."));
     let refused =
-        crate::todos::ssh::add(pool.clone(), Some("ada".to_owned()), "+tags".to_owned()).await?;
+        crate::todos::ssh::add(pool.clone(), Some(crate::testing::ADA), "+tags".to_owned()).await?;
     assert!(matches!(refused, sherwood::Outcome::Rejected(_)));
     app.clone()
         .oneshot(post("/todos", "title=Coffee+%2Bcaf%C3%A9", false)?)
@@ -230,7 +230,7 @@ async fn a_tags_page_adds_only_to_a_tag_and_says_what_was_wrong() -> TestResult 
     // A sub-task over SSH takes its +tags too.
     crate::todos::ssh::subtask(
         pool.clone(),
-        Some("ada".to_owned()),
+        Some(crate::testing::ADA),
         "1 Wax +gear".to_owned(),
     )
     .await?;

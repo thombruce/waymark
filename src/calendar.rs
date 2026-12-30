@@ -211,8 +211,8 @@ fn day_todos(todos: Option<&Vec<&Todo>>, cut: bool) -> Markup {
 
 // The calendar over SSH: this month's agenda (the screen has no state of its
 // own to page through months with; the web does that).
-pub async fn text(pool: Pool, user: Option<String>) -> Result<Text<'static>, crate::db::Error> {
-    let Some(owner) = crate::accounts::ssh_owner(&pool, user).await? else {
+pub async fn text(pool: Pool, owner: Option<Owner>) -> Result<Text<'static>, crate::db::Error> {
+    let Some(owner) = owner else {
         return Ok(Text::from(crate::accounts::SSH_SIGN_IN));
     };
     let today = dates::today();
@@ -307,7 +307,7 @@ mod tests {
         let today = crate::dates::today();
         crate::todos::insert(&pool, crate::testing::ADA, "Today's thing", Some(today)).await?;
         crate::todos::insert(&pool, crate::testing::ADA, "Undated", None).await?;
-        let text = super::text(pool.clone(), Some("ada".to_owned())).await?;
+        let text = super::text(pool.clone(), Some(crate::testing::ADA)).await?;
         let lines: Vec<String> = text.lines.iter().map(ToString::to_string).collect();
         assert_eq!(
             lines.first(),
