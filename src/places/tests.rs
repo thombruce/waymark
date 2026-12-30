@@ -8,7 +8,6 @@ use axum::http::header::LOCATION;
 use axum::http::{HeaderValue, StatusCode};
 use tower::ServiceExt; // for `oneshot`
 
-use crate::connect;
 use crate::site;
 use crate::testing::*;
 
@@ -259,7 +258,7 @@ async fn places_are_located_from_their_addresses() -> TestResult {
 
 #[tokio::test]
 async fn without_a_geocoder_places_stay_off_the_map() -> TestResult {
-    let site = site(connect("sqlite::memory:").await?, None);
+    let site = site(database().await?, None);
     let app = site.router(&site.load()?);
     app.clone()
         .oneshot(post("/places", "name=Town&address=Kendal", false)?)
@@ -500,7 +499,7 @@ async fn sub_tasks_take_their_parents_kind() -> TestResult {
 
 #[tokio::test]
 async fn kinds_hold_through_a_refusal_and_never_join_a_place() -> TestResult {
-    let pool = connect("sqlite::memory:").await?;
+    let pool = database().await?;
     let app = app_on(pool.clone()).await?;
     for name in ["Tesco", "Co-op"] {
         app.clone()
@@ -533,28 +532,30 @@ async fn kinds_hold_through_a_refusal_and_never_join_a_place() -> TestResult {
 
     // The database refuses a todo at both a place and a kind.
     crate::todos::insert(&pool, "Milk", None).await?;
-    let both = sqlx::query("UPDATE todos SET place_id = 1, kind_id = 1 WHERE id = 1")
-        .execute(&pool)
-        .await;
+    let both = crate::testing::exec(
+        &pool,
+        "UPDATE todos SET place_id = 1, kind_id = 1 WHERE id = 1",
+    )
+    .await;
     assert!(both.is_err(), "{both:?}");
 
     // On the map, a sub-task with a kind of its own isn't pinned at its
     // parent's place.
-    sqlx::query("UPDATE places SET lat = 54.3, lon = -2.7 WHERE id = 1")
-        .execute(&pool)
-        .await?;
-    sqlx::query("UPDATE todos SET title = 'Groceries', place_id = 1 WHERE id = 1")
-        .execute(&pool)
-        .await?;
+    crate::testing::exec(
+        &pool,
+        "UPDATE places SET lat = 54.3, lon = -2.7 WHERE id = 1",
+    )
+    .await?;
+    crate::testing::exec(
+        &pool,
+        "UPDATE todos SET title = 'Groceries', place_id = 1 WHERE id = 1",
+    )
+    .await?;
     crate::todos::insert_subtask(&pool, 1, "Bread").await?;
     crate::todos::insert_subtask(&pool, 1, "Cake").await?;
     // (A bakery: Tesco isn't one, so it's at no pinned place.)
-    sqlx::query("INSERT INTO kinds (name) VALUES ('bakery')")
-        .execute(&pool)
-        .await?;
-    sqlx::query("UPDATE todos SET kind_id = 2 WHERE id = 3")
-        .execute(&pool)
-        .await?;
+    crate::testing::exec(&pool, "INSERT INTO kinds (name) VALUES ('bakery')").await?;
+    crate::testing::exec(&pool, "UPDATE todos SET kind_id = 2 WHERE id = 3").await?;
     let page = body_string(app.oneshot(get("/map")?).await?).await?;
     assert!(page.contains(">Bread (Groceries)</a>"), "{page}");
     assert!(!page.contains("Cake"), "{page}");
@@ -661,7 +662,7 @@ async fn ticking_at_a_place_sinks_what_is_done() -> TestResult {
         Some(&b"/places/1"[..])
     );
     // A failed tick goes to the status line, the checklist kept.
-    sqlx::query("DROP TABLE place_kinds").execute(&pool).await?;
+    crate::testing::exec(&pool, "DROP TABLE place_kinds").await?;
     let res = app
         .clone()
         .oneshot(post("/places/1/tick", "todo=1", true)?)
@@ -676,11 +677,7 @@ async fn ticking_at_a_place_sinks_what_is_done() -> TestResult {
 async fn a_places_checklist_shows_a_repeating_todos_next_not_its_history() -> TestResult {
     let (app, pool) = shops().await?;
     crate::todos::insert(&pool, "Stamps", None).await?;
-    sqlx::query(
-        "UPDATE todos SET place_id = 1, repeat_every = 1, repeat_unit = 'month', repeat_from = 'done'",
-    )
-    .execute(&pool)
-    .await?;
+    crate::testing::exec(&pool, "UPDATE todos SET place_id = 1, repeat_every = 1, repeat_unit = 'month', repeat_from = 'done'").await?;
     app.clone()
         .oneshot(post("/places/1/tick", "todo=1&done=on", true)?)
         .await?;

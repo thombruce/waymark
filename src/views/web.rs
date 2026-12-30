@@ -1,11 +1,11 @@
 // Saved views' routes: /views, each view's page, editing and deleting.
+use crate::db::Pool;
 use axum::Form;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use maud::html;
 use sherwood::{Htmx, SiteContent, page};
-use sqlx::SqlitePool;
 
 use super::html::{edit_page, fields};
 use super::model::{Checked, DONES, DUES, DUPLICATE, Draft, is_duplicate, next_focus, summary};
@@ -16,7 +16,7 @@ use crate::{checklist, tags};
 
 // The draft checked: a name, existing tags (an unknown one is refused, so a
 // typo doesn't make a tag), and settings from the lists.
-async fn check(pool: &SqlitePool, draft: &Draft) -> Result<Result<Checked, Refusal>, sqlx::Error> {
+async fn check(pool: &Pool, draft: &Draft) -> Result<Result<Checked, Refusal>, crate::db::Error> {
     let refuse = |field, message| Ok(Err(Refusal { field, message }));
     let name = match todos::clean(&draft.name) {
         Ok(name) => name,
@@ -50,7 +50,7 @@ async fn check(pool: &SqlitePool, draft: &Draft) -> Result<Result<Checked, Refus
 }
 
 // GET /views — the views, and a form for a new one.
-pub async fn show(State(pool): State<SqlitePool>, content: SiteContent) -> Response {
+pub async fn show(State(pool): State<Pool>, content: SiteContent) -> Response {
     let draft = Draft {
         due: "any".to_owned(),
         done: "sink".to_owned(),
@@ -60,7 +60,7 @@ pub async fn show(State(pool): State<SqlitePool>, content: SiteContent) -> Respo
 }
 
 async fn views_page(
-    pool: &SqlitePool,
+    pool: &Pool,
     content: &SiteContent,
     status: StatusCode,
     draft: &Draft,
@@ -95,7 +95,7 @@ async fn views_page(
 
 // POST /views — save a new one, then its page.
 pub async fn add(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     content: SiteContent,
     Form(draft): Form<Draft>,
 ) -> Response {
@@ -122,18 +122,14 @@ fn tick_url(id: i64) -> String {
 }
 
 // GET /views/{id} — the view's todos as a checklist.
-pub async fn view(
-    State(pool): State<SqlitePool>,
-    content: SiteContent,
-    Path(id): Path<i64>,
-) -> Response {
+pub async fn view(State(pool): State<Pool>, content: SiteContent, Path(id): Path<i64>) -> Response {
     let read = async {
         let Some(view) = find(&pool, id).await? else {
             return Ok(None);
         };
         let tags = tag_names(&pool, id).await?;
         let todos = todos_of(&pool, &view).await?;
-        Ok::<_, sqlx::Error>(Some((view, tags, todos)))
+        Ok::<_, crate::db::Error>(Some((view, tags, todos)))
     };
     let (view, tags, todos) = match read.await {
         Ok(Some(read)) => read,
@@ -154,7 +150,7 @@ pub async fn view(
 
 // POST /views/{id}/tick — tick on a view's checklist.
 pub async fn tick(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     hx: Htmx,
     content: SiteContent,
     Path(id): Path<i64>,
@@ -194,16 +190,12 @@ pub async fn tick(
 }
 
 // GET /views/{id}/edit
-pub async fn edit(
-    State(pool): State<SqlitePool>,
-    content: SiteContent,
-    Path(id): Path<i64>,
-) -> Response {
+pub async fn edit(State(pool): State<Pool>, content: SiteContent, Path(id): Path<i64>) -> Response {
     let read = async {
         let Some(view) = find(&pool, id).await? else {
             return Ok(None);
         };
-        Ok::<_, sqlx::Error>(Some((view, tag_names(&pool, id).await?)))
+        Ok::<_, crate::db::Error>(Some((view, tag_names(&pool, id).await?)))
     };
     match read.await {
         Ok(Some((view, tags))) => {
@@ -222,7 +214,7 @@ pub async fn edit(
 
 // POST /views/{id}/edit — save, then its page.
 pub async fn save(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     content: SiteContent,
     Path(id): Path<i64>,
     Form(draft): Form<Draft>,
@@ -254,7 +246,7 @@ pub async fn save(
 
 // POST /views/{id}/delete — the view goes; its todos and tags stay.
 pub async fn delete(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     content: SiteContent,
     Path(id): Path<i64>,
 ) -> Response {
@@ -268,7 +260,7 @@ fn gone(content: &SiteContent) -> Response {
     message(content, StatusCode::NOT_FOUND, "That view is gone.")
 }
 
-fn unavailable(content: &SiteContent, err: &sqlx::Error) -> Response {
+fn unavailable(content: &SiteContent, err: &crate::db::Error) -> Response {
     tracing::error!("views: {err}");
     message(
         content,

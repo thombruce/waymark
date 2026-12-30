@@ -9,12 +9,28 @@ jobs:
   check:
     name: Check
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: waymark
+          POSTGRES_PASSWORD: waymark
+          POSTGRES_DB: waymark
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
+    env:
+      DATABASE_URL: postgres://waymark:waymark@localhost:5432/waymark
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      # query! checks every query against the service's database as it
+      # compiles, so it needs the schema first.
+      - run: for f in migrations/*.up.sql; do psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$f"; done
       - run: cargo fmt --all -- --check
       # Denied restriction lints fail here; pedantic/nursery stay warnings by design.
       # --locked: a Cargo.lock pointing at local checkouts (the gitignored

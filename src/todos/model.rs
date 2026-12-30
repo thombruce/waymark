@@ -10,13 +10,11 @@ use crate::todos::repeat::Repeat;
 // Longest accepted title, in characters.
 pub(super) const MAX_TITLE: usize = 200;
 
-#[derive(sqlx::FromRow)]
 pub struct Todo {
     pub id: i64,
     pub title: String,
     pub done: bool,
-    // When it's due: an ISO date, or None.
-    pub due: Option<String>,
+    pub due: Option<Date>,
     // Where: a place's id and name, or a kind of place's (any supermarket),
     // or neither (never both).
     pub place_id: Option<i64>,
@@ -28,7 +26,7 @@ pub struct Todo {
     pub parent: Option<String>,
     // When it's due counting its parent's (a sub-task without a date of its
     // own has its parent's): what the calendar goes by.
-    pub effective_due: Option<String>,
+    pub effective_due: Option<Date>,
     // Where, likewise: its own place if it has a place or kind, else its
     // parent's (what the places page goes by); and the parent's place's or
     // kind's name (what "Same as" means on a sub-task's edit page).

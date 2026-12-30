@@ -1,14 +1,14 @@
 // The map over SSH.
+use crate::db::Pool;
 use sherwood::ratatui::style::{Modifier, Style};
 use sherwood::ratatui::text::{Line, Text};
-use sqlx::SqlitePool;
 
 use super::store::stops;
 use crate::dates;
 
 // The map over SSH: the places on it with all their open todos, by place
 // (a screen holds no state to step through days with; the web does that).
-pub async fn text(pool: SqlitePool) -> Result<Text<'static>, sqlx::Error> {
+pub async fn text(pool: Pool) -> Result<Text<'static>, crate::db::Error> {
     let today = dates::today();
     let stops = stops(&pool).await?;
     let bold = Style::default().add_modifier(Modifier::BOLD);
@@ -30,7 +30,7 @@ pub async fn text(pool: SqlitePool) -> Result<Text<'static>, sqlx::Error> {
             lines.push(Line::default());
             lines.push(Line::styled(stop.place.clone(), bold));
         }
-        let when = match stop.due.as_deref().and_then(dates::parse) {
+        let when = match stop.due {
             Some(due) if due < today => format!("{}, overdue", dates::label(due, today)),
             Some(due) => dates::label(due, today),
             None => "any time".to_owned(),
@@ -53,23 +53,18 @@ pub async fn text(pool: SqlitePool) -> Result<Text<'static>, sqlx::Error> {
 #[allow(clippy::panic_in_result_fn)]
 mod tests {
     #[tokio::test]
-    async fn the_terminal_lists_places_with_their_open_todos()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let pool = crate::connect("sqlite::memory:").await?;
-        sqlx::query(
-            "INSERT INTO places (name, lat, lon) VALUES ('Tesco', 54.3, -2.7), ('Nowhere', NULL, NULL)",
-        )
-        .execute(&pool)
-        .await?;
+    async fn the_terminal_lists_places_with_their_open_todos() -> crate::testing::TestResult {
+        let pool = crate::testing::database().await?;
+        crate::testing::exec(&pool, "INSERT INTO places (name, lat, lon) VALUES ('Tesco', 54.3, -2.7), ('Nowhere', NULL, NULL)").await?;
         crate::todos::insert(&pool, "Milk", None).await?;
         crate::todos::insert(&pool, "Bread", None).await?;
         crate::todos::insert(&pool, "Lost", None).await?;
-        sqlx::query("UPDATE todos SET place_id = CASE id WHEN 3 THEN 2 ELSE 1 END")
-            .execute(&pool)
-            .await?;
-        sqlx::query("UPDATE todos SET done = 1 WHERE id = 2")
-            .execute(&pool)
-            .await?;
+        crate::testing::exec(
+            &pool,
+            "UPDATE todos SET place_id = CASE id WHEN 3 THEN 2 ELSE 1 END",
+        )
+        .await?;
+        crate::testing::exec(&pool, "UPDATE todos SET done = true WHERE id = 2").await?;
         let text = crate::map::ssh::text(pool).await?;
         let lines: Vec<String> = text.lines.iter().map(ToString::to_string).collect();
         assert_eq!(

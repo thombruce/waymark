@@ -169,10 +169,12 @@ async fn views_by_date_keep_today_and_lose_the_gone() -> TestResult {
         .await?;
     // Done before today (yesterday's Bills, ticked yesterday): off a
     // view by date; done today (Poles) stays, last.
-    sqlx::query("UPDATE todos SET done = 1, done_on = ? WHERE id = 3")
-        .bind(days_on(-1)?)
-        .execute(&pool)
-        .await?;
+    let yesterday = days_on(-1)?;
+    exec(
+        &pool,
+        &format!("UPDATE todos SET done = true, done_on = '{yesterday}' WHERE id = 3"),
+    )
+    .await?;
     app.clone()
         .oneshot(post("/views", "name=Week&tags=&due=week&done=sink", false)?)
         .await?;

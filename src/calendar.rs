@@ -5,6 +5,7 @@
 // in the page and CSS shows one. Weeks start on Monday.
 use std::collections::BTreeMap;
 
+use crate::db::Pool;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
@@ -13,7 +14,6 @@ use serde::Deserialize;
 use sherwood::ratatui::style::{Modifier, Style};
 use sherwood::ratatui::text::{Line, Text};
 use sherwood::{SiteContent, page};
-use sqlx::SqlitePool;
 use time::Date;
 
 use crate::dates;
@@ -30,7 +30,7 @@ pub struct Month {
 
 // GET /calendar[?month=2026-12]
 pub async fn show(
-    State(pool): State<SqlitePool>,
+    State(pool): State<Pool>,
     content: SiteContent,
     Query(query): Query<Month>,
 ) -> Response {
@@ -99,12 +99,12 @@ fn weeks(first: Date) -> Vec<Vec<Option<Date>>> {
     days.chunks(7).map(<[Option<Date>]>::to_vec).collect()
 }
 
-// The month's todos by due date (the stored ISO string; a sub-task's own or
-// its parent's), in due order.
-fn by_day(todos: &[Todo]) -> BTreeMap<&str, Vec<&Todo>> {
-    let mut days: BTreeMap<&str, Vec<&Todo>> = BTreeMap::new();
+// The month's todos by due date (a sub-task's own or its parent's), in due
+// order.
+fn by_day(todos: &[Todo]) -> BTreeMap<Date, Vec<&Todo>> {
+    let mut days: BTreeMap<Date, Vec<&Todo>> = BTreeMap::new();
     for todo in todos {
-        if let Some(due) = todo.effective_due.as_deref() {
+        if let Some(due) = todo.effective_due {
             days.entry(due).or_default().push(todo);
         }
     }
@@ -155,7 +155,7 @@ fn calendar(first: Date, last: Date, today: Date, todos: &[Todo]) -> Markup {
                                 @match day {
                                     Some(date) => td aria-current=[(date == today).then_some("date")] {
                                         time datetime=(date) { (date.day()) }
-                                        (day_todos(days.get(date.to_string().as_str()), true))
+                                        (day_todos(days.get(&date), true))
                                     },
                                     None => td {},
                                 }
@@ -172,11 +172,10 @@ fn calendar(first: Date, last: Date, today: Date, todos: &[Todo]) -> Markup {
             } @else {
                 ul {
                     @for (due, todos) in &days {
-                        @let date = dates::parse(due);
                         li {
                             time datetime=(due)
-                                aria-current=[date.filter(|d| *d == today).map(|_| "date")] {
-                                (date.map_or_else(|| (*due).to_owned(), |d| day_name(d, today)))
+                                aria-current=[(*due == today).then_some("date")] {
+                                (day_name(*due, today))
                             }
                             (day_todos(Some(todos), false))
                         }
@@ -210,7 +209,7 @@ fn day_todos(todos: Option<&Vec<&Todo>>, cut: bool) -> Markup {
 
 // The calendar over SSH: this month's agenda (the screen has no state of its
 // own to page through months with; the web does that).
-pub async fn text(pool: SqlitePool) -> Result<Text<'static>, sqlx::Error> {
+pub async fn text(pool: Pool) -> Result<Text<'static>, crate::db::Error> {
     let today = dates::today();
     let first = start_of(today);
     let todos = todos::due_between(&pool, first, end_of(first)).await?;
@@ -228,7 +227,7 @@ pub async fn text(pool: SqlitePool) -> Result<Text<'static>, sqlx::Error> {
         lines.push(Line::from(format!("Nothing due in {}.", first.month())));
     }
     for (due, todos) in &days {
-        let name = dates::parse(due).map_or_else(|| (*due).to_owned(), |d| day_name(d, today));
+        let name = day_name(*due, today);
         lines.push(Line::styled(
             name,
             Style::default().add_modifier(Modifier::BOLD),
@@ -298,8 +297,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_terminal_shows_this_months_agenda() -> Result<(), Box<dyn std::error::Error>> {
-        let pool = crate::connect("sqlite::memory:").await?;
+    async fn the_terminal_shows_this_months_agenda() -> crate::testing::TestResult {
+        let pool = crate::testing::database().await?;
         let today = crate::dates::today();
         crate::todos::insert(&pool, "Today's thing", Some(today)).await?;
         crate::todos::insert(&pool, "Undated", None).await?;
