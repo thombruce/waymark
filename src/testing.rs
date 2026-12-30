@@ -10,14 +10,13 @@ use crate::db::{self, Pool};
 use crate::site;
 use axum::Router;
 use axum::body::Body;
-use axum::http::header::{CONTENT_TYPE, LOCATION};
+use axum::http::header::LOCATION;
 use axum::http::{HeaderValue, Request, StatusCode};
-use axum::response::Response;
 use tower::ServiceExt; // for `oneshot`
 
 pub type TestResult = Result<(), BoxError>;
 
-pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub use sherwood::testing::{BoxError, body_string, get};
 
 // A fresh, migrated database per test, as a schema of its own in one test
 // database (`waymark_test`, on the server `$DATABASE_URL` names): the
@@ -132,29 +131,15 @@ pub async fn geocoder() -> Result<crate::places::geocode::Geocoder, BoxError> {
     )?)
 }
 
-pub async fn body_string(res: Response) -> Result<String, BoxError> {
-    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await?;
-    Ok(String::from_utf8(bytes.to_vec())?)
-}
-
-pub fn get(uri: &str) -> Result<Request<Body>, axum::http::Error> {
-    Request::builder().uri(uri).body(Body::empty())
-}
-
-// A same-origin form post, as a browser sends it; `htmx` adds what htmx
-// adds for a fragment request.
+// A same-origin form post, as a browser sends it; `htmx` as htmx sends it
+// for a fragment.
 pub fn post(uri: &str, form: &str, htmx: bool) -> Result<Request<Body>, axum::http::Error> {
-    let req = Request::builder()
-        .method("POST")
-        .uri(uri)
-        .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .header("sec-fetch-site", "same-origin");
-    let req = if htmx {
-        req.header("hx-request", "true")
+    let req = sherwood::testing::post(uri, form)?;
+    Ok(if htmx {
+        sherwood::testing::htmx(req)
     } else {
         req
-    };
-    req.body(Body::from(form.to_owned()))
+    })
 }
 
 // The todos' titles in list order, read from the page.

@@ -13,7 +13,7 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use maud::{Markup, html};
 use serde::Deserialize;
-use sherwood::{Htmx, SiteContent, page};
+use sherwood::{Htmx, Retarget, SiteContent, page};
 use time::Date;
 
 use crate::todos::{self, Todo};
@@ -164,7 +164,7 @@ pub fn gone(hx: &Htmx, content: &SiteContent, text: &str, back: (&str, &str)) ->
     if hx.fragment() {
         (
             StatusCode::NOT_FOUND,
-            [("hx-retarget", "#here-status"), ("hx-reswap", "innerHTML")],
+            Retarget::new("#here-status", "innerHTML"),
             Html(note.into_string()),
         )
             .into_response()
@@ -181,7 +181,7 @@ pub fn failed(hx: &Htmx, content: &SiteContent, err: &crate::db::Error) -> Respo
     if hx.fragment() {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            [("hx-retarget", "#here-status"), ("hx-reswap", "innerHTML")],
+            Retarget::new("#here-status", "innerHTML"),
             Html(todos::UNAVAILABLE),
         )
             .into_response()

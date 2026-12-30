@@ -1,6 +1,7 @@
 // A tag's page, /tags/{name}: its checklist and a form adding a todo
 // with the tag.
 use crate::db::Pool;
+use crate::pages::Section;
 use axum::Form;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -57,20 +58,20 @@ async fn tag_page(
     let (name, todos) = match read.await {
         Ok(Some(read)) => read,
         Ok(None) => return gone(content),
-        Err(err) => return unavailable(content, &err),
+        Err(err) => return SECTION.unavailable(content, &err),
     };
     let url = page_url(&name);
     let body = html! {
         h1 { "+" (name) }
         form method="post" action=(url) {
             @if let Some(problem) = problem {
-                div id="title-error" role="alert" { (problem) }
+                (crate::form::error("title", problem))
             }
             label for="title" { "New todo +" (name) }
             input id="title" name="title" value=(draft) required maxlength="1000" autocomplete="off"
                 autofocus[focus || problem.is_some()]
                 aria-invalid=[problem.map(|_| "true")]
-                aria-describedby=[problem.map(|_| "title-error")];
+                aria-describedby=[problem.map(|_| crate::form::error_id("title"))];
             button { "Add" }
         }
         (checklist::section(content, &format!("{url}/tick"), &todos))
@@ -96,7 +97,7 @@ pub async fn add_todo(
     let name = match find(&pool, &name).await {
         Ok(Some((_, name))) => name,
         Ok(None) => return gone(&content),
-        Err(err) => return unavailable(&content, &err),
+        Err(err) => return SECTION.unavailable(&content, &err),
     };
     let (title, mut tags) = match title_and_tags(&form.title) {
         Ok(checked) => checked,
@@ -117,7 +118,7 @@ pub async fn add_todo(
     tags.insert(0, name.clone());
     match todos::insert_tagged(&pool, &title, None, &tags).await {
         Ok(_) => Redirect::to(&format!("{}?adding=1", page_url(&name))).into_response(),
-        Err(err) => unavailable(&content, &err),
+        Err(err) => SECTION.unavailable(&content, &err),
     }
 }
 
@@ -153,24 +154,12 @@ pub async fn tick(
     }
 }
 
+const SECTION: Section = Section {
+    heading: "Tags",
+    back: ("/todos", "Back to the list"),
+    log: "tags",
+};
+
 fn gone(content: &SiteContent) -> Response {
-    message(content, StatusCode::NOT_FOUND, "There's no such tag.")
-}
-
-fn unavailable(content: &SiteContent, err: &crate::db::Error) -> Response {
-    tracing::error!("tags: {err}");
-    message(
-        content,
-        StatusCode::INTERNAL_SERVER_ERROR,
-        todos::UNAVAILABLE,
-    )
-}
-
-fn message(content: &SiteContent, status: StatusCode, text: &str) -> Response {
-    let body = html! {
-        h1 { "Tags" }
-        p role="alert" { (text) }
-        p { a href="/todos" { "Back to the list" } }
-    };
-    (status, Html(page("Tags", &body, content))).into_response()
+    SECTION.message(content, StatusCode::NOT_FOUND, "There's no such tag.")
 }

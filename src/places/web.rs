@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use crate::db::Pool;
+use crate::pages::Section;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -44,7 +45,7 @@ pub async fn add(
             let status = StatusCode::UNPROCESSABLE_ENTITY;
             places_page(&pool, &content, status, &draft, Some(DUPLICATE)).await
         }
-        Err(err) => unavailable(&content, &err),
+        Err(err) => SECTION.unavailable(&content, &err),
     }
 }
 
@@ -66,7 +67,7 @@ pub async fn edit(State(pool): State<Pool>, content: SiteContent, Path(id): Path
             edit_page(&content, id, &draft, &all_kinds, None, StatusCode::OK)
         }
         Ok((None, _)) => gone(&content),
-        Err(err) => unavailable(&content, &err),
+        Err(err) => SECTION.unavailable(&content, &err),
     }
 }
 
@@ -80,7 +81,7 @@ pub async fn save(
     let draft = Draft::from_pairs(pairs);
     let all_kinds = match kinds::all(&pool).await {
         Ok(all_kinds) => all_kinds,
-        Err(err) => return unavailable(&content, &err),
+        Err(err) => return SECTION.unavailable(&content, &err),
     };
     // A new kind's name, if one's given.
     let new_kind = match draft.new_kind.trim() {
@@ -109,7 +110,7 @@ pub async fn save(
             let status = StatusCode::UNPROCESSABLE_ENTITY;
             return edit_page(&content, id, &draft, &all_kinds, Some(DUPLICATE), status);
         }
-        Err(err) => return unavailable(&content, &err),
+        Err(err) => return SECTION.unavailable(&content, &err),
     };
     // An address not yet located (new, or not found before): try; else
     // back to the place's page.
@@ -144,7 +145,7 @@ pub async fn locate(
     let place = match find(&pool, id).await {
         Ok(Some(place)) => place,
         Ok(None) => return gone(&content),
-        Err(err) => return unavailable(&content, &err),
+        Err(err) => return SECTION.unavailable(&content, &err),
     };
     let (Some(geocoder), Some(address), None) = (geocoder, place.address.as_deref(), place.lat)
     else {
@@ -161,7 +162,7 @@ pub async fn locate(
     match found.as_slice() {
         [one] => match set_point(&pool, id, address, Some((one.lat, one.lon))).await {
             Ok(_) => Redirect::to(&page_url(id)).into_response(),
-            Err(err) => unavailable(&content, &err),
+            Err(err) => SECTION.unavailable(&content, &err),
         },
         [] => Redirect::to(&page_url(id)).into_response(),
         several => which_one(&content, id, &place.name, address, several),
@@ -182,7 +183,7 @@ pub async fn pick(
         let point = pick.pick.split_once(',');
         let Some(point) = point.and_then(|(lat, lon)| geocode::point(lat, lon)) else {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
-            return message(&content, status, "That isn't a point on the map.");
+            return SECTION.message(&content, status, "That isn't a point on the map.");
         };
         Some(point)
     };
@@ -193,7 +194,7 @@ pub async fn pick(
     match set_point(&pool, id, &pick.address, point).await {
         Ok(Some(_)) => Redirect::to(&page_url(id)).into_response(),
         Ok(None) => gone(&content),
-        Err(err) => unavailable(&content, &err),
+        Err(err) => SECTION.unavailable(&content, &err),
     }
 }
 
@@ -210,7 +211,7 @@ pub async fn here(State(pool): State<Pool>, content: SiteContent, Path(id): Path
     let (place, kinds, todos) = match read.await {
         Ok(Some(read)) => read,
         Ok(None) => return gone(&content),
-        Err(err) => return unavailable(&content, &err),
+        Err(err) => return SECTION.unavailable(&content, &err),
     };
     let body = html! {
         h1 { (place.name) }
@@ -270,7 +271,7 @@ pub async fn delete(
 ) -> Response {
     match remove(&pool, id).await {
         Ok(()) => Redirect::to("/places").into_response(),
-        Err(err) => unavailable(&content, &err),
+        Err(err) => SECTION.unavailable(&content, &err),
     }
 }
 
@@ -288,7 +289,7 @@ async fn places_page(
     };
     let (places, todos, kinds) = match read.await {
         Ok(read) => read,
-        Err(err) => return unavailable(content, &err),
+        Err(err) => return SECTION.unavailable(content, &err),
     };
     let mut at: HashMap<i64, Vec<&Todo>> = HashMap::new();
     for todo in &todos {
@@ -345,24 +346,12 @@ async fn places_page(
     (status, Html(page("Places", &body, content))).into_response()
 }
 
+const SECTION: Section = Section {
+    heading: "Places",
+    back: ("/places", "Back to places"),
+    log: "places",
+};
+
 fn gone(content: &SiteContent) -> Response {
-    message(content, StatusCode::NOT_FOUND, "That place is gone.")
-}
-
-fn unavailable(content: &SiteContent, err: &crate::db::Error) -> Response {
-    tracing::error!("places: {err}");
-    message(
-        content,
-        StatusCode::INTERNAL_SERVER_ERROR,
-        todos::UNAVAILABLE,
-    )
-}
-
-fn message(content: &SiteContent, status: StatusCode, text: &str) -> Response {
-    let body = html! {
-        h1 { "Places" }
-        p role="alert" { (text) }
-        p { a href="/places" { "Back to places" } }
-    };
-    (status, Html(page("Places", &body, content))).into_response()
+    SECTION.message(content, StatusCode::NOT_FOUND, "That place is gone.")
 }

@@ -5,6 +5,7 @@
 // whose it is, and that an empty date or place means its parent's.
 use crate::db::Pool;
 use crate::db::Refused;
+use crate::pages::Section;
 use axum::Form;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -44,7 +45,7 @@ pub async fn form(
             edit_page(&content, &loaded, adding, &draft, None, StatusCode::OK)
         }
         Ok(None) => gone(&content),
-        Err(err) => unavailable(&content, &err),
+        Err(err) => SECTION.unavailable(&content, &err),
     }
 }
 
@@ -65,7 +66,7 @@ pub async fn refused_subtask(
             edit_page(content, &loaded, adding, &draft, None, status)
         }
         Ok(None) => gone(content),
-        Err(err) => unavailable(content, &err),
+        Err(err) => SECTION.unavailable(content, &err),
     }
 }
 
@@ -160,7 +161,7 @@ pub async fn save(
     let loaded = match read(&pool, id).await {
         Ok(Some(loaded)) => loaded,
         Ok(None) => return gone(&content),
-        Err(err) => return unavailable(&content, &err),
+        Err(err) => return SECTION.unavailable(&content, &err),
     };
     let at = pick(&draft.place, &loaded);
     let tags = crate::tags::parse_list(&draft.tags).map_err(|message| Refusal {
@@ -208,9 +209,9 @@ pub async fn save(
                 )
             }
             Ok(None) => gone(&content),
-            Err(err) => unavailable(&content, &err),
+            Err(err) => SECTION.unavailable(&content, &err),
         },
-        Err(err) => unavailable(&content, &err),
+        Err(err) => SECTION.unavailable(&content, &err),
     }
 }
 
@@ -323,7 +324,7 @@ fn edit_page(
                 form method="post" action=(format!("/todos/{id}/subtasks")) {
                     input type="hidden" name="back" value="edit";
                     @if let Some(message) = sub_problem {
-                        div id="subtask-error" role="alert" { (message) }
+                        (crate::form::error("subtask", message))
                     }
                     label for="subtask" { "New sub-task" }
                     input id="subtask" name="title" value=(sub_title) required list="suggestions"
@@ -331,7 +332,7 @@ fn edit_page(
                         autocomplete="off"
                         autofocus[!matches!(adding, SubForm::Idle)]
                         aria-invalid=[sub_problem.map(|_| "true")]
-                        aria-describedby=[sub_problem.map(|_| "subtask-error")];
+                        aria-describedby=[sub_problem.map(|_| crate::form::error_id("subtask"))];
                     button { "Add" }
                 }
             }
@@ -369,7 +370,7 @@ fn where_picker(
             select id="place" name="place"
                 autofocus[place_refused.is_some()]
                 aria-invalid=[place_refused.map(|_| "true")]
-                aria-describedby=[place_refused.map(|_| "place-error")] {
+                aria-describedby=[place_refused.map(|_| crate::form::error_id("place"))] {
                 option value="" {
                     @match parent {
                         Some(parent) => { "Same as " (parent) " (" (parent_at) ")" },
@@ -406,7 +407,7 @@ fn repeat_fields(draft: &Draft, problem: Option<Refusal>, history: &[Option<Date
         (
             refusal.is_some(),
             refusal.map(|_| "true"),
-            refusal.map(|_| format!("{field}-error")),
+            refusal.map(|_| crate::form::error_id(field)),
         )
     };
     let (from_focus, from_invalid, from_described) = marked("repeat_from");
@@ -429,9 +430,7 @@ fn repeat_fields(draft: &Draft, problem: Option<Refusal>, history: &[Option<Date
         fieldset {
             legend { "Repeat" }
             @if let Some(problem) = message {
-                div id=(format!("{}-error", problem.field)) role="alert" {
-                    ul { li { (problem.message) } }
-                }
+                (crate::form::error(problem.field, problem.message))
             }
             label for="repeat_from" { "Repeats" }
             select id="repeat_from" name="repeat_from" autofocus[from_focus]
@@ -470,29 +469,18 @@ fn tags_field(draft: &Draft, problem: Option<Refusal>) -> Markup {
             placeholder="ski-trip budget"
             autofocus[refused.is_some()]
             aria-invalid=[refused.map(|_| "true")]
-            aria-describedby=[refused.map(|_| "tags-error")];
+            aria-describedby=[refused.map(|_| crate::form::error_id("tags"))];
     }
 }
 
 // A todo deleted meanwhile (elsewhere, or over SSH).
+
+const SECTION: Section = Section {
+    heading: "Edit todo",
+    back: ("/todos", "Back to the list"),
+    log: "editing a todo",
+};
+
 fn gone(content: &SiteContent) -> Response {
-    message(content, StatusCode::NOT_FOUND, "That todo's gone.")
-}
-
-fn unavailable(content: &SiteContent, err: &crate::db::Error) -> Response {
-    tracing::error!("editing a todo: {err}");
-    message(
-        content,
-        StatusCode::INTERNAL_SERVER_ERROR,
-        todos::UNAVAILABLE,
-    )
-}
-
-fn message(content: &SiteContent, status: StatusCode, text: &str) -> Response {
-    let body: Markup = html! {
-        h1 { "Edit todo" }
-        p role="alert" { (text) }
-        p { a href="/todos" { "Back to the list" } }
-    };
-    (status, Html(page("Edit todo", &body, content))).into_response()
+    SECTION.message(content, StatusCode::NOT_FOUND, "That todo's gone.")
 }

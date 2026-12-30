@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use maud::html;
 use serde::Deserialize;
-use sherwood::{Htmx, SiteContent, page};
+use sherwood::{Htmx, Retarget, SiteContent, page};
 
 use super::html::{Focus, item, list, suggestions_list};
 use super::model::{Direction, Draft, Open, Refusal, Todo, check};
@@ -432,7 +432,7 @@ async fn list_fragment(
     match read_list(pool).await {
         Ok((todos, titles)) => (
             status,
-            [("hx-retarget", "#todos"), ("hx-reswap", "outerHTML")],
+            Retarget::new("#todos", "outerHTML"),
             Html(list(&todos, &titles, content, draft, problem, focus, None).into_string()),
         )
             .into_response(),
@@ -466,7 +466,7 @@ fn unavailable(hx: &Htmx, content: &SiteContent, doing: &str, err: &crate::db::E
 fn fragment_error() -> Response {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
-        [("hx-retarget", "#todo-status"), ("hx-reswap", "innerHTML")],
+        Retarget::new("#todo-status", "innerHTML"),
         Html(UNAVAILABLE),
     )
         .into_response()

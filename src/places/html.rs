@@ -98,14 +98,14 @@ pub(super) fn edit_page(
                     }
                 }
                 @if let Some(problem) = new_refused {
-                    div id="new_kind-error" role="alert" { ul { li { (problem.message) } } }
+                    (crate::form::error("new_kind", problem.message))
                 }
                 label for="new_kind" { "New kind" }
                 input id="new_kind" name="new_kind" value=(draft.new_kind) autocomplete="off"
                     placeholder="supermarket"
                     autofocus[new_refused.is_some()]
                     aria-invalid=[new_refused.map(|_| "true")]
-                    aria-describedby=[new_refused.map(|_| "new_kind-error")];
+                    aria-describedby=[new_refused.map(|_| crate::form::error_id("new_kind"))];
             }
             button { "Save" }
             " "
@@ -137,19 +137,17 @@ pub(super) fn fields(
     html! {
         // A new kind's is shown at its own field, in the kinds fieldset.
         @if let Some(problem) = problem.filter(|p| p.field != "new_kind") {
-            div id=(format!("{}-error", problem.field)) role="alert" {
-                ul { li { (problem.message) } }
-            }
+            (crate::form::error(problem.field, problem.message))
         }
         label for="name" { (name_label) }
         input id="name" name="name" value=(draft.name) required autocomplete="off"
             autofocus[focused("name")]
             aria-invalid=[refused("name").map(|_| "true")]
-            aria-describedby=[refused("name").map(|f| format!("{f}-error"))];
+            aria-describedby=[refused("name").map(crate::form::error_id)];
         label for="address" { "Address (optional)" }
         input id="address" name="address" value=(draft.address) autocomplete="street-address"
             autofocus[focused("address")]
             aria-invalid=[refused("address").map(|_| "true")]
-            aria-describedby=[refused("address").map(|f| format!("{f}-error"))];
+            aria-describedby=[refused("address").map(crate::form::error_id)];
     }
 }

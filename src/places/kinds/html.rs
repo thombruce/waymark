@@ -48,12 +48,12 @@ pub(super) fn edit_page(
         h1 { "Edit kind of place" }
         form method="post" action=(action("edit")) {
             @if let Some(problem) = problem {
-                div id="name-error" role="alert" { (problem.message) }
+                (crate::form::error("name", problem.message))
             }
             label for="name" { "Name" }
             input id="name" name="name" value=(name) required autocomplete="off" autofocus
                 aria-invalid=[problem.map(|_| "true")]
-                aria-describedby=[problem.map(|_| "name-error")];
+                aria-describedby=[problem.map(|_| crate::form::error_id("name"))];
             button { "Save" }
             " "
             a href="/places" { "Cancel" }
