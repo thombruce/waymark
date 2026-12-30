@@ -704,7 +704,8 @@ async fn a_new_kind_in_another_case_is_the_same_kind() -> TestResult {
         .await?;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     let page = body_string(app.oneshot(get("/places")?).await?).await?;
-    // One kind, both places of it.
+    // No second kind (the unique index on names, ignoring case), and the
+    // one there is linked to both places (the lookup by name, likewise).
     assert!(!page.contains("SUPERMARKET"), "{page}");
     assert!(page.contains("Co-op, Tesco"), "{page}");
     Ok(())
