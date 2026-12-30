@@ -202,10 +202,19 @@ async fn places_are_located_from_their_addresses() -> TestResult {
         "{which}"
     );
     assert!(which.contains(r#"<input type="radio" id="pick-0" name="pick" value="54.32,-2.74" required><label for="pick-0">Tesco, Sandes Avenue, Kendal</label><a href="https://www.openstreetmap.org/?mlat=54.32&amp;mlon=-2.74#map=17/54.32/-2.74" target="_blank" rel="noopener" aria-label="Map of Tesco, Sandes Avenue, Kendal, in a new tab">Map<span aria-hidden="true"> ↗</span></a>"#), "{which}");
-    assert!(which.contains(r#"action="/places/2/locate""#), "{which}");
+    assert!(
+        which.contains(
+            r#"action="/places/2/locate"><input type="hidden" name="address" value="Tesco">"#
+        ),
+        "{which}"
+    );
     let res = app
         .clone()
-        .oneshot(post("/places/2/locate", "pick=54.32%2C-2.74", false)?)
+        .oneshot(post(
+            "/places/2/locate",
+            "pick=54.32%2C-2.74&address=Tesco",
+            false,
+        )?)
         .await?;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     assert!(
@@ -225,18 +234,22 @@ async fn places_are_located_from_their_addresses() -> TestResult {
     // none of these clears it.
     let res = app
         .clone()
-        .oneshot(post("/places/2/locate", "pick=91%2C0", false)?)
+        .oneshot(post(
+            "/places/2/locate",
+            "pick=91%2C0&address=Tesco",
+            false,
+        )?)
         .await?;
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let res = app
         .clone()
-        .oneshot(post("/places/99/locate", "pick=", false)?)
+        .oneshot(post("/places/99/locate", "pick=&address=Tesco", false)?)
         .await?;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
     let res = app.clone().oneshot(get("/places/99/locate")?).await?;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
     app.clone()
-        .oneshot(post("/places/2/locate", "pick=", false)?)
+        .oneshot(post("/places/2/locate", "pick=&address=Tesco", false)?)
         .await?;
     assert!(!places(app.clone()).await?.contains("mlat=54.32"));
 
@@ -708,5 +721,40 @@ async fn a_new_kind_in_another_case_is_the_same_kind() -> TestResult {
     // one there is linked to both places (the lookup by name, likewise).
     assert!(!page.contains("SUPERMARKET"), "{page}");
     assert!(page.contains("Co-op, Tesco"), "{page}");
+    Ok(())
+}
+
+// A "Which one?" answered after the place's address has changed is for
+// the old address: its point isn't stored, and the new address's point
+// (looked up on its own save) is kept.
+#[tokio::test]
+async fn a_stale_pick_leaves_a_place_alone() -> TestResult {
+    let app = test_app().await?;
+    // Several match "Tesco": the list is shown, not yet answered.
+    app.clone()
+        .oneshot(post("/places", "name=Shop&address=Tesco", false)?)
+        .await?;
+    // The address changes, to one found once: located there.
+    app.clone()
+        .oneshot(post("/places/1/edit", "name=Shop&address=Kendal", false)?)
+        .await?;
+    app.clone().oneshot(get("/places/1/locate")?).await?;
+    let res = app
+        .clone()
+        .oneshot(post(
+            "/places/1/locate",
+            "pick=54.32%2C-2.74&address=Tesco",
+            false,
+        )?)
+        .await?;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        res.headers().get(LOCATION).map(HeaderValue::as_bytes),
+        Some(&b"/places/1"[..])
+    );
+    // Kendal's point kept; the old list's not stored.
+    let page = body_string(app.oneshot(get("/places")?).await?).await?;
+    assert!(page.contains("mlat=54.33&amp;mlon=-2.75"), "{page}");
+    assert!(!page.contains("mlat=54.32"), "{page}");
     Ok(())
 }
