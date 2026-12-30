@@ -94,21 +94,19 @@ pub fn fields(title_label: &str, draft: &Draft, problem: Option<Refusal>, focus:
     html! {
         // The repeat fields' messages are shown in their fieldset.
         @if let Some(problem) = problem.filter(|p| !p.field.starts_with("repeat_")) {
-            div id=(format!("{}-error", problem.field)) role="alert" {
-                ul { li { (problem.message) } }
-            }
+            (crate::form::error(problem.field, problem.message))
         }
         label for="title" { (title_label) }
         input id="title" name="title" value=(draft.title) required list="suggestions"
             autofocus[focused("title")]
             maxlength=(MAX_TITLE) autocomplete="off"
             aria-invalid=[refused("title").map(|_| "true")]
-            aria-describedby=[refused("title").map(|f| format!("{f}-error"))];
+            aria-describedby=[refused("title").map(crate::form::error_id)];
         label for="due" { "Due (optional)" }
         input id="due" name="due" type="date" value=(draft.due)
             autofocus[focused("due")]
             aria-invalid=[refused("due").map(|_| "true")]
-            aria-describedby=[refused("due").map(|f| format!("{f}-error"))];
+            aria-describedby=[refused("due").map(crate::form::error_id)];
     }
 }
 
@@ -233,7 +231,7 @@ fn subtask_list(
 ) -> Markup {
     let done = subs.iter().filter(|sub| sub.done).count();
     let input = format!("subtask-{}", todo.id);
-    let error = format!("subtask-{}-error", todo.id);
+    let error = crate::form::error_id(&input);
     let (draft, problem) = match open {
         Open::Refused { title, message } => (title, Some(message)),
         _ => ("", None),
@@ -257,7 +255,7 @@ fn subtask_list(
             form method="post" action=(action)
                 hx-post=(action) hx-target=(format!("#todo-{}", todo.id)) hx-swap="outerHTML" {
                 @if let Some(problem) = problem {
-                    div id=(error) role="alert" { (problem) }
+                    (crate::form::error(&input, problem))
                 }
                 label for=(input) { "Add to " (todo.title) }
                 input id=(input) name="title" value=(draft) required list="suggestions"

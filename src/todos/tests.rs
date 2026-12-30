@@ -69,7 +69,11 @@ async fn a_blank_title_is_refused_with_a_message() -> TestResult {
             .await?;
         assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let body = body_string(res).await?;
-        assert!(body.contains("Add a title."), "{body}");
+        // The message alone in its alert, which the field names.
+        assert!(
+            body.contains(r#"<div id="title-error" role="alert">Add a title.</div>"#),
+            "{body}"
+        );
         assert!(body.contains(r#"aria-invalid="true""#), "{body}");
         assert!(body.contains(r#"aria-describedby="title-error""#), "{body}");
         assert_eq!(body.contains("<html"), !htmx, "page or fragment: {body}");

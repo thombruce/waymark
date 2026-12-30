@@ -1,5 +1,6 @@
 // Saved views' routes: /views, each view's page, editing and deleting.
 use crate::db::Pool;
+use crate::pages::Section;
 use axum::Form;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -68,7 +69,7 @@ async fn views_page(
 ) -> Response {
     let views = match all(pool).await {
         Ok(views) => views,
-        Err(err) => return unavailable(content, &err),
+        Err(err) => return SECTION.unavailable(content, &err),
     };
     let body = html! {
         h1 { "Views" }
@@ -105,7 +106,7 @@ pub async fn add(
             let status = StatusCode::UNPROCESSABLE_ENTITY;
             return views_page(&pool, &content, status, &draft, Some(refusal)).await;
         }
-        Err(err) => return unavailable(&content, &err),
+        Err(err) => return SECTION.unavailable(&content, &err),
     };
     match insert(&pool, &checked).await {
         Ok(id) => Redirect::to(&format!("/views/{id}")).into_response(),
@@ -113,7 +114,7 @@ pub async fn add(
             let status = StatusCode::UNPROCESSABLE_ENTITY;
             views_page(&pool, &content, status, &draft, Some(DUPLICATE)).await
         }
-        Err(err) => unavailable(&content, &err),
+        Err(err) => SECTION.unavailable(&content, &err),
     }
 }
 
@@ -134,7 +135,7 @@ pub async fn view(State(pool): State<Pool>, content: SiteContent, Path(id): Path
     let (view, tags, todos) = match read.await {
         Ok(Some(read)) => read,
         Ok(None) => return gone(&content),
-        Err(err) => return unavailable(&content, &err),
+        Err(err) => return SECTION.unavailable(&content, &err),
     };
     let body = html! {
         h1 { (view.name) }
@@ -208,7 +209,7 @@ pub async fn edit(State(pool): State<Pool>, content: SiteContent, Path(id): Path
             edit_page(&content, id, &draft, None, StatusCode::OK)
         }
         Ok(None) => gone(&content),
-        Err(err) => unavailable(&content, &err),
+        Err(err) => SECTION.unavailable(&content, &err),
     }
 }
 
@@ -223,7 +224,7 @@ pub async fn save(
     match find(&pool, id).await {
         Ok(Some(_)) => {}
         Ok(None) => return gone(&content),
-        Err(err) => return unavailable(&content, &err),
+        Err(err) => return SECTION.unavailable(&content, &err),
     }
     let checked = match check(&pool, &draft).await {
         Ok(Ok(checked)) => checked,
@@ -231,7 +232,7 @@ pub async fn save(
             let status = StatusCode::UNPROCESSABLE_ENTITY;
             return edit_page(&content, id, &draft, Some(refusal), status);
         }
-        Err(err) => return unavailable(&content, &err),
+        Err(err) => return SECTION.unavailable(&content, &err),
     };
     match update(&pool, id, &checked).await {
         Ok(true) => Redirect::to(&format!("/views/{id}")).into_response(),
@@ -240,7 +241,7 @@ pub async fn save(
             let status = StatusCode::UNPROCESSABLE_ENTITY;
             edit_page(&content, id, &draft, Some(DUPLICATE), status)
         }
-        Err(err) => unavailable(&content, &err),
+        Err(err) => SECTION.unavailable(&content, &err),
     }
 }
 
@@ -252,28 +253,16 @@ pub async fn delete(
 ) -> Response {
     match remove(&pool, id).await {
         Ok(()) => Redirect::to("/views").into_response(),
-        Err(err) => unavailable(&content, &err),
+        Err(err) => SECTION.unavailable(&content, &err),
     }
 }
 
+const SECTION: Section = Section {
+    heading: "Views",
+    back: ("/views", "Back to views"),
+    log: "views",
+};
+
 fn gone(content: &SiteContent) -> Response {
-    message(content, StatusCode::NOT_FOUND, "That view is gone.")
-}
-
-fn unavailable(content: &SiteContent, err: &crate::db::Error) -> Response {
-    tracing::error!("views: {err}");
-    message(
-        content,
-        StatusCode::INTERNAL_SERVER_ERROR,
-        todos::UNAVAILABLE,
-    )
-}
-
-fn message(content: &SiteContent, status: StatusCode, text: &str) -> Response {
-    let body = html! {
-        h1 { "Views" }
-        p role="alert" { (text) }
-        p { a href="/views" { "Back to views" } }
-    };
-    (status, Html(page("Views", &body, content))).into_response()
+    SECTION.message(content, StatusCode::NOT_FOUND, "That view is gone.")
 }

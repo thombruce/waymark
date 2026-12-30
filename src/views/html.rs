@@ -40,7 +40,7 @@ pub(super) fn fields(draft: &Draft, problem: Option<Refusal>) -> Markup {
         (
             refused.is_some(),
             refused.map(|_| "true"),
-            refused.map(|p| format!("{}-error", p.field)),
+            refused.map(|p| crate::form::error_id(p.field)),
         )
     };
     let (name_focus, name_invalid, name_described) = marked("name");
@@ -49,9 +49,7 @@ pub(super) fn fields(draft: &Draft, problem: Option<Refusal>) -> Markup {
     let (done_focus, done_invalid, done_described) = marked("done");
     html! {
         @if let Some(problem) = problem {
-            div id=(format!("{}-error", problem.field)) role="alert" {
-                ul { li { (problem.message) } }
-            }
+            (crate::form::error(problem.field, problem.message))
         }
         label for="name" { "Name" }
         input id="name" name="name" value=(draft.name) required autocomplete="off"
