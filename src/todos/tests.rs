@@ -1283,7 +1283,8 @@ fn titles_are_trimmed_and_bounded() {
 }
 
 // The write lock is an account's: while ada's is held, bob's writes go
-// ahead and hers wait.
+// ahead and hers wait. (Within the lock's own 5s: other tests' first and
+// second accounts share these keys, so a busy run can queue on them.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_accounts_writes_dont_wait_on_anothers() -> TestResult {
     use crate::todos::insert;
@@ -1295,7 +1296,7 @@ async fn one_accounts_writes_dont_wait_on_anothers() -> TestResult {
     let mut held = pool.begin().await?;
     crate::db::write_lock(&mut held, ADA).await?;
 
-    tokio::time::timeout(Duration::from_secs(2), insert(&pool, bob, "Bread", None)).await??;
+    tokio::time::timeout(Duration::from_secs(5), insert(&pool, bob, "Bread", None)).await??;
     let hers = tokio::spawn({
         let pool = pool.clone();
         async move { insert(&pool, ADA, "Milk", None).await }
@@ -1303,7 +1304,7 @@ async fn one_accounts_writes_dont_wait_on_anothers() -> TestResult {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!hers.is_finished(), "ada's write went ahead of her lock");
     held.commit().await?;
-    tokio::time::timeout(Duration::from_secs(2), hers).await???;
+    tokio::time::timeout(Duration::from_secs(5), hers).await???;
     Ok(())
 }
 

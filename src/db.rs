@@ -38,7 +38,10 @@ pub async fn connect_with(options: PgConnectOptions) -> Result<Pool, Error> {
 // the write fails rather than holding its connection.
 // The key is a pair, Waymark's class and the account's id: pairs are a key
 // space of their own, apart from single keys (sqlx's migration lock's).
-// ponytail: an id past 2^31 is refused (int4); hash it into the pair then.
+// ponytail: an id past 2^31 is refused (int4); hash it into the pair then
+// (two accounts on one key would only share a lock, never miss one).
+// Deleting an account (nothing does yet) must take its lock first: its
+// cascade against the account's own writes could otherwise deadlock.
 // Its ceilings, unreachable for one person: one account's writes queued on
 // it hold their connections, so ten at once leave reads waiting (up to the
 // 5s); and a timed-out one answers "can't reach its database" (a 500),
