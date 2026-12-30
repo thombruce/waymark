@@ -56,6 +56,18 @@ pub async fn link(
             return refused(&format!("{problem} Paste a line of your .pub file.")).await;
         }
     };
+    // RSA past 8192 bits can't sign in (russh can't verify it): not worth
+    // linking. 2000 characters is well past an 8192-bit key's (~1,400).
+    if key.openssh().len() > 2000 {
+        return refused("That key is too long to sign in with. Try an ed25519 key.").await;
+    }
+    // ponytail: pasting a public key doesn't prove holding its private half,
+    // and public keys are public (github.com/NAME.keys): an account can claim
+    // another's key first, so its holder, over SSH, lands in that account
+    // (and can't link it, nor learn who has). Harmless while accounts are
+    // made by command; before sign-up opens, link by proof of possession
+    // (connecting over SSH with the key and entering a code from this page,
+    // which needs Sherwood to give a screen the verified, unlinked key).
     match store::link(&pool, owner, &key).await {
         Ok(()) => Redirect::to("/keys").into_response(),
         // One key, one account; not saying whose.

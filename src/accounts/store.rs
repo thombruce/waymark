@@ -83,13 +83,16 @@ pub async fn ssh_owner(pool: &Pool, user: Option<String>) -> Result<Option<Owner
     Ok(by_name(pool, &name).await?.map(|user| Owner(user.id)))
 }
 
-// Sherwood's SSH key lookup (`Site::ssh_identity`): the name of the
-// account a key is linked to, which `ssh_owner` then finds again.
+// Sherwood's SSH key lookup (`Site::ssh_identity`), after the visitor has
+// proved they hold the key: the name of the account it's linked to, which
+// `ssh_owner` then finds again (per screen; fine while names never change).
+// An open SSH session keeps its account after its key is removed, until
+// it disconnects.
 pub async fn ssh_identity(pool: Pool, key: SshKey) -> Result<Option<String>, Error> {
     sqlx::query_scalar!(
         "SELECT u.username::text AS \"name!\" FROM ssh_keys k JOIN users u ON u.id = k.user_id
-         WHERE k.key = $1",
-        key.openssh()
+         WHERE k.fingerprint = $1",
+        key.fingerprint()
     )
     .fetch_optional(&pool)
     .await

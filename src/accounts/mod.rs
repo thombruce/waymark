@@ -21,5 +21,5 @@ pub use store::{session_store, ssh_identity, ssh_owner};
 
 // What an SSH screen says to a visitor it doesn't know.
 pub const SSH_SIGN_IN: &str =
-    "Sign in to see your list: link your SSH key to your account on the web, at /keys.";
+    "Sign in to see your list: on the web, signed in, link your SSH key under SSH keys.";
 pub use web::*;
