@@ -5,7 +5,7 @@ use crate::db::{Error, Pool};
 
 // Give a todo these tags (as well as any it has), creating new ones (or
 // reusing one by name: names are citext, so ignoring case). On the
-// caller's transaction.
+// caller's transaction, under its write lock.
 pub async fn add(conn: &mut PgConnection, todo: i64, tags: &[String]) -> Result<(), Error> {
     for tag in tags {
         sqlx::query!(

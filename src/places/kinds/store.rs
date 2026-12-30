@@ -2,7 +2,7 @@
 use sqlx::PgConnection;
 
 use super::model::Kind;
-use crate::db::{Error, Pool};
+use crate::db::{self, Error, Pool};
 
 // Every kind, by name (citext: ignoring case).
 pub async fn all(pool: &Pool) -> Result<Vec<Kind>, Error> {
@@ -105,21 +105,26 @@ pub(super) async fn find(pool: &Pool, id: i64) -> Result<Option<String>, Error> 
 
 // False if it's gone.
 pub(super) async fn rename(pool: &Pool, id: i64, name: &str) -> Result<bool, Error> {
+    let mut tx = pool.begin().await?;
+    db::write_lock(&mut tx).await?;
     let saved = sqlx::query!(
         "UPDATE kinds SET name = $1::text::citext WHERE id = $2",
         name,
         id
     )
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(saved.rows_affected() > 0)
 }
 
 // Places stop being it; its todos stay, without a kind (ON DELETE CASCADE
 // and SET NULL).
 pub(super) async fn remove(pool: &Pool, id: i64) -> Result<(), Error> {
+    let mut tx = pool.begin().await?;
+    db::write_lock(&mut tx).await?;
     sqlx::query!("DELETE FROM kinds WHERE id = $1", id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
-    Ok(())
+    tx.commit().await
 }
