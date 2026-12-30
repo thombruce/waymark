@@ -402,6 +402,8 @@ async fn ada_and_bob() -> Result<(Pool, Router, Router), BoxError> {
     }
     // Located (a GET, as a browser follows the redirect).
     ada.clone().oneshot(get("/places/1/locate")?).await?;
+    let located = count(&pool, "SELECT COUNT(*) FROM places WHERE lat IS NOT NULL").await?;
+    assert_eq!(located, 1, "the map's check needs her place on it");
     Ok((pool, ada, bob))
 }
 
@@ -495,7 +497,7 @@ async fn another_accounts_data_is_out_of_reach() -> TestResult {
     }
     assert_eq!(snapshot(&pool, 1).await?, before, "ada's rows changed");
     let made = count(&pool, "SELECT COUNT(*) FROM todos WHERE user_id = 2").await?;
-    assert_eq!(made, 0, "bob's posts made nothing under ada's");
+    assert_eq!(made, 0, "bob's posts at her ids made nothing of his");
 
     // His own todo can't point at her place or kind: refused, as gone.
     send(post("/todos", "title=Bread", false)?).await?;
