@@ -165,13 +165,27 @@ pub async fn ssh(
         ),
         None => None,
     };
-    let sessions = crate::accounts::session_store(pool).await?;
-    let content = site(pool.clone(), None, sessions).load()?;
+    ssh_for(pool, account).await
+}
+
+// The same, signed in as `account` itself (one a key found, say).
+pub async fn ssh_for<A: sherwood::accounts::Account>(
+    pool: &Pool,
+    account: Option<A>,
+) -> Result<sherwood::ScreenContext<Pool>, BoxError> {
+    let content = loaded(pool).await?.load()?;
     Ok(sherwood::testing::screen_context(
         pool.clone(),
         content,
         account,
     ))
+}
+
+// The site on `pool`, as `serve` would run it (for Sherwood's
+// `testing::screen` and `act`, which run what it registered).
+pub async fn loaded(pool: &Pool) -> Result<sherwood::Site<Pool>, BoxError> {
+    let sessions = crate::accounts::session_store(pool).await?;
+    Ok(site(pool.clone(), None, sessions))
 }
 
 // A test account `name`, with the test password: its owner.

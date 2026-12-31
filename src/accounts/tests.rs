@@ -100,6 +100,51 @@ async fn signed_out_pages_go_to_the_login() -> TestResult {
     Ok(())
 }
 
+// Signed out, every post too, as htmx sends it, is told to go to the login
+// (a route left without `signed_in` would get a bare 401, and htmx do
+// nothing).
+#[tokio::test]
+async fn signed_out_posts_go_to_the_login() -> TestResult {
+    let app = signed_out(database().await?, None).await?;
+    for route in [
+        "/todos",
+        "/todos/1/done",
+        "/todos/1/edit",
+        "/todos/1/subtasks",
+        "/todos/1/delete",
+        "/todos/1/up",
+        "/todos/1/down",
+        "/todos/order",
+        "/places",
+        "/places/1/edit",
+        "/places/1/locate",
+        "/places/1/tick",
+        "/places/1/delete",
+        "/kinds/1/edit",
+        "/kinds/1/delete",
+        "/views",
+        "/views/1/edit",
+        "/views/1/tick",
+        "/views/1/delete",
+        "/tags/shop",
+        "/tags/shop/tick",
+        "/keys/code",
+        "/keys/1/delete",
+    ] {
+        let res = app.clone().oneshot(post(route, "", true)?).await?;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{route}");
+        let to = res
+            .headers()
+            .get("hx-redirect")
+            .and_then(|v| v.to_str().ok());
+        assert!(
+            to.is_some_and(|to| to.starts_with("/login")),
+            "{route}: {to:?}"
+        );
+    }
+    Ok(())
+}
+
 // ada's: a todo (1), due today at a place (1, located: Kendal) of a kind
 // (1), tagged +shop, with sub-tasks (2, 3: two, so a move has somewhere to
 // go); a view (1) of the tag. And bob, signed in on the same database.
@@ -291,9 +336,9 @@ async fn the_store_keeps_sherwoods_contracts() -> TestResult {
     Ok(())
 }
 
-// A key linked to ada is her account over SSH: her list, through the
-// screen function as SSH calls it (Sherwood's `screen_context`, so
-// `ssh_owner` is tested too), from the account the key found.
+// A key linked to ada is her account over SSH: her list, from the account
+// the key found, through the screen function as SSH calls it (Sherwood's
+// `screen_context`, so `ssh_owner` is tested too).
 #[tokio::test]
 async fn a_linked_key_is_its_account_over_ssh() -> TestResult {
     use sherwood::accounts::{Account as _, KeyStore};
@@ -307,11 +352,11 @@ async fn a_linked_key_is_its_account_over_ssh() -> TestResult {
         .await?
         .ok_or("not found")?;
     assert_eq!(found.id(), 1);
-    let list = crate::todos::ssh::text(crate::testing::ssh(&pool, Some("ada")).await?)
+    let list = crate::todos::ssh::text(crate::testing::ssh_for(&pool, Some(found)).await?)
         .await?
         .to_string();
     assert!(list.contains("Milk"), "{list}");
-    // bob's key is bob: his own (empty) list, not hers.
+    // Another account sees its own (empty) list, not hers.
     add_account(&pool, "bob").await?;
     let his = crate::todos::ssh::text(crate::testing::ssh(&pool, Some("bob")).await?)
         .await?
@@ -336,5 +381,77 @@ async fn the_keys_page_lists_an_accounts_keys() -> TestResult {
     );
     let today = crate::dates::label(crate::dates::today(), crate::dates::today());
     assert!(page.contains(&format!(", added {today}")), "{page}");
+    Ok(())
+}
+
+// Over SSH, each key runs its own action (`main.rs`'s table, through
+// Sherwood's `testing::act`), as ada; an anonymous visitor isn't offered
+// them and sees the sign-in line on every screen.
+#[tokio::test]
+async fn the_terminals_keys_run_their_actions() -> TestResult {
+    use sherwood::Outcome;
+    use sherwood::testing::{act, screen};
+    let pool = database().await?;
+    let site = loaded(&pool).await?;
+    let ada = || crate::testing::ssh(&pool, Some("ada"));
+    let order =
+        "SELECT string_agg(id::text, ',' ORDER BY position, id) FROM todos WHERE parent_id IS NULL";
+    let order = || async {
+        let ids: Option<String> = sqlx::query_scalar(order).fetch_one(&pool).await?;
+        Ok::<_, BoxError>(ids.unwrap_or_default())
+    };
+    for (key, input) in [('a', "Milk"), ('a', "Bread"), ('s', "1 Oat")] {
+        let outcome = act(&site, "/todos", key, ada().await?, input).await?;
+        assert!(matches!(outcome, Outcome::Done), "{key} {input}");
+    }
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT COUNT(*) FROM todos WHERE id = 3 AND parent_id = 1"
+        )
+        .await?,
+        1
+    );
+    act(&site, "/todos", 'd', ada().await?, "1").await?;
+    assert_eq!(
+        count(&pool, "SELECT COUNT(*) FROM todos WHERE id = 1 AND done").await?,
+        1,
+        "d ticks"
+    );
+    act(&site, "/todos", 'w', ada().await?, "2 2027-01-05").await?;
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT COUNT(*) FROM todos WHERE id = 2 AND due = '2027-01-05'"
+        )
+        .await?,
+        1,
+        "w dates"
+    );
+    assert_eq!(order().await?, "1,2");
+    act(&site, "/todos", 'k', ada().await?, "2").await?;
+    assert_eq!(order().await?, "2,1", "k moves up");
+    act(&site, "/todos", 'j', ada().await?, "2").await?;
+    assert_eq!(order().await?, "1,2", "j moves down");
+    act(&site, "/todos", 'x', ada().await?, "2").await?;
+    assert_eq!(
+        count(&pool, "SELECT COUNT(*) FROM todos WHERE id = 2").await?,
+        0,
+        "x deletes"
+    );
+    let list = screen(&site, "/todos", ada().await?).await?.to_string();
+    assert!(list.contains("Milk"), "{list}");
+
+    for key in ['a', 's', 'd', 'w', 'x', 'k', 'j'] {
+        let anonymous = crate::testing::ssh(&pool, None).await?;
+        assert!(
+            act(&site, "/todos", key, anonymous, "1").await.is_err(),
+            "{key} offered"
+        );
+    }
+    for path in ["/todos", "/calendar", "/map"] {
+        let text = screen(&site, path, crate::testing::ssh(&pool, None).await?).await?;
+        assert_eq!(text.to_string(), crate::accounts::SSH_SIGN_IN, "{path}");
+    }
     Ok(())
 }

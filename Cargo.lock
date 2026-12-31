@@ -3630,9 +3630,9 @@ dependencies = [
 
 [[package]]
 name = "sherwood"
-version = "0.11.4"
+version = "0.11.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eaf1924db61a3a00533fab89981988c5abdd55d790231d5daa73eaf7b59ffec8"
+checksum = "21879706e96508884c76023f06bda3d8f29f6875385f8c130412b750889a90d9"
 dependencies = [
  "async-trait",
  "axum",
