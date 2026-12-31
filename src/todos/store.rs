@@ -33,7 +33,8 @@ macro_rules! select_todos {
                    parent_place AS "parent_place?", parent_kind AS "parent_kind?",
                    repeat_every AS "repeat_every?", repeat_unit AS "repeat_unit?",
                    repeat_from AS "repeat_from?", series_id AS "series_id?", tags AS "tags?",
-                   stage AS "stage!", done_on AS "done_on?"
+                   stage AS "stage!", done_on AS "done_on?", event_id AS "event_id?", event AS "event?",
+                   parent_event AS "parent_event?"
                FROM todo_rows "# + $rest
             $(, $arg)*
         )
@@ -179,9 +180,9 @@ pub async fn find(pool: &Pool, owner: Owner, id: i64) -> Result<Option<Todo>, Er
         .await
 }
 
-// A todo's title, due date, place or kind, rule and tags; false if it's
-// gone. A place or kind of another account's is a foreign key violation,
-// as a gone one is.
+// A todo's title, due date, place or kind, rule, tags and event; false if
+// it's gone. A place, kind or event of another account's is a foreign key
+// violation, as a gone one is.
 #[allow(clippy::too_many_arguments)]
 pub async fn update(
     pool: &Pool,
@@ -192,6 +193,7 @@ pub async fn update(
     at: Where,
     repeat: Option<Repeat>,
     tags: &[String],
+    event: Option<i64>,
 ) -> Result<bool, Error> {
     let (place, kind) = match at {
         Where::Nowhere => (None, None),
@@ -203,7 +205,7 @@ pub async fn update(
     db::write_lock(&mut tx, owner).await?;
     let saved = sqlx::query!(
         "UPDATE todos SET title = $1, due = $2, place_id = $3, kind_id = $4,
-             repeat_every = $5, repeat_unit = $6, repeat_from = $7
+             repeat_every = $5, repeat_unit = $6, repeat_from = $7, event_id = $10
          WHERE id = $8 AND user_id = $9",
         title,
         due,
@@ -213,7 +215,8 @@ pub async fn update(
         repeat.map(|r| r.unit.column()),
         repeat.map(|r| r.from.column()),
         id,
-        owner.id()
+        owner.id(),
+        event
     )
     .execute(&mut *tx)
     .await?;
@@ -298,12 +301,12 @@ pub async fn toggle_done(pool: &Pool, owner: Owner, id: i64) -> Result<bool, Err
 
 // A repeating todo just ticked (its account's, checked by the caller): its
 // next copy (same title, place or kind, rule and series, at the next
-// date), with its sub-tasks again, unticked. Not for a sub-task, nor if the
+// date, for the same event), with its sub-tasks again, unticked. Not for a sub-task, nor if the
 // series already has an open copy (a second tick of the same one).
 async fn roll(conn: &mut PgConnection, owner: Owner, id: i64, today: Date) -> Result<(), Error> {
     let ticked = sqlx::query!(
         "SELECT title, due, place_id, kind_id, parent_id, position,
-                repeat_every, repeat_unit, repeat_from, series_id
+                repeat_every, repeat_unit, repeat_from, series_id, event_id
          FROM todos WHERE id = $1 AND user_id = $2",
         id,
         owner.id()
@@ -356,8 +359,8 @@ async fn roll(conn: &mut PgConnection, owner: Owner, id: i64, today: Date) -> Re
     .await?;
     let copy = sqlx::query_scalar!(
         "INSERT INTO todos (user_id, title, due, place_id, kind_id, position,
-                            repeat_every, repeat_unit, repeat_from, series_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id",
+                            repeat_every, repeat_unit, repeat_from, series_id, event_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id",
         owner.id(),
         ticked.title,
         next,
@@ -367,13 +370,14 @@ async fn roll(conn: &mut PgConnection, owner: Owner, id: i64, today: Date) -> Re
         rule.every,
         rule.unit.column(),
         rule.from.column(),
-        series
+        series,
+        ticked.event_id
     )
     .fetch_one(&mut *conn)
     .await?;
     sqlx::query!(
-        "INSERT INTO todos (user_id, title, place_id, kind_id, parent_id, position)
-         SELECT user_id, title, place_id, kind_id, $1, position FROM todos
+        "INSERT INTO todos (user_id, title, place_id, kind_id, parent_id, position, event_id)
+         SELECT user_id, title, place_id, kind_id, $1, position, event_id FROM todos
          WHERE parent_id = $2 AND user_id = $3",
         copy,
         id,
@@ -547,6 +551,19 @@ pub async fn at_place(pool: &Pool, owner: Owner, place: i64) -> Result<Vec<Todo>
          ORDER BY list_position, parent_id IS NOT NULL, position, id",
         owner.id(),
         place
+    )
+    .fetch_all(pool)
+    .await
+}
+
+// An event's todos, current, in list order: those for it, and sub-tasks
+// taking it from their todo (done ones too).
+pub async fn for_event(pool: &Pool, owner: Owner, event: i64) -> Result<Vec<Todo>, Error> {
+    select_todos!(
+        "WHERE user_id = $1 AND effective_event_id = $2 AND current
+         ORDER BY list_position, parent_id IS NOT NULL, position, id",
+        owner.id(),
+        event
     )
     .fetch_all(pool)
     .await

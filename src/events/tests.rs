@@ -247,3 +247,232 @@ async fn an_update_is_the_accounts_own() -> TestResult {
     );
     Ok(())
 }
+
+// A todo is for an event, picked on its edit page: its sub-tasks are too,
+// unless they pick their own; the event's page lists them, the list says
+// what it's for, and deleting the event clears just the link.
+#[tokio::test]
+async fn todos_are_for_an_event() -> TestResult {
+    let pool = database().await?;
+    let app = app_on(pool.clone()).await?;
+    app.clone()
+        .oneshot(post(
+            "/events",
+            &form("Ski trip", "2027-02-03", "", "", ""),
+            false,
+        )?)
+        .await?;
+    app.clone()
+        .oneshot(post(
+            "/events",
+            &form("Party", "2027-03-03", "", "", ""),
+            false,
+        )?)
+        .await?;
+    app.clone()
+        .oneshot(post("/todos", "title=Pack", false)?)
+        .await?;
+    app.clone()
+        .oneshot(post("/todos/1/subtasks", "title=Skis", false)?)
+        .await?;
+    app.clone()
+        .oneshot(post("/todos/1/subtasks", "title=Cake", false)?)
+        .await?;
+    let res = app
+        .clone()
+        .oneshot(post(
+            "/todos/1/edit",
+            "title=Pack&due=&place=&event=1",
+            false,
+        )?)
+        .await?;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    app.clone()
+        .oneshot(post(
+            "/todos/3/edit",
+            "title=Cake&due=&place=&event=2",
+            false,
+        )?)
+        .await?;
+
+    let page = body_string(app.clone().oneshot(get("/events/1")?).await?).await?;
+    let todos = page
+        .split(r#"<ul id="event-todos">"#)
+        .nth(1)
+        .unwrap_or_default();
+    assert!(
+        todos.contains(">Pack<") && todos.contains("Skis (Pack)"),
+        "{page}"
+    );
+    assert!(!todos.contains("Cake"), "a sub-task's own event: {page}");
+    let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+    assert!(
+        list.contains(r#"for <a href="/events/1">Ski trip</a>"#),
+        "{list}"
+    );
+    assert!(
+        list.contains(r#"aria-describedby="event-1""#),
+        "read with the checkbox: {list}"
+    );
+    let edit = body_string(app.clone().oneshot(get("/todos/1/edit")?).await?).await?;
+    assert!(
+        edit.contains(r#"<option value="1" selected>Ski trip (3 Feb"#),
+        "{edit}"
+    );
+    let sub = body_string(app.clone().oneshot(get("/todos/2/edit")?).await?).await?;
+    assert!(sub.contains(">Same as Pack (Ski trip)</option>"), "{sub}");
+    // Cake has its own event: "Same as" still names its todo's.
+    let cake = body_string(app.clone().oneshot(get("/todos/3/edit")?).await?).await?;
+    assert!(cake.contains(">Same as Pack (Ski trip)</option>"), "{cake}");
+    // Skis takes its todo's event, so says nothing of it on its row.
+    assert!(!list.contains(r#"id="event-2""#), "only its own: {list}");
+
+    app.clone()
+        .oneshot(post("/events/1/delete", "", false)?)
+        .await?;
+    assert_eq!(
+        count(&pool, "SELECT COUNT(*) FROM todos WHERE event_id IS NULL").await?,
+        2
+    );
+    assert_eq!(
+        count(&pool, "SELECT COUNT(*) FROM todos WHERE event_id = 2").await?,
+        1
+    );
+    Ok(())
+}
+
+// A repeating todo's next copy, and its sub-tasks', stay for the event.
+#[tokio::test]
+async fn a_repeating_todos_next_copy_keeps_its_event() -> TestResult {
+    let pool = database().await?;
+    let app = app_on(pool.clone()).await?;
+    let today = crate::dates::today();
+    app.clone()
+        .oneshot(post(
+            "/events",
+            &form("Ski trip", "2027-02-03", "", "", ""),
+            false,
+        )?)
+        .await?;
+    app.clone()
+        .oneshot(post("/todos", "title=Wax+skis", false)?)
+        .await?;
+    app.clone()
+        .oneshot(post("/todos/1/subtasks", "title=Buy+wax", false)?)
+        .await?;
+    app.clone()
+        .oneshot(post("/todos/1/subtasks", "title=Book+lesson", false)?)
+        .await?;
+    app.clone()
+        .oneshot(post(
+            "/events",
+            &form("Lessons", "2027-01-03", "", "", ""),
+            false,
+        )?)
+        .await?;
+    app.clone()
+        .oneshot(post(
+            "/todos/3/edit",
+            "title=Book+lesson&due=&place=&event=2",
+            false,
+        )?)
+        .await?;
+    let edit = format!(
+        "title=Wax+skis&due={today}&place=&repeat_from=due&repeat_every=1&repeat_unit=week&event=1"
+    );
+    app.clone()
+        .oneshot(post("/todos/1/edit", &edit, false)?)
+        .await?;
+    app.clone()
+        .oneshot(post("/todos/1/done", "done=on", true)?)
+        .await?;
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT COUNT(*) FROM todos WHERE parent_id IS NULL AND event_id = 1"
+        )
+        .await?,
+        2
+    );
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT COUNT(*) FROM todos WHERE title = 'Book lesson' AND event_id = 2"
+        )
+        .await?,
+        2,
+        "a sub-task's own event, copied"
+    );
+    // The sub-task's copy takes it from its todo.
+    let page = body_string(app.oneshot(get("/events/1")?).await?).await?;
+    assert_eq!(
+        page.matches("Buy wax (Wax skis)").count(),
+        1,
+        "the current copy's: {page}"
+    );
+    Ok(())
+}
+
+// A todo can't be for another account's event, nor one not in the list.
+#[tokio::test]
+async fn a_todo_is_only_for_its_own_accounts_events() -> TestResult {
+    let pool = database().await?;
+    let ada = app_on(pool.clone()).await?;
+    let bob = app_as(pool.clone(), None, "bob").await?;
+    ada.oneshot(post(
+        "/events",
+        &form("Party", "2027-02-03", "", "", ""),
+        false,
+    )?)
+    .await?;
+    bob.clone()
+        .oneshot(post("/todos", "title=Cake", false)?)
+        .await?;
+    for event in ["1", "x"] {
+        let res = bob
+            .clone()
+            .oneshot(post(
+                "/todos/1/edit",
+                &format!("title=Cake&due=&place=&event={event}"),
+                false,
+            )?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{event}");
+        let page = body_string(res).await?;
+        assert!(page.contains(r#"id="event-error""#), "{page}");
+    }
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT COUNT(*) FROM todos WHERE event_id IS NOT NULL"
+        )
+        .await?,
+        0
+    );
+    Ok(())
+}
+
+// The picker lists events as /events does: coming up first, then past,
+// latest first.
+#[tokio::test]
+async fn the_picker_lists_whats_coming_first() -> TestResult {
+    let pool = database().await?;
+    let app = app_on(pool).await?;
+    let year = crate::dates::today().year();
+    for (title, starts) in [
+        ("Older", format!("{}-05-01", year - 2)),
+        ("Soon", format!("{}-05-01", year + 1)),
+        ("Old", format!("{}-05-01", year - 1)),
+    ] {
+        app.clone()
+            .oneshot(post("/events", &form(title, &starts, "", "", ""), false)?)
+            .await?;
+    }
+    app.clone()
+        .oneshot(post("/todos", "title=Cake", false)?)
+        .await?;
+    let page = body_string(app.oneshot(get("/todos/1/edit")?).await?).await?;
+    let at = |title: &str| page.find(&format!(">{title} (")).unwrap_or(usize::MAX);
+    assert!(at("Soon") < at("Old") && at("Old") < at("Older"), "{page}");
+    Ok(())
+}

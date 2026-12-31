@@ -46,6 +46,11 @@ pub struct Todo {
     // while it's done, to go back to; and the day it was ticked.
     pub stage: String,
     pub done_on: Option<Date>,
+    // What it's for: its own event, the title of its effective one (its
+    // own, else its todo's, for a sub-task), and its todo's event's title.
+    pub event_id: Option<i64>,
+    pub event: Option<String>,
+    pub parent_event: Option<String>,
 }
 
 // Where a todo is: a place, a kind of place (any place of it), or neither.
@@ -100,6 +105,11 @@ impl Todo {
             .or_else(|| self.kind.as_ref().map(|kind| format!("at any {kind}")))
     }
 
+    // Its own event, id and title, if it has one.
+    pub fn own_event(&self) -> Option<(i64, &str)> {
+        self.event_id.zip(self.event.as_deref())
+    }
+
     // Its title, and a sub-task's parent's, for views that show it away
     // from its parent: "Milk (Pick up groceries)".
     pub fn label(&self) -> String {
@@ -128,6 +138,8 @@ pub struct Draft {
     pub repeat_unit: String,
     // The edit page's tags, "ski-trip budget".
     pub tags: String,
+    // The edit page's event, an event's id or empty for none.
+    pub event: String,
 }
 
 // A refused add or edit: which field, and why.

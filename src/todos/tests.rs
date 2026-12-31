@@ -1262,6 +1262,7 @@ async fn a_missing_place_is_a_foreign_key_violation() -> crate::testing::TestRes
         super::Where::Place(99),
         None,
         &[],
+        None,
     )
     .await
     else {

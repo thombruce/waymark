@@ -91,6 +91,24 @@ fn saved_draft(todo: &Todo) -> Draft {
         repeat_every: repeat.map_or_else(|| "1".to_owned(), |r| r.every.to_string()),
         repeat_unit: repeat.map_or("week", |r| r.unit.column()).to_owned(),
         tags: todo.tags().join(" "),
+        event: todo.event_id.map(|id| id.to_string()).unwrap_or_default(),
+    }
+}
+
+// The event picker's value: an event's id, or empty for none (a sub-task's
+// parent's); one that isn't in the list is refused.
+fn pick_event(value: &str, loaded: &Loaded) -> Result<Option<i64>, Refusal> {
+    match value.trim() {
+        "" => Ok(None),
+        value => value
+            .parse::<i64>()
+            .ok()
+            .filter(|id| loaded.events.iter().any(|(event, _)| event == id))
+            .map(Some)
+            .ok_or(Refusal {
+                field: "event",
+                message: "Pick an event from the list.",
+            }),
     }
 }
 
@@ -168,15 +186,16 @@ pub async fn save(
         Err(err) => return SECTION.unavailable(&content, &err),
     };
     let at = pick(&draft.place, &loaded);
+    let event = pick_event(&draft.event, &loaded);
     let tags = crate::tags::parse_list(&draft.tags).map_err(|message| Refusal {
         field: "tags",
         message,
     });
     let checked = todos::check(&draft).and_then(|(title, due)| {
         let repeat = repeat_rule(&draft, due, &loaded.todo)?;
-        Ok((title, due, at?, repeat, tags?))
+        Ok((title, due, at?, repeat, tags?, event?))
     });
-    let (title, due, at, repeat, tags) = match checked {
+    let (title, due, at, repeat, tags, event) = match checked {
         Ok(checked) => checked,
         Err(refusal) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
@@ -190,18 +209,18 @@ pub async fn save(
             );
         }
     };
-    match todos::update(&pool, owner, id, &title, due, at, repeat, &tags).await {
+    match todos::update(&pool, owner, id, &title, due, at, repeat, &tags, event).await {
         Ok(true) => Redirect::to(&back_to(&loaded.todo)).into_response(),
         Ok(false) => gone(&content),
-        // The place or kind was deleted after the check above: the foreign
-        // key refuses it, so say so as for any not in the lists (now read
-        // again).
+        // The place, kind or event was deleted after the check above: the
+        // foreign key refuses it, so say so as for any not in the lists (now
+        // read again: the event's gone from it, or else the place).
         Err(err) if err.is_foreign_key_violation() => match read(&pool, owner, id).await {
             Ok(Some(loaded)) => {
-                let refusal = Refusal {
+                let refusal = pick_event(&draft.event, &loaded).err().unwrap_or(Refusal {
                     field: "place",
                     message: "Pick a place from the list.",
-                };
+                });
                 let status = StatusCode::UNPROCESSABLE_ENTITY;
                 edit_page(
                     &content,
@@ -225,13 +244,14 @@ fn back_to(todo: &Todo) -> String {
         .map_or_else(|| "/todos".to_owned(), |p| format!("/todos?open={p}"))
 }
 
-// What the page shows: the todo, its sub-tasks, the places and kinds to
-// pick from, and the titles to suggest (`todos::suggestions`).
+// What the page shows: the todo, its sub-tasks, the places, kinds and
+// events to pick from, and the titles to suggest (`todos::suggestions`).
 struct Loaded {
     todo: Todo,
     subs: Vec<Todo>,
     places: Vec<Place>,
     kinds: Vec<Kind>,
+    events: Vec<(i64, String)>,
     titles: Vec<String>,
     // A repeating todo's series' done copies: when each was done.
     history: Vec<Option<Date>>,
@@ -246,6 +266,7 @@ async fn read(pool: &Pool, owner: Owner, id: i64) -> Result<Option<Loaded>, crat
         subs: todos::subtasks(pool, owner, id).await?,
         places: places::all(pool, owner).await?,
         kinds: kinds::all(pool, owner).await?,
+        events: crate::events::choices(pool, owner).await?,
         titles: todos::suggestions(pool, owner).await?,
         history: match todo.series_id {
             Some(series) => todos::history(pool, owner, series).await?,
@@ -279,6 +300,7 @@ fn edit_page(
         subs,
         places,
         kinds,
+        events,
         titles,
         history,
     } = loaded;
@@ -296,7 +318,7 @@ fn edit_page(
             p {
                 "A sub-task of "
                 a href=(format!("/todos/{parent_id}/edit")) { (parent) }
-                ". Leave its date or place empty for the parent's."
+                ". Leave its date, place or event empty for the parent's."
             }
         }
         form method="post" action=(format!("/todos/{id}/edit")) {
@@ -304,6 +326,7 @@ fn edit_page(
             (todos::fields("Todo", draft, problem, matches!(adding, SubForm::Idle)))
             (where_picker(todo, places, kinds, draft, problem))
             p { a href="/places" { "Add or change places" } }
+            (event_picker(todo, events, draft, problem))
             (tags_field(draft, problem))
             // A todo repeats (its sub-tasks come again with it).
             @if parent.is_none() { (repeat_fields(draft, problem, history)) }
@@ -398,6 +421,39 @@ fn where_picker(
                     }
                 }
             }
+    }
+}
+
+// The "For" picker: no event (for a sub-task, "Same as" its parent's), or
+// one of the account's events.
+fn event_picker(
+    todo: &Todo,
+    events: &[(i64, String)],
+    draft: &Draft,
+    problem: Option<Refusal>,
+) -> Markup {
+    let refused = problem.filter(|p| p.field == "event");
+    let chosen = draft.event.trim();
+    html! {
+        label for="event" { "For an event (optional)" }
+        select id="event" name="event"
+            autofocus[refused.is_some()]
+            aria-invalid=[refused.map(|_| "true")]
+            aria-describedby=[refused.map(|_| crate::form::error_id("event"))] {
+            option value="" {
+                @match &todo.parent {
+                    Some(parent) => {
+                        "Same as " (parent) " ("
+                        (todo.parent_event.as_deref().unwrap_or("no event")) ")"
+                    },
+                    None => "No event",
+                }
+            }
+            @for (id, title) in events {
+                option value=(id) selected[chosen == id.to_string()] { (title) }
+            }
+        }
+        p { a href="/events" { "Add or change events" } }
     }
 }
 
