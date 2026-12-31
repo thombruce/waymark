@@ -33,25 +33,23 @@ pub async fn text(ctx: ScreenContext<Pool>) -> Result<Text<'static>, crate::db::
         lines.push(Line::from("Nothing to do."));
     }
     let today = dates::today();
-    for todo in todos.iter().filter(|t| t.parent_id.is_none()) {
+    // In list order, depth first: each todo, then its sub-tasks, theirs.
+    for todo in &todos {
         let subs: Vec<&Todo> = todos
             .iter()
             .filter(|t| t.parent_id == Some(todo.id))
             .collect();
         lines.push(line(todo, &subs, today));
-        for sub in subs {
-            lines.push(line(sub, &[], today));
-        }
     }
     Ok(Text::from(lines))
 }
 
-// One todo's line: a sub-task's indented, a todo with sub-tasks saying how
-// many are done.
+// One todo's line: indented two spaces a level, one with sub-tasks saying
+// how many are done.
 fn line(todo: &Todo, subs: &[&Todo], today: Date) -> Line<'static> {
     let dim = Style::default().add_modifier(Modifier::DIM);
     let mark = if todo.done { "☑" } else { "☐" };
-    let indent = if todo.parent_id.is_some() { "    " } else { "" };
+    let indent = "  ".repeat(usize::try_from(todo.depth).unwrap_or(0));
     let mut line = format!("{indent}#{} {mark} {}", todo.id, todo.title);
     if todo.in_progress() {
         line.push_str(" · in progress");
@@ -133,7 +131,8 @@ pub async fn subtask(ctx: ScreenContext<Pool>, input: String) -> Result<Outcome,
             Ok(Outcome::Done)
         }
         Ok(id) => Ok(Outcome::Rejected(format!(
-            "#{id} is a sub-task: add to its todo instead."
+            "#{id} is as deep as sub-tasks go ({} levels).",
+            todos::MAX_DEPTH
         ))),
         Err(rejected) => Ok(rejected),
     }
@@ -482,19 +481,40 @@ mod tests {
             lines(&pool).await?,
             [
                 "#1 ☐ Groceries · 1 of 2 done",
-                "    #2 ☑ Milk",
-                "    #3 ☐ Bread"
+                "  #2 ☑ Milk",
+                "  #3 ☐ Bread"
             ]
         );
-        // One level; a title is needed.
-        assert!(matches!(
-            subtask(
+        // Under a sub-task, and so on to `MAX_DEPTH` levels, each indented a
+        // level more; then refused. A title is needed.
+        for (parent, title) in [(3, "Rye"), (4, "Sourdough"), (5, "Starter")] {
+            let added = subtask(
                 crate::testing::ssh(&pool, Some("ada")).await?,
-                "2 Oat".to_owned()
+                format!("{parent} {title}"),
             )
-            .await?,
-            Outcome::Rejected(_)
-        ));
+            .await?;
+            assert!(matches!(added, Outcome::Done), "{title}");
+        }
+        assert_eq!(
+            lines(&pool).await?,
+            [
+                "#1 ☐ Groceries · 1 of 2 done",
+                "  #2 ☑ Milk",
+                "  #3 ☐ Bread · 0 of 1 done",
+                "    #4 ☐ Rye · 0 of 1 done",
+                "      #5 ☐ Sourdough · 0 of 1 done",
+                "        #6 ☐ Starter"
+            ]
+        );
+        let Outcome::Rejected(deepest) = subtask(
+            crate::testing::ssh(&pool, Some("ada")).await?,
+            "6 Flour".to_owned(),
+        )
+        .await?
+        else {
+            return Err("added past the deepest level".into());
+        };
+        assert_eq!(deepest, "#6 is as deep as sub-tasks go (5 levels).");
         assert!(matches!(
             subtask(
                 crate::testing::ssh(&pool, Some("ada")).await?,

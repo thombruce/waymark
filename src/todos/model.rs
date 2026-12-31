@@ -11,10 +11,8 @@ use crate::todos::repeat::Repeat;
 pub(super) const MAX_TITLE: usize = 200;
 
 // How deep sub-tasks go, in levels, the top one counted: validation, not
-// the schema (`parent_id` and `todo_rows` go on), so raise it freely. Two
-// (sub-tasks, none of their own) until the list, the edit page and SSH
-// show deeper levels; then five.
-pub const MAX_DEPTH: i32 = 2;
+// the schema (`parent_id` and `todo_rows` go on), so raise it freely.
+pub const MAX_DEPTH: i32 = 5;
 
 pub struct Todo {
     pub id: i64,
@@ -57,6 +55,8 @@ pub struct Todo {
     pub event_id: Option<i64>,
     pub event: Option<String>,
     pub parent_event: Option<String>,
+    // How deep it is: 0 at the top, a sub-task 1, its sub-task 2.
+    pub depth: i32,
 }
 
 // Where a todo is: a place, a kind of place (any place of it), or neither.
@@ -68,6 +68,11 @@ pub enum Where {
 }
 
 impl Todo {
+    // Whether it can have sub-tasks of its own (`MAX_DEPTH`).
+    pub const fn takes_subtasks(&self) -> bool {
+        self.depth < MAX_DEPTH - 1
+    }
+
     // In progress: open, at the board's "doing" stage.
     pub fn in_progress(&self) -> bool {
         !self.done && self.stage == "doing"

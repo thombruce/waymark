@@ -520,19 +520,37 @@ async fn todos_have_sub_tasks_one_level_deep() -> TestResult {
 }
 
 #[tokio::test]
-async fn sub_tasks_go_one_level_and_edit_with_their_parent() -> TestResult {
+async fn sub_tasks_drill_down_and_edit_with_their_parent() -> TestResult {
     let app = groceries().await?;
-    // One level: a sub-task can't have sub-tasks; a blank title is refused.
+    // A sub-task's own, added on its edit page: the list goes one level
+    // down from a todo, the deeper one counted on its parent's row, a link
+    // to that one's edit page, which lists it.
     let res = app
         .clone()
-        .oneshot(post("/todos/2/subtasks", "title=Oat", true)?)
+        .oneshot(post("/todos/2/subtasks", "title=Oat&back=edit", false)?)
         .await?;
-    assert!(
-        body_string(res)
-            .await?
-            .starts_with(r#"<section id="todos">"#)
+    assert_eq!(
+        res.headers().get(LOCATION).map(HeaderValue::as_bytes),
+        Some(&b"/todos/2/edit?adding=1"[..])
     );
-    assert_eq!(titles(&app).await?.len(), 4);
+    assert_eq!(titles(&app).await?.len(), 4, "not a row of the list");
+    let list = body_string(app.clone().oneshot(get("/todos?open=1")?).await?).await?;
+    assert!(
+        list.contains(r#"<a href="/todos/2/edit" data-subcount aria-label="Sub-tasks of Milk: 0 of 1 done">0 of 1 done</a>"#),
+        "{list}"
+    );
+    let res = app
+        .clone()
+        .oneshot(post("/todos/5/edit", "title=Oat&due=&place=", false)?)
+        .await?;
+    assert_eq!(
+        res.headers().get(LOCATION).map(HeaderValue::as_bytes),
+        Some(&b"/todos/2/edit"[..]),
+        "a deeper one returns to its parent's page"
+    );
+    app.clone()
+        .oneshot(post("/todos/5/delete", "", false)?)
+        .await?;
     let res = app
         .clone()
         .oneshot(post("/todos/1/subtasks", "title=+", true)?)
@@ -563,7 +581,10 @@ async fn sub_tasks_go_one_level_and_edit_with_their_parent() -> TestResult {
         page.contains(r#"<option value="">Same as Pick up groceries (no place)</option>"#),
         "{page}"
     );
-    assert!(!page.contains("subtasks-heading"), "{page}");
+    assert!(
+        page.contains("subtasks-heading"),
+        "a sub-task's own: {page}"
+    );
     let res = app
         .clone()
         .oneshot(post("/todos/2/edit", "title=Oat+milk&due=&place=", false)?)
@@ -1528,13 +1549,15 @@ async fn sub_tasks_nest_to_any_depth() -> TestResult {
         ["Top", "Mid", "Low", "Lower"],
         "a view's tags reach every level"
     );
-    // Adding stops at the cap: under a top-level todo, not under Mid.
+    // Adding stops at the cap: under Lower (a fifth level), not under that.
+    let lowest = super::insert_subtask(&pool, ada, 4, "Lowest")
+        .await?
+        .ok_or("Lowest")?;
     assert!(
-        super::insert_subtask(&pool, ada, 1, "Bread")
+        super::insert_subtask(&pool, ada, lowest, "Oat")
             .await?
-            .is_some()
+            .is_none()
     );
-    assert!(super::insert_subtask(&pool, ada, 2, "Oat").await?.is_none());
 
     Ok(())
 }
@@ -1600,5 +1623,34 @@ async fn a_repeating_todos_whole_subtree_comes_again() -> TestResult {
         .await?,
         2
     );
+    Ok(())
+}
+
+// A checklist (a tag's page) nests every level under its parent; the
+// deepest level's edit page says it can't have sub-tasks, and lists none.
+#[tokio::test]
+async fn checklists_nest_every_level() -> TestResult {
+    let pool = nested().await?;
+    let lowest = super::insert_subtask(&pool, crate::testing::ADA, 4, "Lowest")
+        .await?
+        .ok_or("Lowest")?;
+    let app = app_on(pool).await?;
+    let page = body_string(app.clone().oneshot(get("/tags/shop")?).await?).await?;
+    let here = page
+        .split(r#"<section id="here""#)
+        .nth(1)
+        .unwrap_or_default();
+    assert_eq!(here.matches("<ul>").count(), 5, "a list a level: {here}");
+    assert!(
+        here.contains(">Lowest</label>"),
+        "under its parent, unlabelled: {here}"
+    );
+    let page = body_string(app.oneshot(get(&format!("/todos/{lowest}/edit"))?).await?).await?;
+    assert!(
+        page.contains("Sub-tasks go 5 levels deep, so this one can&#39;t have its own.")
+            || page.contains("Sub-tasks go 5 levels deep, so this one can't have its own."),
+        "{page}"
+    );
+    assert!(!page.contains("subtasks-heading"), "{page}");
     Ok(())
 }

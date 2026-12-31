@@ -12,10 +12,10 @@ use maud::html;
 use serde::Deserialize;
 use sherwood::{Htmx, Retarget, SiteContent, page};
 
-use super::html::{Focus, item, list, suggestions_list};
+use super::html::{Focus, item, list, suggestions_list, tree};
 use super::model::{Direction, Draft, Open, Refusal, Todo, check};
 use super::store::{
-    find, insert_subtask_tagged, insert_tagged, next_copy, remove, set_done, set_order, subtasks,
+    find, insert_subtask_tagged, insert_tagged, next_copy, remove, set_done, set_order,
     suggestions, swap_with_neighbour, todos,
 };
 use crate::dates;
@@ -327,19 +327,19 @@ async fn item_fragment(
         Open::Refused { .. } => StatusCode::UNPROCESSABLE_ENTITY,
         _ => StatusCode::OK,
     };
+    // Its sub-tasks, and theirs (counted on their rows): the list's todos.
     let read = async {
         let todo = find(pool, owner, id).await?;
         Ok::<_, crate::db::Error>((
             todo,
-            subtasks(pool, owner, id).await?,
+            todos(pool, owner).await?,
             suggestions(pool, owner).await?,
         ))
     };
     match read.await {
-        Ok((Some(todo), subs, titles)) => {
-            let subs: Vec<&Todo> = subs.iter().collect();
+        Ok((Some(todo), all, titles)) => {
             let markup = html! {
-                (item(&todo, &subs, open, false, content, dates::today()))
+                (item(&todo, &tree(&all), open, false, content, dates::today()))
                 // Out of band: a sub-task just added is suggested next time.
                 (suggestions_list(&titles, true))
             };
@@ -416,7 +416,11 @@ pub async fn add_subtask(
     };
     match insert_subtask_tagged(&pool, owner, id, &title, &tags).await {
         Err(err) => unavailable(&hx, &content, "adding a sub-task", &err),
-        // Gone, or itself a sub-task: nothing to add to; the list as it is.
+        // Gone, history, or as deep as sub-tasks go: nothing to add to; the
+        // page it came from as it is.
+        Ok(None) if draft.back == "edit" => {
+            Redirect::to(&format!("/todos/{id}/edit")).into_response()
+        }
         Ok(None) if hx.fragment() => {
             let draft = Draft::default();
             list_fragment(&pool, owner, &content, StatusCode::OK, &draft, None, false).await
