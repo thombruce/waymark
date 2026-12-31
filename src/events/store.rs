@@ -44,22 +44,37 @@ pub async fn choices(pool: &Pool, owner: Owner) -> Result<Vec<(i64, String)>, Er
 }
 
 // The account's events on each day from `first` to `last`: id and title,
-// by start, then id (the calendar's).
+// by when that occurrence started (a span under way first), then id (the
+// calendar's). ponytail: every event read and worked out in Rust for each
+// month (about 15µs one, debug); filter in SQL (`starts <= last`, and
+// one-offs ended before `first`) if accounts hold thousands.
 pub async fn on_days(
     pool: &Pool,
     owner: Owner,
     first: Date,
     last: Date,
 ) -> Result<BTreeMap<Date, Vec<(i64, String)>>, Error> {
-    let mut days: BTreeMap<Date, Vec<(i64, String)>> = BTreeMap::new();
+    let mut days: BTreeMap<Date, Vec<(Date, i64, String)>> = BTreeMap::new();
     for event in all(pool, owner).await? {
-        for day in event.days(first, last) {
+        for (day, occurrence) in event.days(first, last) {
             days.entry(day)
                 .or_default()
-                .push((event.id, event.title.clone()));
+                .push((occurrence, event.id, event.title.clone()));
         }
     }
-    Ok(days)
+    Ok(days
+        .into_iter()
+        .map(|(day, mut events)| {
+            events.sort();
+            (
+                day,
+                events
+                    .into_iter()
+                    .map(|(_, id, title)| (id, title))
+                    .collect(),
+            )
+        })
+        .collect())
 }
 
 pub(super) async fn find(pool: &Pool, owner: Owner, id: i64) -> Result<Option<Event>, Error> {
