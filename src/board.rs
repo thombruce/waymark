@@ -135,6 +135,12 @@ pub async fn move_to(
         Ok(_) => None,
         Err(err) => return failed(&err),
     };
+    // Its title, for saying so: from before the move, as a repeating todo
+    // ticked is history after it, and off the board.
+    let title = card
+        .as_ref()
+        .map(|todo| todo.title.clone())
+        .unwrap_or_default();
     let moved = match (card, to) {
         (None, _) => Ok(false),
         // Ticking: history is left alone (and doesn't roll), so ask first.
@@ -156,14 +162,12 @@ pub async fn move_to(
     }
     match todos::todos(&pool, owner).await {
         Ok(list) => {
-            let title = list
-                .iter()
-                .find(|todo| todo.id == id)
-                .map_or("It", |todo| todo.title.as_str());
             let said = format!("Moved {title} to {}.", to.name());
+            // Its contents swapped, not the element: a live region replaced
+            // whole often goes unannounced.
             Html(html! {
-                (board(&list, &content, dates::today(), Some(id)))
-                p #board-status role="status" hx-swap-oob="true" { (said) }
+                (board(&list, &content, dates::today(), Some((id, to))))
+                p #board-status hx-swap-oob="innerHTML" { (said) }
             })
             .into_response()
         }
@@ -173,25 +177,40 @@ pub async fn move_to(
 
 // The columns: each top-level todo as a card in its own, with its sub-tasks
 // counted. Done shows those ticked in the last week. `moved`: the card a
-// move just moved, focused, so a keyboard carries on from it.
+// move just moved and its column, the card focused so a keyboard carries on
+// from it; or, if it's no longer on the board (a repeating todo ticked, now
+// history), the column's heading.
 // ponytail: every current todo is read and the week's done picked in Rust;
 // a `done_on` filter in the query, if the list grows long.
-fn board(list: &[Todo], content: &SiteContent, today: Date, moved: Option<i64>) -> Markup {
+fn board(
+    list: &[Todo],
+    content: &SiteContent,
+    today: Date,
+    moved: Option<(i64, Column)>,
+) -> Markup {
     let recent = today.checked_sub(DONE_FOR).unwrap_or(today);
     let shown = |todo: &&Todo| {
         todo.parent_id.is_none() && (!todo.done || todo.done_on.is_some_and(|on| on > recent))
     };
     let cards: Vec<&Todo> = list.iter().filter(shown).collect();
+    let focus_card = moved
+        .map(|(id, _)| id)
+        .filter(|id| cards.iter().any(|t| t.id == *id));
+    let focus_column = moved
+        .filter(|_| focus_card.is_none())
+        .map(|(_, column)| column);
     html! {
         div #board .wide {
             @for column in Column::ALL {
                 @let here: Vec<&&Todo> = cards.iter().filter(|todo| Column::of(todo) == column).collect();
                 section aria-labelledby=(format!("column-{}", column.key())) {
-                    h2 id=(format!("column-{}", column.key())) { (column.name()) }
+                    @let focused = focus_column == Some(column);
+                    h2 id=(format!("column-{}", column.key()))
+                        tabindex=[focused.then_some("-1")] autofocus[focused] { (column.name()) }
                     ul data-column=(column.key())
                         data-sortable=(content.asset_href("vendor/sortable.esm.js")) {
                         @for todo in &here {
-                            (card(todo, list, column, today, moved == Some(todo.id)))
+                            (card(todo, list, column, today, focus_card == Some(todo.id)))
                         }
                     }
                     @if here.is_empty() {
@@ -323,7 +342,7 @@ mod tests {
         );
         assert!(
             fragment.contains(
-                r#"<p id="board-status" role="status" hx-swap-oob="true">Moved Milk to Done.</p>"#
+                r#"<p id="board-status" hx-swap-oob="innerHTML">Moved Milk to Done.</p>"#
             ),
             "{fragment}"
         );
@@ -387,9 +406,18 @@ mod tests {
         app.clone()
             .oneshot(post("/board/1/move", "to=doing", false)?)
             .await?;
-        app.clone()
-            .oneshot(post("/board/1/move", "to=done", false)?)
+        // With htmx: said by its title, and the Done heading focused, as
+        // the ticked copy (history) has left the board.
+        let res = app
+            .clone()
+            .oneshot(post("/board/1/move", "to=done", true)?)
             .await?;
+        let fragment = body_string(res).await?;
+        assert!(fragment.contains(">Moved Bins to Done.</p>"), "{fragment}");
+        assert!(
+            fragment.contains(r#"<h2 id="column-done" tabindex="-1" autofocus>"#),
+            "{fragment}"
+        );
         let page = body_string(app.clone().oneshot(get("/board")?).await?).await?;
         assert_eq!(column_of(&page, 1), None, "history: {page}");
         assert_eq!(
@@ -448,7 +476,13 @@ mod tests {
         // 1 is history (2, its next copy, is open); 3 is 2's sub-task.
         let todos = "SELECT COUNT(*) FROM todos";
         assert_eq!(count(&pool, todos).await?, 3);
-        for (id, to) in [(1, "done"), (1, "doing"), (3, "doing"), (99, "done")] {
+        for (id, to) in [
+            (1, "done"),
+            (1, "doing"),
+            (3, "doing"),
+            (3, "done"),
+            (99, "done"),
+        ] {
             let res = app
                 .clone()
                 .oneshot(post(
