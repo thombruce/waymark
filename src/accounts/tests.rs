@@ -46,6 +46,9 @@ async fn signed_out_pages_go_to_the_login() -> TestResult {
         "/views",
         "/views/1",
         "/views/1/edit",
+        "/events",
+        "/events/1",
+        "/events/1/edit",
         "/board",
         "/keys",
     ] {
@@ -129,6 +132,9 @@ async fn signed_out_posts_go_to_the_login() -> TestResult {
         "/views/1/delete",
         "/tags/shop",
         "/tags/shop/tick",
+        "/events",
+        "/events/1/edit",
+        "/events/1/delete",
         "/board/1/move",
         "/keys/code",
         "/keys/1/delete",
@@ -169,6 +175,10 @@ async fn ada_and_bob() -> Result<(Pool, Router, Router), BoxError> {
             format!("title=Milk&due={today}&place=place%3A1&tags=shop"),
         ),
         ("/views", "name=Shop&tags=shop&due=any&done=sink".to_owned()),
+        (
+            "/events",
+            format!("title=Ski+trip&starts={today}&ends=&repeat_unit=&repeat_every=1&place=1"),
+        ),
     ] {
         let res = ada.clone().oneshot(post(uri, &form, false)?).await?;
         assert_eq!(res.status(), StatusCode::SEE_OTHER, "{uri}");
@@ -181,7 +191,8 @@ async fn ada_and_bob() -> Result<(Pool, Router, Router), BoxError> {
 }
 
 // What of ada's might show: none of it may, to bob.
-const HERS: [&str; 7] = [
+const HERS: [&str; 8] = [
+    "Ski trip",
     "Milk",
     "Oat",
     "Rye",
@@ -202,6 +213,7 @@ async fn another_accounts_data_is_out_of_sight() -> TestResult {
         ("/board", "Milk"),
         ("/places", "Tesco"),
         ("/views", "Shop"),
+        ("/events", "Ski trip"),
         ("/calendar", "Milk"),
         ("/map", "Milk"),
         ("/places/1", "Milk"),
@@ -224,6 +236,8 @@ async fn another_accounts_data_is_out_of_sight() -> TestResult {
         "/kinds/1/edit",
         "/views/1",
         "/views/1/edit",
+        "/events/1",
+        "/events/1/edit",
         "/tags/shop",
     ] {
         let res = bob.clone().oneshot(get(uri)?).await?;
@@ -258,6 +272,11 @@ async fn another_accounts_data_is_out_of_reach() -> TestResult {
         ("/views/1/edit", "name=Bob%27s&tags=&due=any&done=sink"),
         ("/views/1/tick", "todo=1&done=on"),
         ("/views/1/delete", ""),
+        (
+            "/events/1/edit",
+            "title=Bob%27s&starts=2027-01-01&repeat_every=1",
+        ),
+        ("/events/1/delete", ""),
         ("/tags/shop", "title=Bob%27s"),
         ("/tags/shop/tick", "todo=1&done=on"),
     ] {

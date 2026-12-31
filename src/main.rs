@@ -22,6 +22,7 @@ mod calendar;
 mod checklist;
 mod dates;
 mod db;
+mod events;
 mod form;
 mod map;
 mod pages;
@@ -84,6 +85,13 @@ fn site(
         )
         .route("/kinds/{id}/delete", signed_in(post(places::kinds::delete)))
         .route("/todos/order", signed_in(post(todos::order)))
+        .route("/events", signed_in(get(events::show).post(events::add)))
+        .route("/events/{id}", signed_in(get(events::here)))
+        .route(
+            "/events/{id}/edit",
+            signed_in(get(events::edit).post(events::save)),
+        )
+        .route("/events/{id}/delete", signed_in(post(events::delete)))
         .route("/board", signed_in(get(board::show)))
         .route("/board/{id}/move", signed_in(post(board::move_to)))
         .route(
@@ -97,10 +105,11 @@ fn site(
         .route("/todos/{id}/down", signed_in(post(todos::move_down)))
         .nav("/todos", "Todos", 2)
         .nav("/calendar", "Calendar", 3)
-        .nav("/places", "Places", 4)
-        .nav("/map", "Map", 5)
-        .nav("/views", "Views", 6)
-        .nav("/board", "Board", 7);
+        .nav("/events", "Events", 4)
+        .nav("/places", "Places", 5)
+        .nav("/map", "Map", 6)
+        .nav("/views", "Views", 7)
+        .nav("/board", "Board", 8);
     terminal(site)
         .assets(&ASSETS)
         .stylesheet("waymark.css")

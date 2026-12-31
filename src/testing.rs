@@ -392,6 +392,7 @@ pub async fn snapshot(pool: &Pool, user: i64) -> Result<String, BoxError> {
         "kinds",
         "tags",
         "views",
+        "events",
         "place_kinds",
         "todo_tags",
         "view_tags",
