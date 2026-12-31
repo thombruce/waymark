@@ -476,3 +476,102 @@ async fn the_picker_lists_whats_coming_first() -> TestResult {
     assert!(at("Soon") < at("Old") && at("Old") < at("Older"), "{page}");
     Ok(())
 }
+
+// The calendar shows each day an event's on, repeats worked out, in the
+// grid and the agenda, linking to its page; before the day's todos.
+#[tokio::test]
+async fn the_calendar_shows_events_on_their_days() -> TestResult {
+    let pool = database().await?;
+    let app = app_on(pool).await?;
+    let year = crate::dates::today().year() + 1;
+    for (title, starts, ends, unit) in [
+        (
+            "Birthday",
+            format!("{}-02-14", year - 40),
+            String::new(),
+            "year",
+        ),
+        (
+            "Ski trip",
+            format!("{year}-02-26"),
+            format!("{year}-03-02"),
+            "",
+        ),
+        (
+            "Next year",
+            format!("{}-02-01", year + 1),
+            String::new(),
+            "",
+        ),
+    ] {
+        app.clone()
+            .oneshot(post(
+                "/events",
+                &form(title, &starts, &ends, unit, ""),
+                false,
+            )?)
+            .await?;
+    }
+    app.clone()
+        .oneshot(post(
+            "/todos",
+            &format!("title=Wrap+present&due={year}-02-14"),
+            false,
+        )?)
+        .await?;
+    let page = body_string(
+        app.clone()
+            .oneshot(get(&format!("/calendar?month={year}-02"))?)
+            .await?,
+    )
+    .await?;
+    let agenda = page
+        .split(r#"<section id="agenda""#)
+        .nth(1)
+        .unwrap_or_default();
+    let day = |d: u8| {
+        let at = format!(r#"<time datetime="{year}-02-{d:02}""#);
+        agenda
+            .split(&at)
+            .nth(1)
+            .and_then(|rest| rest.split("</li></ul></li>").next())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let valentines = day(14);
+    assert!(
+        valentines.contains(r#"<a href="/events/1">Birthday</a>"#),
+        "{agenda}"
+    );
+    let (event, todo) = (valentines.find("Birthday"), valentines.find("Wrap present"));
+    assert!(
+        event.is_some() && event < todo,
+        "events first: {valentines}"
+    );
+    for d in [26, 27, 28] {
+        assert!(day(d).contains("Ski trip"), "{d}: {agenda}");
+    }
+    assert!(!agenda.contains("Next year"), "{agenda}");
+    let grid = page
+        .split(r#"<section id="agenda""#)
+        .next()
+        .unwrap_or_default();
+    assert_eq!(
+        grid.matches(r#"<a href="/events/2" title="Ski trip">"#)
+            .count(),
+        usize::from(time::Month::February.length(year) - 25),
+        "the 26th to the month's end: {grid}"
+    );
+    // March has the trip's last two days.
+    let march = body_string(
+        app.oneshot(get(&format!("/calendar?month={year}-03"))?)
+            .await?,
+    )
+    .await?;
+    let grid = march
+        .split(r#"<section id="agenda""#)
+        .next()
+        .unwrap_or_default();
+    assert_eq!(grid.matches("/events/2").count(), 2, "{grid}");
+    Ok(())
+}

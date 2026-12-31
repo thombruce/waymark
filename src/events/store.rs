@@ -2,6 +2,9 @@
 use super::model::{Checked, Event};
 use crate::accounts::Owner;
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
+
+use time::Date;
 
 use crate::dates;
 use crate::db::{self, Error, Pool};
@@ -38,6 +41,25 @@ pub async fn choices(pool: &Pool, owner: Owner) -> Result<Vec<(i64, String)>, Er
             (event.id, format!("{} ({when})", event.title))
         })
         .collect())
+}
+
+// The account's events on each day from `first` to `last`: id and title,
+// by start, then id (the calendar's).
+pub async fn on_days(
+    pool: &Pool,
+    owner: Owner,
+    first: Date,
+    last: Date,
+) -> Result<BTreeMap<Date, Vec<(i64, String)>>, Error> {
+    let mut days: BTreeMap<Date, Vec<(i64, String)>> = BTreeMap::new();
+    for event in all(pool, owner).await? {
+        for day in event.days(first, last) {
+            days.entry(day)
+                .or_default()
+                .push((event.id, event.title.clone()));
+        }
+    }
+    Ok(days)
 }
 
 pub(super) async fn find(pool: &Pool, owner: Owner, id: i64) -> Result<Option<Event>, Error> {
