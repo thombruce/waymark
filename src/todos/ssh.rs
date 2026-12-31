@@ -53,6 +53,9 @@ fn line(todo: &Todo, subs: &[&Todo], today: Date) -> Line<'static> {
     let mark = if todo.done { "☑" } else { "☐" };
     let indent = if todo.parent_id.is_some() { "    " } else { "" };
     let mut line = format!("{indent}#{} {mark} {}", todo.id, todo.title);
+    if todo.in_progress() {
+        line.push_str(" · in progress");
+    }
     if let Some(at) = todo.at() {
         line.push_str(" · ");
         line.push_str(&at);

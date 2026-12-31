@@ -97,13 +97,14 @@ main > form {
    first keeps the checkbox, title and controls; the open sub-tasks follow
    (order 2). Indented to the title. */
 @media (width < 36rem) {
-  #todos li:has(> details, > [data-place], > [data-due], > [data-repeat], > [data-tags])::before {
+  #todos li:has(> details, > [data-stage], > [data-place], > [data-due], > [data-repeat], > [data-tags])::before {
     content: "";
     order: 1;
     flex-basis: 100%;
   }
 
   #todos li > details > summary,
+  #todos li > [data-stage],
   #todos li > [data-place],
   #todos li > [data-due],
   #todos li > [data-repeat],
@@ -112,11 +113,12 @@ main > form {
   }
 
   /* Whichever comes first: place, else date, else the count. */
+  #todos li > label + [data-stage],
   #todos li > label + [data-place],
   #todos li > label + [data-due],
   #todos li > label + [data-repeat],
   #todos li > label + [data-tags],
-  #todos li:not(:has(> [data-place], > [data-due], > [data-repeat], > [data-tags])) > details > summary {
+  #todos li:not(:has(> [data-stage], > [data-place], > [data-due], > [data-repeat], > [data-tags])) > details > summary {
     margin-left: var(--gutter-lg);
   }
 
@@ -370,4 +372,55 @@ form[action$="/edit"] > button + a {
 /* Drizzle indents a nested checklist already. */
 #here li > ul {
   flex-basis: 100%;
+}
+
+/* The board: its columns side by side, as wide as the page allows (broken
+   out of the reading column, as the calendar's grid is), stacking on
+   phones; each card a box, its title, details and move buttons wrapping. */
+#board {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: var(--gutter-md);
+}
+
+#board ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  /* Room to drop a card into an empty column. */
+  min-height: 3rem;
+}
+
+#board li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--gutter-xs);
+  margin: 0 0 var(--gutter-sm);
+  padding: var(--gutter-sm) var(--gutter-md);
+  background: var(--color-surface);
+  border: var(--border-width-thin) var(--border-style) var(--color-border);
+  border-radius: var(--radius);
+}
+
+#board li > a {
+  flex-basis: 100%;
+}
+
+#board li > [data-place],
+#board li > [data-due],
+#board li > [data-subtasks],
+#board [data-empty] {
+  font-size: var(--font-size-sm);
+  color: var(--color-muted);
+}
+
+/* Quiet link-style buttons, small: the card is the thing, and the space
+   around them is where it's grabbed to drag. */
+#board li > form {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gutter-sm);
+  font-size: var(--font-size-sm);
 }

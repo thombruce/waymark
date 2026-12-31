@@ -32,7 +32,8 @@ macro_rules! select_todos {
                    effective_due AS "effective_due?", effective_place_id AS "effective_place_id?",
                    parent_place AS "parent_place?", parent_kind AS "parent_kind?",
                    repeat_every AS "repeat_every?", repeat_unit AS "repeat_unit?",
-                   repeat_from AS "repeat_from?", series_id AS "series_id?", tags AS "tags?"
+                   repeat_from AS "repeat_from?", series_id AS "series_id?", tags AS "tags?",
+                   stage AS "stage!", done_on AS "done_on?"
                FROM todo_rows "# + $rest
             $(, $arg)*
         )
@@ -618,6 +619,24 @@ pub async fn todos(pool: &Pool, owner: Owner) -> Result<Vec<Todo>, Error> {
     )
     .fetch_all(pool)
     .await
+}
+
+// Moves a todo to a stage before done ("todo" or "doing"); false if it's
+// gone, another account's, or history (which stays as it was). Its done is
+// left alone: the board unticks first (`set_done`) to move a done one back.
+pub async fn set_stage(pool: &Pool, owner: Owner, id: i64, stage: &str) -> Result<bool, Error> {
+    let mut tx = pool.begin().await?;
+    db::write_lock(&mut tx, owner).await?;
+    let moved = sqlx::query!(
+        "UPDATE todos AS t SET stage = $1 WHERE t.id = $2 AND t.user_id = $3 AND NOT is_history(t)",
+        stage,
+        id,
+        owner.id()
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(moved.rows_affected() > 0)
 }
 
 // Whether this todo exists, is this account's, and isn't a repeating
