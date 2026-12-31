@@ -1,5 +1,7 @@
 // Tags (`+ski-trip`): names and `+tags` in titles (`model`), the store,
 // and each tag's page.
+use crate::db::Pool;
+
 mod model;
 mod store;
 mod web;
@@ -11,7 +13,7 @@ pub use model::*;
 pub use store::*;
 
 // Each tag's page (reached from its `+tag` links; no nav entry).
-pub fn mount(site: sherwood::Site<crate::db::Pool>) -> sherwood::Site<crate::db::Pool> {
+pub fn mount(site: sherwood::Site<Pool>) -> sherwood::Site<Pool> {
     use axum::routing::{get, post};
     use sherwood::accounts::signed_in;
     site.route(

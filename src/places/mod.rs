@@ -1,6 +1,8 @@
 // Named places (and their kinds, `kinds`): the list at /places, each
 // place's page and its checklist, editing, and locating an address
 // (`geocode`).
+use crate::db::Pool;
+
 mod html;
 mod model;
 mod store;
@@ -16,7 +18,7 @@ pub use model::*;
 pub use store::*;
 
 // Places' routes (and their kinds'), and the nav entry.
-pub fn mount(site: sherwood::Site<crate::db::Pool>) -> sherwood::Site<crate::db::Pool> {
+pub fn mount(site: sherwood::Site<Pool>) -> sherwood::Site<Pool> {
     use axum::routing::{get, post};
     use sherwood::accounts::signed_in;
     site.route("/places", signed_in(get(web::show).post(web::add)))

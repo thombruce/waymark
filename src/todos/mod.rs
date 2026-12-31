@@ -1,6 +1,8 @@
 // The todo list and everything a todo is: its model (title, due date,
 // place or kind, rule, tags, sub-tasks), the store (all its SQL), the
 // list's routes and markup, its edit page, and the list over SSH.
+use crate::db::Pool;
+
 mod html;
 mod model;
 mod store;
@@ -16,11 +18,11 @@ mod tests;
 pub use html::*;
 pub use model::*;
 pub use store::*;
-pub use web::*;
+pub use web::UNAVAILABLE;
 
 // The list's routes (the list, its edit pages, sub-tasks, ticking,
 // moving, ordering), its nav entry, and the list over SSH, a key a write.
-pub fn mount(site: sherwood::Site<crate::db::Pool>) -> sherwood::Site<crate::db::Pool> {
+pub fn mount(site: sherwood::Site<Pool>) -> sherwood::Site<Pool> {
     use axum::routing::{get, post};
     use sherwood::Action;
     use sherwood::accounts::signed_in;

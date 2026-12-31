@@ -1,5 +1,7 @@
 // Saved views at /views: a filter and how done todos show, each a
 // checklist page.
+use crate::db::Pool;
+
 mod html;
 mod model;
 mod store;
@@ -9,7 +11,7 @@ mod web;
 mod tests;
 
 // Saved views' routes and nav entry.
-pub fn mount(site: sherwood::Site<crate::db::Pool>) -> sherwood::Site<crate::db::Pool> {
+pub fn mount(site: sherwood::Site<Pool>) -> sherwood::Site<Pool> {
     use axum::routing::{get, post};
     use sherwood::accounts::signed_in;
     site.route("/views", signed_in(get(web::show).post(web::add)))

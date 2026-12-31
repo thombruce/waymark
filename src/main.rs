@@ -39,7 +39,8 @@ static ASSETS: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets");
 // pages don't. Accounts are Sherwood's, over Waymark's tables (`Db`):
 // /login, /logout, the sessions, the nav's account line, /keys, and SSH
 // signed in by a linked key. Without a geocoder, places aren't located
-// (`places::locate` skips them). Each feature mounts itself: its routes,
+// (locating skips them). Each feature mounts itself, in nav order (keep
+// the weights in step): its routes,
 // its nav entry (the weights give the nav's order), and its screen and
 // keys over SSH.
 fn site(

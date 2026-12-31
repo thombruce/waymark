@@ -414,7 +414,7 @@ async fn the_keys_page_lists_an_accounts_keys() -> TestResult {
     Ok(())
 }
 
-// Over SSH, each key runs its own action (`main.rs`'s table, through
+// Over SSH, each key runs its own action (`todos::mount`'s, through
 // Sherwood's `testing::act`), as ada; an anonymous visitor isn't offered
 // them and sees the sign-in line on every screen.
 #[tokio::test]
