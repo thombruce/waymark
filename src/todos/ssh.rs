@@ -34,12 +34,10 @@ pub async fn text(ctx: ScreenContext<Pool>) -> Result<Text<'static>, crate::db::
     }
     let today = dates::today();
     // In list order, depth first: each todo, then its sub-tasks, theirs.
+    let subs = todos::tree(&todos);
     for todo in &todos {
-        let subs: Vec<&Todo> = todos
-            .iter()
-            .filter(|t| t.parent_id == Some(todo.id))
-            .collect();
-        lines.push(line(todo, &subs, today));
+        let own = subs.get(&todo.id).map_or(&[][..], Vec::as_slice);
+        lines.push(line(todo, own, today));
     }
     Ok(Text::from(lines))
 }

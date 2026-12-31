@@ -43,6 +43,7 @@ pub fn section(content: &SiteContent, tick: &str, todos: &[Todo]) -> Markup {
 pub fn contents(content: &SiteContent, tick: &str, todos: &[Todo], focus: Option<i64>) -> Markup {
     let today = crate::dates::today();
     let here: HashSet<i64> = todos.iter().map(|t| t.id).collect();
+    let subs = todos::tree(todos);
     let top = sinking(
         todos
             .iter()
@@ -55,7 +56,7 @@ pub fn contents(content: &SiteContent, tick: &str, todos: &[Todo], focus: Option
         } @else {
             ul {
                 @for todo in top {
-                    (row(content, tick, todo, todos, false, focus, today))
+                    (row(content, tick, todo, &subs, false, focus, today))
                 }
             }
         }
@@ -70,22 +71,17 @@ fn sinking(mut todos: Vec<&Todo>) -> Vec<&Todo> {
 
 // One checklist row: a checkbox (ticked here, the checklist answers), the
 // title, why it's here when it's by a kind, when it's due, and an edit
-// link; its sub-tasks here (of `todos`) under it, and theirs.
+// link; its sub-tasks here (in `tree`) under it, and theirs.
 fn row(
     content: &SiteContent,
     tick: &str,
     todo: &Todo,
-    todos: &[Todo],
+    tree: &todos::Tree<'_>,
     nested: bool,
     focus: Option<i64>,
     today: Date,
 ) -> Markup {
-    let subs = sinking(
-        todos
-            .iter()
-            .filter(|t| t.parent_id == Some(todo.id))
-            .collect(),
-    );
+    let subs = sinking(tree.get(&todo.id).cloned().unwrap_or_default());
     let checkbox = format!("here-done-{}", todo.id);
     // Its kind and date describe the checkbox, as on the list.
     let via = format!("here-via-{}", todo.id);
@@ -129,7 +125,7 @@ fn row(
             }
             @if !subs.is_empty() {
                 ul {
-                    @for sub in subs { (row(content, tick, sub, todos, true, focus, today)) }
+                    @for sub in subs { (row(content, tick, sub, tree, true, focus, today)) }
                 }
             }
         }

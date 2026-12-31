@@ -155,6 +155,7 @@ main > form {
    its todo's "2 of 5 done". */
 #todos li > [data-subcount] {
   font-size: var(--font-size-sm);
+  color: var(--color-muted);
   white-space: nowrap;
 }
 

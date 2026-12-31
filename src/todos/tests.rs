@@ -1654,3 +1654,61 @@ async fn checklists_nest_every_level() -> TestResult {
     assert!(!page.contains("subtasks-heading"), "{page}");
     Ok(())
 }
+
+// Deleting says how many go with it (every level); an htmx answer keeps a
+// sub-task's count of its own; done ones sink at every level of a
+// checklist; at the deepest level, an add from the edit page goes back
+// there, whatever the title.
+#[tokio::test]
+async fn deep_sub_tasks_on_the_list_and_checklists() -> TestResult {
+    let pool = nested().await?;
+    let ada = crate::testing::ADA;
+    let lowest = super::insert_subtask(&pool, ada, 4, "Lowest")
+        .await?
+        .ok_or("Lowest")?;
+    super::set_done(&pool, ada, lowest, true).await?;
+    super::insert_subtask(&pool, ada, 4, "Later")
+        .await?
+        .ok_or("Later")?;
+    let app = app_on(pool).await?;
+    let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+    assert!(
+        list.contains(r#"aria-label="Delete: Top and its 5 sub-tasks""#),
+        "{list}"
+    );
+
+    let item = body_string(
+        app.clone()
+            .oneshot(post("/todos/2/done", "done=on", true)?)
+            .await?,
+    )
+    .await?;
+    assert!(
+        item.contains(r#"<a href="/todos/2/edit" data-subcount"#),
+        "{item}"
+    );
+
+    let page = body_string(app.clone().oneshot(get("/tags/shop")?).await?).await?;
+    let (later, lowest_at) = (page.find(">Later</label>"), page.find(">Lowest</label>"));
+    assert!(
+        later.is_some() && later < lowest_at,
+        "open before done, five levels down: {page}"
+    );
+
+    for title in ["Flour", "%2Bonly"] {
+        let res = app
+            .clone()
+            .oneshot(post(
+                &format!("/todos/{lowest}/subtasks"),
+                &format!("title={title}&back=edit"),
+                false,
+            )?)
+            .await?;
+        assert_eq!(
+            res.headers().get(LOCATION).and_then(|v| v.to_str().ok()),
+            Some(format!("/todos/{lowest}/edit").as_str()),
+            "{title}"
+        );
+    }
+    Ok(())
+}

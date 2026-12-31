@@ -79,9 +79,9 @@ pub(super) fn list(
 }
 
 // Each todo's sub-tasks, by its id, in list order.
-pub(super) type Tree<'a> = HashMap<i64, Vec<&'a Todo>>;
+pub type Tree<'a> = HashMap<i64, Vec<&'a Todo>>;
 
-pub(super) fn tree(todos: &[Todo]) -> Tree<'_> {
+pub fn tree(todos: &[Todo]) -> Tree<'_> {
     let mut subs: Tree<'_> = HashMap::new();
     for todo in todos {
         if let Some(parent) = todo.parent_id {
@@ -89,6 +89,15 @@ pub(super) fn tree(todos: &[Todo]) -> Tree<'_> {
         }
     }
     subs
+}
+
+// How many todos are below this one, at every level.
+fn below(tree: &Tree<'_>, id: i64) -> usize {
+    tree.get(&id).map_or(0, |subs| {
+        subs.iter()
+            .map(|sub| below(tree, sub.id).saturating_add(1))
+            .fold(0, usize::saturating_add)
+    })
 }
 
 // The title and due-date inputs, with a refusal's message, shared by the
@@ -148,7 +157,8 @@ pub(super) fn item(
     let parent_target = todo.parent_id.map(|parent| format!("#todo-{parent}"));
     let list_target = parent_target.clone().unwrap_or_else(|| "#todos".to_owned());
     let done_target = parent_target.unwrap_or_else(|| "closest li".to_owned());
-    let delete_label = match subs.len() {
+    // Deleting takes every level below, so the label counts them all.
+    let delete_label = match below(tree, todo.id) {
         0 => format!("Delete: {}", todo.title),
         1 => format!("Delete: {} and its sub-task", todo.title),
         n => format!("Delete: {} and its {n} sub-tasks", todo.title),

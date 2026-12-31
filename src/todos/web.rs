@@ -381,6 +381,11 @@ pub async fn add_subtask(
     Path(id): Path<i64>,
     Form(draft): Form<SubDraft>,
 ) -> Response {
+    // As deep as sub-tasks go: nothing to add to, whatever the title (its
+    // edit page has no form to show a refusal in).
+    if matches!(find(&pool, owner, id).await, Ok(Some(ref todo)) if !todo.takes_subtasks()) {
+        return nothing_to_add(&pool, owner, &hx, &content, &draft.back, id).await;
+    }
     let (title, tags) = match crate::tags::title_and_tags(&draft.title) {
         Ok(checked) => checked,
         Err(message) if hx.fragment() => {
@@ -416,16 +421,7 @@ pub async fn add_subtask(
     };
     match insert_subtask_tagged(&pool, owner, id, &title, &tags).await {
         Err(err) => unavailable(&hx, &content, "adding a sub-task", &err),
-        // Gone, history, or as deep as sub-tasks go: nothing to add to; the
-        // page it came from as it is.
-        Ok(None) if draft.back == "edit" => {
-            Redirect::to(&format!("/todos/{id}/edit")).into_response()
-        }
-        Ok(None) if hx.fragment() => {
-            let draft = Draft::default();
-            list_fragment(&pool, owner, &content, StatusCode::OK, &draft, None, false).await
-        }
-        Ok(None) => Redirect::to("/todos").into_response(),
+        Ok(None) => nothing_to_add(&pool, owner, &hx, &content, &draft.back, id).await,
         Ok(Some(_)) if hx.fragment() => {
             item_fragment(&pool, owner, &content, id, Open::Focused).await
         }
@@ -434,6 +430,26 @@ pub async fn add_subtask(
             Redirect::to(&format!("/todos/{id}/edit?adding=1")).into_response()
         }
         Ok(Some(_)) => back_to(Some(id)),
+    }
+}
+
+// Gone, history, or as deep as sub-tasks go: nothing to add a sub-task to;
+// the page it came from as it is (its edit page, or the list).
+async fn nothing_to_add(
+    pool: &Pool,
+    owner: Owner,
+    hx: &Htmx,
+    content: &SiteContent,
+    back: &str,
+    id: i64,
+) -> Response {
+    if back == "edit" {
+        Redirect::to(&format!("/todos/{id}/edit")).into_response()
+    } else if hx.fragment() {
+        let draft = Draft::default();
+        list_fragment(pool, owner, content, StatusCode::OK, &draft, None, false).await
+    } else {
+        Redirect::to("/todos").into_response()
     }
 }
 
