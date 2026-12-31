@@ -133,6 +133,12 @@ async fn events_are_checked_edited_and_deleted() -> TestResult {
             page.contains(&format!(r#"id="{field}-error""#)),
             "{field}: {page}"
         );
+        assert!(
+            page.contains(&format!(
+                r#"aria-invalid="true" aria-describedby="{field}-error""#
+            )),
+            "{field} marked: {page}"
+        );
     }
     assert_eq!(count(&pool, "SELECT COUNT(*) FROM events").await?, 0);
 

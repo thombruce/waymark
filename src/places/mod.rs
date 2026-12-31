@@ -38,5 +38,5 @@ pub fn mount(site: sherwood::Site<Pool>) -> sherwood::Site<Pool> {
             signed_in(get(kinds::edit).post(kinds::save)),
         )
         .route("/kinds/{id}/delete", signed_in(post(kinds::delete)))
-        .nav("/places", "Places", 5)
+        .nav("/places", "Places")
 }

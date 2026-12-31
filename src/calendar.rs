@@ -29,7 +29,7 @@ pub fn mount(site: sherwood::Site<Pool>) -> sherwood::Site<Pool> {
     use axum::routing::get;
     use sherwood::accounts::signed_in;
     site.route("/calendar", signed_in(get(show)))
-        .nav("/calendar", "Calendar", 3)
+        .nav("/calendar", "Calendar")
         .screen("/calendar", text)
 }
 

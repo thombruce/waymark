@@ -153,12 +153,8 @@ pub struct Draft {
     pub event: String,
 }
 
-// A refused add or edit: which field, and why.
-#[derive(Clone, Copy)]
-pub struct Refusal {
-    pub field: &'static str,
-    pub message: &'static str,
-}
+// A refused add or edit: which field, and why (Sherwood's).
+pub use sherwood::form::Refusal;
 
 // A draft's title and due date, checked: what an add or an edit saves.
 pub fn check(draft: &Draft) -> Result<(String, Option<Date>), Refusal> {

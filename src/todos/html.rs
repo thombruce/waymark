@@ -1,6 +1,7 @@
 // The list's markup: the add form and list (`list`), each todo's row
 // (`item`) with its sub-tasks (`subtask_list`), the shared title fields,
 // icons, and title suggestions.
+use sherwood::form::Marks;
 use std::collections::HashMap;
 
 use maud::{Markup, html};
@@ -105,24 +106,22 @@ fn below(tree: &Tree<'_>, id: i64) -> usize {
 // invalid, described by it, and takes the focus; otherwise, when focusing,
 // the title does.
 pub fn fields(title_label: &str, draft: &Draft, problem: Option<Refusal>, focus: bool) -> Markup {
-    let refused = |field: &str| problem.filter(|p| p.field == field).map(|p| p.field);
-    let focused = |field: &str| focus && problem.map_or("title", |p| p.field) == field;
+    let title_marks = Marks::of(problem, "title");
+    let due_marks = Marks::of(problem, "due");
     html! {
         // The repeat fields' messages are shown in their fieldset.
         @if let Some(problem) = problem.filter(|p| !p.field.starts_with("repeat_")) {
-            (crate::form::error(problem.field, problem.message))
+            (sherwood::form::error(problem.field, problem.message))
         }
         label for="title" { (title_label) }
         input id="title" name="title" value=(draft.title) required list="suggestions"
-            autofocus[focused("title")]
+            autofocus[title_marks.focus || (focus && problem.is_none())]
             maxlength=(MAX_TITLE) autocomplete="off"
-            aria-invalid=[refused("title").map(|_| "true")]
-            aria-describedby=[refused("title").map(crate::form::error_id)];
+            aria-invalid=[title_marks.invalid] aria-describedby=[title_marks.described];
         label for="due" { "Due (optional)" }
         input id="due" name="due" type="date" value=(draft.due)
-            autofocus[focused("due")]
-            aria-invalid=[refused("due").map(|_| "true")]
-            aria-describedby=[refused("due").map(crate::form::error_id)];
+            autofocus[due_marks.focus]
+            aria-invalid=[due_marks.invalid] aria-describedby=[due_marks.described];
     }
 }
 
@@ -279,12 +278,12 @@ fn subtask_list(
     let subs = tree.get(&todo.id).map_or(&[][..], Vec::as_slice);
     let done = subs.iter().filter(|sub| sub.done).count();
     let input = format!("subtask-{}", todo.id);
-    let error = crate::form::error_id(&input);
     let (draft, problem) = match open {
         Open::Refused { title, message } => (title, Some(message)),
         _ => ("", None),
     };
     let action = format!("/todos/{}/subtasks", todo.id);
+    let marks = Marks::when(problem.is_some(), &input);
     html! {
         details id=(format!("subtasks-{}", todo.id)) open[!matches!(open, Open::No)] {
             @if subs.is_empty() {
@@ -303,15 +302,14 @@ fn subtask_list(
             form method="post" action=(action)
                 hx-post=(action) hx-target=(format!("#todo-{}", todo.id)) hx-swap="outerHTML" {
                 @if let Some(problem) = problem {
-                    (crate::form::error(&input, problem))
+                    (sherwood::form::error(&input, problem))
                 }
                 label for=(input) { "Add to " (todo.title) }
                 input id=(input) name="title" value=(draft) required list="suggestions"
                     maxlength=(MAX_TITLE)
                     autocomplete="off"
                     autofocus[matches!(open, Open::Focused | Open::Refused { .. })]
-                    aria-invalid=[problem.map(|_| "true")]
-                    aria-describedby=[problem.map(|_| error.as_str())];
+                    aria-invalid=[marks.invalid] aria-describedby=[marks.described];
                 button { "Add" }
             }
         }

@@ -37,7 +37,7 @@ pub fn mount(site: sherwood::Site<Pool>) -> sherwood::Site<Pool> {
         .route("/todos/{id}/delete", signed_in(post(web::delete)))
         .route("/todos/{id}/up", signed_in(post(web::move_up)))
         .route("/todos/{id}/down", signed_in(post(web::move_down)))
-        .nav("/todos", "Todos", 2)
+        .nav("/todos", "Todos")
         .screen("/todos", ssh::text)
         .action(
             "/todos",
