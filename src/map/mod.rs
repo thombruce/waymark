@@ -9,4 +9,11 @@ pub mod ssh;
 #[cfg(test)]
 mod tests;
 
-pub use web::*;
+// The map's route and nav entry, and its screen over SSH.
+pub fn mount(site: sherwood::Site<crate::db::Pool>) -> sherwood::Site<crate::db::Pool> {
+    use axum::routing::get;
+    use sherwood::accounts::signed_in;
+    site.route("/map", signed_in(get(web::show)))
+        .nav("/map", "Map", 6)
+        .screen("/map", ssh::text)
+}

@@ -17,3 +17,59 @@ pub use html::*;
 pub use model::*;
 pub use store::*;
 pub use web::*;
+
+// The list's routes (the list, its edit pages, sub-tasks, ticking,
+// moving, ordering), its nav entry, and the list over SSH, a key a write.
+pub fn mount(site: sherwood::Site<crate::db::Pool>) -> sherwood::Site<crate::db::Pool> {
+    use axum::routing::{get, post};
+    use sherwood::Action;
+    use sherwood::accounts::signed_in;
+    site.route("/todos", signed_in(get(web::show).post(web::add)))
+        .route("/todos/order", signed_in(post(web::order)))
+        .route(
+            "/todos/{id}/edit",
+            signed_in(get(edit::form).post(edit::save)),
+        )
+        .route("/todos/{id}/subtasks", signed_in(post(web::add_subtask)))
+        .route("/todos/{id}/done", signed_in(post(web::done)))
+        .route("/todos/{id}/delete", signed_in(post(web::delete)))
+        .route("/todos/{id}/up", signed_in(post(web::move_up)))
+        .route("/todos/{id}/down", signed_in(post(web::move_down)))
+        .nav("/todos", "Todos", 2)
+        .screen("/todos", ssh::text)
+        .action(
+            "/todos",
+            Action::new('a', "add", "New todo").signed_in(),
+            ssh::add,
+        )
+        .action(
+            "/todos",
+            Action::new('s', "sub-task", "Number and title").signed_in(),
+            ssh::subtask,
+        )
+        .action(
+            "/todos",
+            Action::new('d', "done/undo", "Number").signed_in(),
+            ssh::done,
+        )
+        .action(
+            "/todos",
+            Action::new('w', "when", "Number and date").signed_in(),
+            ssh::due,
+        )
+        .action(
+            "/todos",
+            Action::new('x', "delete", "Number").signed_in(),
+            ssh::delete,
+        )
+        .action(
+            "/todos",
+            Action::new('k', "up", "Number").signed_in(),
+            |ctx, input| ssh::move_by(ctx, input, Direction::Up),
+        )
+        .action(
+            "/todos",
+            Action::new('j', "down", "Number").signed_in(),
+            |ctx, input| ssh::move_by(ctx, input, Direction::Down),
+        )
+}
