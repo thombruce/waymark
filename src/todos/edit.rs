@@ -348,7 +348,9 @@ fn edit_page(
                     ul {
                         @for sub in subs {
                             li {
-                                a href=(format!("/todos/{}/edit", sub.id)) { (sub.title) }
+                                a href=(format!("/todos/{}/edit", sub.id)) {
+                                    @if sub.done { s { (sub.title) } } @else { (sub.title) }
+                                }
                                 @if sub.done { " (done)" }
                             }
                         }

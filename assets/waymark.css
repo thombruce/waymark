@@ -181,6 +181,13 @@ main > form {
   margin: 0;
 }
 
+/* A done link (the calendar's, a place's): its <s> says so, without the
+   link's underline and colour drawn over it (the calendar's "…" too). */
+a:has(> s) {
+  color: var(--color-muted);
+  text-decoration: none;
+}
+
 /* The map data's credit: quiet. */
 [data-credit] {
   font-size: var(--font-size-sm);
@@ -301,7 +308,7 @@ main > form {
 
 /* The day's places: each one's todos with when (a <small>); overdue in
    Drizzle's error text colour (the text says "overdue" too). */
-#map-places [data-when="overdue"] {
+#map-places small[data-when="overdue"] {
   color: var(--color-error-text);
 }
 

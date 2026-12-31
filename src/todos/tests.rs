@@ -130,6 +130,7 @@ async fn ticking_and_deleting_answer_with_the_item() -> TestResult {
         page.contains(r#"id="done-1" name="done" autocomplete"#),
         "{page}"
     );
+    assert!(!page.contains("<s>Milk</s>"), "unticked, unstruck: {page}");
 
     // Deleting answers htmx with the list, focus back in the form (the
     // button pressed is gone).
@@ -571,7 +572,7 @@ async fn sub_tasks_drill_down_and_edit_with_their_parent() -> TestResult {
         .oneshot(post("/todos/2/done", "done=on", false)?)
         .await?;
     let page = body_string(app.clone().oneshot(get("/todos/1/edit")?).await?).await?;
-    assert!(page.contains(r#"<h2 id="subtasks-heading">Sub-tasks</h2><ul><li><a href="/todos/2/edit">Milk</a> (done)</li><li><a href="/todos/3/edit">Bread</a></li>"#), "{page}");
+    assert!(page.contains(r#"<h2 id="subtasks-heading">Sub-tasks</h2><ul><li><a href="/todos/2/edit"><s>Milk</s></a> (done)</li><li><a href="/todos/3/edit">Bread</a></li>"#), "{page}");
     let page = body_string(app.clone().oneshot(get("/todos/2/edit")?).await?).await?;
     assert!(
         page.contains(r#"A sub-task of <a href="/todos/1/edit">Pick up groceries</a>"#),
@@ -1713,5 +1714,21 @@ async fn deep_sub_tasks_on_the_list_and_checklists() -> TestResult {
             "{title}"
         );
     }
+    Ok(())
+}
+
+// A ticked sub-task is struck; its parent, answering for it, isn't.
+#[tokio::test]
+async fn a_ticked_sub_task_leaves_its_parent_unstruck() -> TestResult {
+    let app = groceries().await?;
+    let item = body_string(app.oneshot(post("/todos/2/done", "done=on", true)?).await?).await?;
+    assert!(
+        item.contains(r#"<label for="done-2"><s>Milk</s></label>"#),
+        "{item}"
+    );
+    assert!(
+        item.contains(r#"<label for="done-1">Pick up groceries</label>"#),
+        "{item}"
+    );
     Ok(())
 }
