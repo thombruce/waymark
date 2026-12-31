@@ -24,6 +24,15 @@ use crate::todos::{self, Todo};
 
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
+// The calendar's route and nav entry, and this month's agenda over SSH.
+pub fn mount(site: sherwood::Site<Pool>) -> sherwood::Site<Pool> {
+    use axum::routing::get;
+    use sherwood::accounts::signed_in;
+    site.route("/calendar", signed_in(get(show)))
+        .nav("/calendar", "Calendar", 3)
+        .screen("/calendar", text)
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Month {
