@@ -35,14 +35,15 @@ pub fn section(content: &SiteContent, tick: &str, todos: &[Todo]) -> Markup {
 }
 
 // A checklist's contents, what's in `section#here` (what a tick swaps): each todo with, under it, its
-// sub-tasks that are here too (a sub-task here whose todo isn't stands on
-// its own, labelled with it). Open ones first, done ones sinking, at each
-// level.
+// sub-tasks that are here too, and theirs, at every level (a sub-task here
+// whose parent isn't stands on its own, labelled with it). Open ones first,
+// done ones sinking, at each level.
 // `focus`: the todo whose checkbox takes the cursor (where a tick took one
 // away, in a view hiding done ones).
 pub fn contents(content: &SiteContent, tick: &str, todos: &[Todo], focus: Option<i64>) -> Markup {
     let today = crate::dates::today();
     let here: HashSet<i64> = todos.iter().map(|t| t.id).collect();
+    let subs = todos::tree(todos);
     let top = sinking(
         todos
             .iter()
@@ -55,7 +56,6 @@ pub fn contents(content: &SiteContent, tick: &str, todos: &[Todo], focus: Option
         } @else {
             ul {
                 @for todo in top {
-                    @let subs = sinking(todos.iter().filter(|t| t.parent_id == Some(todo.id)).collect());
                     (row(content, tick, todo, &subs, false, focus, today))
                 }
             }
@@ -71,16 +71,17 @@ fn sinking(mut todos: Vec<&Todo>) -> Vec<&Todo> {
 
 // One checklist row: a checkbox (ticked here, the checklist answers), the
 // title, why it's here when it's by a kind, when it's due, and an edit
-// link; its sub-tasks under it.
+// link; its sub-tasks here (in `tree`) under it, and theirs.
 fn row(
     content: &SiteContent,
     tick: &str,
     todo: &Todo,
-    subs: &[&Todo],
+    tree: &todos::Tree<'_>,
     nested: bool,
     focus: Option<i64>,
     today: Date,
 ) -> Markup {
+    let subs = sinking(tree.get(&todo.id).cloned().unwrap_or_default());
     let checkbox = format!("here-done-{}", todo.id);
     // Its kind and date describe the checkbox, as on the list.
     let via = format!("here-via-{}", todo.id);
@@ -124,7 +125,7 @@ fn row(
             }
             @if !subs.is_empty() {
                 ul {
-                    @for sub in subs { (row(content, tick, sub, &[], true, focus, today)) }
+                    @for sub in subs { (row(content, tick, sub, tree, true, focus, today)) }
                 }
             }
         }

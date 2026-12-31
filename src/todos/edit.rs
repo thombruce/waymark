@@ -238,10 +238,14 @@ pub async fn save(
     }
 }
 
-// The list, a sub-task's parent open: where saving or cancelling goes.
+// Where saving or cancelling goes: the list, a sub-task's parent open; a
+// deeper one's parent's edit page, where it's listed (the list drills down).
 fn back_to(todo: &Todo) -> String {
-    todo.parent_id
-        .map_or_else(|| "/todos".to_owned(), |p| format!("/todos?open={p}"))
+    match todo.parent_id {
+        None => "/todos".to_owned(),
+        Some(parent) if todo.depth > 1 => format!("/todos/{parent}/edit"),
+        Some(parent) => format!("/todos?open={parent}"),
+    }
 }
 
 // What the page shows: the todo, its sub-tasks, the places, kinds and
@@ -334,8 +338,10 @@ fn edit_page(
             " "
             a href=(back) { "Cancel" }
         }
-        // A todo's sub-tasks (a sub-task has none: one level).
-        @if parent.is_none() {
+        // Its sub-tasks, to `MAX_DEPTH` levels; at the deepest, a note.
+        @if !todo.takes_subtasks() {
+            p { "Sub-tasks go " (todos::MAX_DEPTH) " levels deep, so this one can't have its own." }
+        } @else {
             section aria-labelledby="subtasks-heading" {
                 h2 id="subtasks-heading" { "Sub-tasks" }
                 @if !subs.is_empty() {

@@ -97,13 +97,14 @@ main > form {
    first keeps the checkbox, title and controls; the open sub-tasks follow
    (order 2). Indented to the title. */
 @media (width < 36rem) {
-  #todos li:has(> details, > [data-stage], > [data-place], > [data-event], > [data-due], > [data-repeat], > [data-tags])::before {
+  #todos li:has(> details, > [data-subcount], > [data-stage], > [data-place], > [data-event], > [data-due], > [data-repeat], > [data-tags])::before {
     content: "";
     order: 1;
     flex-basis: 100%;
   }
 
   #todos li > details > summary,
+  #todos li > [data-subcount],
   #todos li > [data-stage],
   #todos li > [data-place],
   #todos li > [data-event],
@@ -120,7 +121,8 @@ main > form {
   #todos li > label + [data-due],
   #todos li > label + [data-repeat],
   #todos li > label + [data-tags],
-  #todos li:not(:has(> [data-stage], > [data-place], > [data-event], > [data-due], > [data-repeat], > [data-tags])) > details > summary {
+  #todos li:not(:has(> [data-stage], > [data-place], > [data-event], > [data-due], > [data-repeat], > [data-tags])) > details > summary,
+  #todos li:not(:has(> [data-stage], > [data-place], > [data-event], > [data-due], > [data-repeat], > [data-tags])) > [data-subcount] {
     margin-left: var(--gutter-lg);
   }
 
@@ -147,6 +149,19 @@ main > form {
 #todos li > details > form > input {
   flex: 1;
   margin: 0;
+}
+
+/* A sub-task's own sub-tasks, counted (a link to its page): small, like
+   its todo's "2 of 5 done". */
+#todos li > [data-subcount] {
+  font-size: var(--font-size-sm);
+  color: var(--color-muted);
+  white-space: nowrap;
+}
+
+#todos li > [data-subcount]:hover,
+#todos li > [data-subcount]:focus-visible {
+  color: var(--color-link-hover);
 }
 
 /* Where it is, what for, how it repeats, its tags: quiet beside the

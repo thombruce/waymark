@@ -47,12 +47,7 @@ pub(super) fn list(
     open: Option<(i64, Open<'_>)>,
 ) -> Markup {
     let today = dates::today();
-    let mut subs: HashMap<i64, Vec<&Todo>> = HashMap::new();
-    for todo in todos {
-        if let Some(parent) = todo.parent_id {
-            subs.entry(parent).or_default().push(todo);
-        }
-    }
+    let subs = tree(todos);
     let top: Vec<&Todo> = todos.iter().filter(|t| t.parent_id.is_none()).collect();
     let open_for = |id: i64| {
         open.filter(|(open, _)| *open == id)
@@ -74,14 +69,35 @@ pub(super) fn list(
                 // from this URL); the ↑/↓ buttons work without.
                 ul data-sortable=(content.asset_href("vendor/sortable.esm.js")) {
                     @for todo in top {
-                        @let todo_subs = subs.get(&todo.id).map_or(&[][..], Vec::as_slice);
                         @let focused = focus == Focus::Todo(todo.id);
-                        (item(todo, todo_subs, open_for(todo.id), focused, content, today))
+                        (item(todo, &subs, open_for(todo.id), focused, content, today))
                     }
                 }
             }
         }
     }
+}
+
+// Each todo's sub-tasks, by its id, in list order.
+pub type Tree<'a> = HashMap<i64, Vec<&'a Todo>>;
+
+pub fn tree(todos: &[Todo]) -> Tree<'_> {
+    let mut subs: Tree<'_> = HashMap::new();
+    for todo in todos {
+        if let Some(parent) = todo.parent_id {
+            subs.entry(parent).or_default().push(todo);
+        }
+    }
+    subs
+}
+
+// How many todos are below this one, at every level.
+fn below(tree: &Tree<'_>, id: i64) -> usize {
+    tree.get(&id).map_or(0, |subs| {
+        subs.iter()
+            .map(|sub| below(tree, sub.id).saturating_add(1))
+            .fold(0, usize::saturating_add)
+    })
 }
 
 // The title and due-date inputs, with a refusal's message, shared by the
@@ -120,12 +136,13 @@ pub fn fields(title_label: &str, draft: &Draft, problem: Option<Refusal>, focus:
 // A todo with sub-tasks ends in a <details>: "2 of 5 done" at the end of the
 // row, then, below it, the sub-tasks (rows like this, dragged within it)
 // and a form to add one. A sub-task's actions answer with its parent's item, so they
-// target that.
+// target that. A sub-task with its own ends in their count instead, a link
+// to its edit page, where they're listed (the list drills down).
 // `focused`: the cursor on its checkbox when drawn (a repeating todo's next,
 // just made by ticking the last).
 pub(super) fn item(
     todo: &Todo,
-    subs: &[&Todo],
+    tree: &Tree<'_>,
     open: Open<'_>,
     focused: bool,
     content: &SiteContent,
@@ -134,12 +151,14 @@ pub(super) fn item(
     let action = |verb: &str| format!("/todos/{}/{verb}", todo.id);
     let checkbox = format!("done-{}", todo.id);
     let is_sub = todo.parent_id.is_some();
+    let subs = tree.get(&todo.id).map_or(&[][..], Vec::as_slice);
     // A sub-task's actions answer with its parent; a todo's moves and delete
     // with the list.
     let parent_target = todo.parent_id.map(|parent| format!("#todo-{parent}"));
     let list_target = parent_target.clone().unwrap_or_else(|| "#todos".to_owned());
     let done_target = parent_target.unwrap_or_else(|| "closest li".to_owned());
-    let delete_label = match subs.len() {
+    // Deleting takes every level below, so the label counts them all.
+    let delete_label = match below(tree, todo.id) {
         0 => format!("Delete: {}", todo.title),
         1 => format!("Delete: {} and its sub-task", todo.title),
         n => format!("Delete: {} and its {n} sub-tasks", todo.title),
@@ -221,9 +240,25 @@ pub(super) fn item(
             // Last, so keyboard and reading order are the row's own first,
             // then its sub-tasks: the summary ends the row, the contents
             // drop below it (waymark.css).
-            @if !subs.is_empty() || !matches!(open, Open::No) {
-                (subtask_list(todo, subs, open, content, today))
+            @if is_sub {
+                @if !subs.is_empty() {
+                    (subtask_count(todo, subs))
+                }
+            } @else if !subs.is_empty() || !matches!(open, Open::No) {
+                (subtask_list(todo, tree, open, content, today))
             }
+        }
+    }
+}
+
+// A sub-task's own sub-tasks, as a count ("1 of 3") linking to its edit
+// page, which lists them: the list goes one level down from each todo.
+fn subtask_count(todo: &Todo, subs: &[&Todo]) -> Markup {
+    let done = subs.iter().filter(|sub| sub.done).count();
+    html! {
+        a href=(format!("/todos/{}/edit", todo.id)) data-subcount
+            aria-label=(format!("Sub-tasks of {}: {done} of {} done", todo.title, subs.len())) {
+            (done) " of " (subs.len()) " done"
         }
     }
 }
@@ -232,11 +267,12 @@ pub(super) fn item(
 // add one (its first comes from the todo's edit page).
 fn subtask_list(
     todo: &Todo,
-    subs: &[&Todo],
+    tree: &Tree<'_>,
     open: Open<'_>,
     content: &SiteContent,
     today: Date,
 ) -> Markup {
+    let subs = tree.get(&todo.id).map_or(&[][..], Vec::as_slice);
     let done = subs.iter().filter(|sub| sub.done).count();
     let input = format!("subtask-{}", todo.id);
     let error = crate::form::error_id(&input);
@@ -257,7 +293,7 @@ fn subtask_list(
             @if !subs.is_empty() {
                 // Draggable within the todo only (assets/todos.js).
                 ul data-sortable=(content.asset_href("vendor/sortable.esm.js")) data-parent=(todo.id) {
-                    @for sub in subs { (item(sub, &[], Open::No, false, content, today)) }
+                    @for sub in subs { (item(sub, tree, Open::No, false, content, today)) }
                 }
             }
             form method="post" action=(action)

@@ -37,7 +37,7 @@ macro_rules! select_todos {
                    repeat_every AS "repeat_every?", repeat_unit AS "repeat_unit?",
                    repeat_from AS "repeat_from?", series_id AS "series_id?", tags AS "tags?",
                    stage AS "stage!", done_on AS "done_on?", event_id AS "event_id?", event AS "event?",
-                   parent_event AS "parent_event?"
+                   parent_event AS "parent_event?", depth AS "depth!"
                FROM "# + $rest
             $(, $arg)*
         )
