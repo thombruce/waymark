@@ -104,67 +104,51 @@ fn site(
 }
 
 // Over SSH: the calendar, the map, and the list as a screen, its writes
-// as keys (each for the signed in, by a linked key: `ssh_owner`).
+// as keys (each for the signed in, by a linked key: each function takes
+// the visitor's account by `accounts::ssh_owner`).
 fn terminal(site: Site<Pool>) -> Site<Pool> {
-    site.screen("/calendar", |ctx| {
-        calendar::text(ctx.state.clone(), accounts::ssh_owner(&ctx))
-    })
-    .screen("/map", |ctx| {
-        map::ssh::text(ctx.state.clone(), accounts::ssh_owner(&ctx))
-    })
-    .screen("/todos", |ctx| {
-        todos::ssh::text(ctx.state.clone(), accounts::ssh_owner(&ctx))
-    })
-    .action(
-        "/todos",
-        Action::new('a', "add", "New todo").signed_in(),
-        |ctx, input| todos::ssh::add(ctx.state.clone(), accounts::ssh_owner(&ctx), input),
-    )
-    .action(
-        "/todos",
-        Action::new('s', "sub-task", "Number and title").signed_in(),
-        |ctx, input| todos::ssh::subtask(ctx.state.clone(), accounts::ssh_owner(&ctx), input),
-    )
-    .action(
-        "/todos",
-        Action::new('d', "done/undo", "Number").signed_in(),
-        |ctx, input| todos::ssh::done(ctx.state.clone(), accounts::ssh_owner(&ctx), input),
-    )
-    .action(
-        "/todos",
-        Action::new('w', "when", "Number and date").signed_in(),
-        |ctx, input| todos::ssh::due(ctx.state.clone(), accounts::ssh_owner(&ctx), input),
-    )
-    .action(
-        "/todos",
-        Action::new('x', "delete", "Number").signed_in(),
-        |ctx, input| todos::ssh::delete(ctx.state.clone(), accounts::ssh_owner(&ctx), input),
-    )
-    .action(
-        "/todos",
-        Action::new('k', "up", "Number").signed_in(),
-        |ctx, input| {
-            todos::ssh::move_by(
-                ctx.state.clone(),
-                accounts::ssh_owner(&ctx),
-                input,
-                todos::Direction::Up,
-            )
-        },
-    )
-    .action(
-        "/todos",
-        Action::new('j', "down", "Number").signed_in(),
-        |ctx, input| {
-            todos::ssh::move_by(
-                ctx.state.clone(),
-                accounts::ssh_owner(&ctx),
-                input,
-                todos::Direction::Down,
-            )
-        },
-    )
+    site.screen("/calendar", calendar::text)
+        .screen("/map", map::ssh::text)
+        .screen("/todos", todos::ssh::text)
+        .action(
+            "/todos",
+            Action::new('a', "add", "New todo").signed_in(),
+            todos::ssh::add,
+        )
+        .action(
+            "/todos",
+            Action::new('s', "sub-task", "Number and title").signed_in(),
+            todos::ssh::subtask,
+        )
+        .action(
+            "/todos",
+            Action::new('d', "done/undo", "Number").signed_in(),
+            todos::ssh::done,
+        )
+        .action(
+            "/todos",
+            Action::new('w', "when", "Number and date").signed_in(),
+            todos::ssh::due,
+        )
+        .action(
+            "/todos",
+            Action::new('x', "delete", "Number").signed_in(),
+            todos::ssh::delete,
+        )
+        .action(
+            "/todos",
+            Action::new('k', "up", "Number").signed_in(),
+            |ctx, input| todos::ssh::move_by(ctx, input, todos::Direction::Up),
+        )
+        .action(
+            "/todos",
+            Action::new('j', "down", "Number").signed_in(),
+            |ctx, input| todos::ssh::move_by(ctx, input, todos::Direction::Down),
+        )
 }
+
+// Sherwood's commands, under Waymark's name.
+const USAGE: &str = "usage: waymark [add-user NAME | set-password NAME] (the password on stdin)";
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -175,7 +159,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let command = match args.as_slice() {
         [] => None,
         [command, name] if cli::COMMANDS.contains(&command.as_str()) => Some((command, name)),
-        _ => return Err(cli::USAGE.into()),
+        _ => return Err(USAGE.into()),
     };
     let pool = db::connect(&url).await?;
     if let Some((command, name)) = command {

@@ -12,6 +12,7 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use maud::{Markup, html};
 use serde::Deserialize;
+use sherwood::ScreenContext;
 use sherwood::ratatui::style::{Modifier, Style};
 use sherwood::ratatui::text::{Line, Text};
 use sherwood::{SiteContent, page};
@@ -211,8 +212,9 @@ fn day_todos(todos: Option<&Vec<&Todo>>, cut: bool) -> Markup {
 
 // The calendar over SSH: this month's agenda (the screen has no state of its
 // own to page through months with; the web does that).
-pub async fn text(pool: Pool, owner: Option<Owner>) -> Result<Text<'static>, crate::db::Error> {
-    let Some(owner) = owner else {
+pub async fn text(ctx: ScreenContext<Pool>) -> Result<Text<'static>, crate::db::Error> {
+    let pool = ctx.state.clone();
+    let Some(owner) = crate::accounts::ssh_owner(&ctx) else {
         return Ok(Text::from(crate::accounts::SSH_SIGN_IN));
     };
     let today = dates::today();
@@ -307,7 +309,7 @@ mod tests {
         let today = crate::dates::today();
         crate::todos::insert(&pool, crate::testing::ADA, "Today's thing", Some(today)).await?;
         crate::todos::insert(&pool, crate::testing::ADA, "Undated", None).await?;
-        let text = super::text(pool.clone(), Some(crate::testing::ADA)).await?;
+        let text = super::text(crate::testing::ssh(&pool, Some("ada")).await?).await?;
         let lines: Vec<String> = text.lines.iter().map(ToString::to_string).collect();
         assert_eq!(
             lines.first(),

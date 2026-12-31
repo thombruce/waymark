@@ -6,6 +6,7 @@
 use crate::accounts::Owner;
 use crate::db::Pool;
 use sherwood::Outcome;
+use sherwood::ScreenContext;
 use sherwood::ratatui::style::{Modifier, Style};
 use sherwood::ratatui::text::{Line, Text};
 use time::Date;
@@ -16,8 +17,9 @@ use crate::todos::{self, Direction, Todo};
 // The screen: each todo with its id, ticked off ones crossed out, its
 // sub-tasks indented under it (always shown: a screen holds no state to
 // open and close them with).
-pub async fn text(pool: Pool, owner: Option<Owner>) -> Result<Text<'static>, crate::db::Error> {
-    let Some(owner) = owner else {
+pub async fn text(ctx: ScreenContext<Pool>) -> Result<Text<'static>, crate::db::Error> {
+    let pool = ctx.state.clone();
+    let Some(owner) = crate::accounts::ssh_owner(&ctx) else {
         return Ok(Text::from(crate::accounts::SSH_SIGN_IN));
     };
     let todos = todos::todos(&pool, owner).await?;
@@ -87,12 +89,9 @@ fn line(todo: &Todo, subs: &[&Todo], today: Date) -> Line<'static> {
 }
 
 // `a`: the input is the new todo's title.
-pub async fn add(
-    pool: Pool,
-    owner: Option<Owner>,
-    input: String,
-) -> Result<Outcome, crate::db::Error> {
-    let Some(owner) = owner else {
+pub async fn add(ctx: ScreenContext<Pool>, input: String) -> Result<Outcome, crate::db::Error> {
+    let pool = ctx.state.clone();
+    let Some(owner) = crate::accounts::ssh_owner(&ctx) else {
         return Ok(Outcome::Rejected(crate::accounts::SSH_SIGN_IN.to_owned()));
     };
     // `+tag` words are its tags, as on the web.
@@ -105,12 +104,9 @@ pub async fn add(
 }
 
 // `s`: a sub-task. The input is its todo's id and the title (`17 Milk`).
-pub async fn subtask(
-    pool: Pool,
-    owner: Option<Owner>,
-    input: String,
-) -> Result<Outcome, crate::db::Error> {
-    let Some(owner) = owner else {
+pub async fn subtask(ctx: ScreenContext<Pool>, input: String) -> Result<Outcome, crate::db::Error> {
+    let pool = ctx.state.clone();
+    let Some(owner) = crate::accounts::ssh_owner(&ctx) else {
         return Ok(Outcome::Rejected(crate::accounts::SSH_SIGN_IN.to_owned()));
     };
     let input = input.trim();
@@ -141,12 +137,9 @@ pub async fn subtask(
 }
 
 // `d`: tick off (or un-tick) the todo with that id.
-pub async fn done(
-    pool: Pool,
-    owner: Option<Owner>,
-    input: String,
-) -> Result<Outcome, crate::db::Error> {
-    let Some(owner) = owner else {
+pub async fn done(ctx: ScreenContext<Pool>, input: String) -> Result<Outcome, crate::db::Error> {
+    let pool = ctx.state.clone();
+    let Some(owner) = crate::accounts::ssh_owner(&ctx) else {
         return Ok(Outcome::Rejected(crate::accounts::SSH_SIGN_IN.to_owned()));
     };
     match pick(&pool, owner, &input).await? {
@@ -159,12 +152,9 @@ pub async fn done(
 
 // `w`: when it's due. The input is the id and a date (`17 2026-12-30`), or
 // the id alone to clear its date.
-pub async fn due(
-    pool: Pool,
-    owner: Option<Owner>,
-    input: String,
-) -> Result<Outcome, crate::db::Error> {
-    let Some(owner) = owner else {
+pub async fn due(ctx: ScreenContext<Pool>, input: String) -> Result<Outcome, crate::db::Error> {
+    let pool = ctx.state.clone();
+    let Some(owner) = crate::accounts::ssh_owner(&ctx) else {
         return Ok(Outcome::Rejected(crate::accounts::SSH_SIGN_IN.to_owned()));
     };
     // A leading `#` may have a space after it, as for the other keys.
@@ -198,12 +188,9 @@ pub async fn due(
 }
 
 // `x`: delete the todo with that id.
-pub async fn delete(
-    pool: Pool,
-    owner: Option<Owner>,
-    input: String,
-) -> Result<Outcome, crate::db::Error> {
-    let Some(owner) = owner else {
+pub async fn delete(ctx: ScreenContext<Pool>, input: String) -> Result<Outcome, crate::db::Error> {
+    let pool = ctx.state.clone();
+    let Some(owner) = crate::accounts::ssh_owner(&ctx) else {
         return Ok(Outcome::Rejected(crate::accounts::SSH_SIGN_IN.to_owned()));
     };
     match pick(&pool, owner, &input).await? {
@@ -217,12 +204,12 @@ pub async fn delete(
 // `k` and `j`: move the todo with that id up or down one. At either end
 // that's refused rather than silently doing nothing.
 pub async fn move_by(
-    pool: Pool,
-    owner: Option<Owner>,
+    ctx: ScreenContext<Pool>,
     input: String,
     direction: Direction,
 ) -> Result<Outcome, crate::db::Error> {
-    let Some(owner) = owner else {
+    let pool = ctx.state.clone();
+    let Some(owner) = crate::accounts::ssh_owner(&ctx) else {
         return Ok(Outcome::Rejected(crate::accounts::SSH_SIGN_IN.to_owned()));
     };
     let id = match pick(&pool, owner, &input).await? {
@@ -274,8 +261,8 @@ mod tests {
 
     type TestResult = crate::testing::TestResult;
 
-    async fn lines(pool: &crate::db::Pool) -> Result<Vec<String>, crate::db::Error> {
-        let text = text(pool.clone(), Some(crate::testing::ADA)).await?;
+    async fn lines(pool: &crate::db::Pool) -> Result<Vec<String>, sherwood::testing::BoxError> {
+        let text = text(crate::testing::ssh(pool, Some("ada")).await?).await?;
         Ok(text.lines.iter().skip(3).map(ToString::to_string).collect())
     }
 
@@ -293,11 +280,19 @@ mod tests {
 
         for title in ["Milk", "Eggs", "Bread"] {
             assert!(matches!(
-                add(pool.clone(), Some(crate::testing::ADA), title.to_owned()).await?,
+                add(
+                    crate::testing::ssh(&pool, Some("ada")).await?,
+                    title.to_owned()
+                )
+                .await?,
                 Outcome::Done
             ));
         }
-        let blank = add(pool.clone(), Some(crate::testing::ADA), "  ".to_owned()).await?;
+        let blank = add(
+            crate::testing::ssh(&pool, Some("ada")).await?,
+            "  ".to_owned(),
+        )
+        .await?;
         assert_eq!(rejected(&blank), Some("Add a title."));
         assert_eq!(
             lines(&pool).await?,
@@ -305,10 +300,14 @@ mod tests {
         );
 
         assert!(matches!(
-            done(pool.clone(), Some(crate::testing::ADA), " 2 ".to_owned()).await?,
+            done(
+                crate::testing::ssh(&pool, Some("ada")).await?,
+                " 2 ".to_owned()
+            )
+            .await?,
             Outcome::Done
         ));
-        let text = text(pool.clone(), Some(crate::testing::ADA)).await?;
+        let text = text(crate::testing::ssh(&pool, Some("ada")).await?).await?;
         let eggs = text.lines.get(4).ok_or("no line for Eggs")?;
         assert_eq!(eggs.to_string(), "#2 ☑ Eggs");
         assert!(eggs.style.add_modifier.contains(Modifier::CROSSED_OUT));
@@ -316,8 +315,7 @@ mod tests {
         // Ids stay with their todos as they move.
         for (input, direction) in [("3", Direction::Up), ("#1", Direction::Down)] {
             let outcome = move_by(
-                pool.clone(),
-                Some(crate::testing::ADA),
+                crate::testing::ssh(&pool, Some("ada")).await?,
                 input.to_owned(),
                 direction,
             )
@@ -330,16 +328,14 @@ mod tests {
         );
         // Past either end is refused, not silently ignored.
         let top = move_by(
-            pool.clone(),
-            Some(crate::testing::ADA),
+            crate::testing::ssh(&pool, Some("ada")).await?,
             "3".to_owned(),
             Direction::Up,
         )
         .await?;
         assert_eq!(rejected(&top), Some("It's already at the top."));
         let bottom = move_by(
-            pool.clone(),
-            Some(crate::testing::ADA),
+            crate::testing::ssh(&pool, Some("ada")).await?,
             "2".to_owned(),
             Direction::Down,
         )
@@ -347,7 +343,11 @@ mod tests {
         assert_eq!(rejected(&bottom), Some("It's already at the bottom."));
 
         assert!(matches!(
-            delete(pool.clone(), Some(crate::testing::ADA), "#3".to_owned()).await?,
+            delete(
+                crate::testing::ssh(&pool, Some("ada")).await?,
+                "#3".to_owned()
+            )
+            .await?,
             Outcome::Done
         ));
         assert_eq!(lines(&pool).await?, ["#1 ☐ Milk", "#2 ☑ Eggs"]);
@@ -358,7 +358,11 @@ mod tests {
             ("0", "There's no todo #0."),
             ("two", "Type a todo's #number."),
         ] {
-            let outcome = delete(pool.clone(), Some(crate::testing::ADA), input.to_owned()).await?;
+            let outcome = delete(
+                crate::testing::ssh(&pool, Some("ada")).await?,
+                input.to_owned(),
+            )
+            .await?;
             assert_eq!(rejected(&outcome), Some(message), "{input}");
         }
         assert_eq!(lines(&pool).await?.len(), 2);
@@ -369,14 +373,30 @@ mod tests {
     async fn an_id_is_never_reused() -> TestResult {
         let pool = crate::testing::database().await?;
         for title in ["Milk", "Eggs"] {
-            add(pool.clone(), Some(crate::testing::ADA), title.to_owned()).await?;
+            add(
+                crate::testing::ssh(&pool, Some("ada")).await?,
+                title.to_owned(),
+            )
+            .await?;
         }
         // The newest todo goes; a new one mustn't take its id, or a screen
         // still showing #2 would act on it.
-        delete(pool.clone(), Some(crate::testing::ADA), "2".to_owned()).await?;
-        add(pool.clone(), Some(crate::testing::ADA), "Rent".to_owned()).await?;
+        delete(
+            crate::testing::ssh(&pool, Some("ada")).await?,
+            "2".to_owned(),
+        )
+        .await?;
+        add(
+            crate::testing::ssh(&pool, Some("ada")).await?,
+            "Rent".to_owned(),
+        )
+        .await?;
         assert_eq!(lines(&pool).await?, ["#1 ☐ Milk", "#3 ☐ Rent"]);
-        let stale = delete(pool.clone(), Some(crate::testing::ADA), "2".to_owned()).await?;
+        let stale = delete(
+            crate::testing::ssh(&pool, Some("ada")).await?,
+            "2".to_owned(),
+        )
+        .await?;
         assert_eq!(rejected(&stale), Some("There's no todo #2."));
         assert_eq!(lines(&pool).await?.len(), 2);
         Ok(())
@@ -388,8 +408,7 @@ mod tests {
         crate::todos::insert(&pool, crate::testing::ADA, "Milk", None).await?;
         assert!(matches!(
             super::due(
-                pool.clone(),
-                Some(crate::testing::ADA),
+                crate::testing::ssh(&pool, Some("ada")).await?,
                 "#1 2099-10-01".to_owned()
             )
             .await?,
@@ -397,15 +416,18 @@ mod tests {
         ));
         assert_eq!(lines(&pool).await?, ["#1 ☐ Milk · 1 Oct 2099"]);
         assert!(matches!(
-            super::due(pool.clone(), Some(crate::testing::ADA), " 1 ".to_owned()).await?,
+            super::due(
+                crate::testing::ssh(&pool, Some("ada")).await?,
+                " 1 ".to_owned()
+            )
+            .await?,
             Outcome::Done
         ));
         assert_eq!(lines(&pool).await?, ["#1 ☐ Milk"]);
         // "# 1", with a space, as the other keys take it.
         assert!(matches!(
             super::due(
-                pool.clone(),
-                Some(crate::testing::ADA),
+                crate::testing::ssh(&pool, Some("ada")).await?,
                 "# 1 2099-10-01".to_owned()
             )
             .await?,
@@ -419,8 +441,11 @@ mod tests {
             ("", "Type a todo's"),
             ("9 2026-12-30", "There's no todo #9."),
         ] {
-            let outcome =
-                super::due(pool.clone(), Some(crate::testing::ADA), input.to_owned()).await?;
+            let outcome = super::due(
+                crate::testing::ssh(&pool, Some("ada")).await?,
+                input.to_owned(),
+            )
+            .await?;
             assert!(
                 rejected(&outcome).is_some_and(|m| m.starts_with(starts)),
                 "{input}"
@@ -435,8 +460,7 @@ mod tests {
         crate::todos::insert(&pool, crate::testing::ADA, "Groceries", None).await?;
         assert!(matches!(
             subtask(
-                pool.clone(),
-                Some(crate::testing::ADA),
+                crate::testing::ssh(&pool, Some("ada")).await?,
                 "#1 Milk".to_owned()
             )
             .await?,
@@ -444,8 +468,7 @@ mod tests {
         ));
         assert!(matches!(
             subtask(
-                pool.clone(),
-                Some(crate::testing::ADA),
+                crate::testing::ssh(&pool, Some("ada")).await?,
                 "1 Bread".to_owned()
             )
             .await?,
@@ -462,15 +485,27 @@ mod tests {
         );
         // One level; a title is needed.
         assert!(matches!(
-            subtask(pool.clone(), Some(crate::testing::ADA), "2 Oat".to_owned()).await?,
+            subtask(
+                crate::testing::ssh(&pool, Some("ada")).await?,
+                "2 Oat".to_owned()
+            )
+            .await?,
             Outcome::Rejected(_)
         ));
         assert!(matches!(
-            subtask(pool.clone(), Some(crate::testing::ADA), "1".to_owned()).await?,
+            subtask(
+                crate::testing::ssh(&pool, Some("ada")).await?,
+                "1".to_owned()
+            )
+            .await?,
             Outcome::Rejected(_)
         ));
         assert!(matches!(
-            subtask(pool.clone(), Some(crate::testing::ADA), "Milk".to_owned()).await?,
+            subtask(
+                crate::testing::ssh(&pool, Some("ada")).await?,
+                "Milk".to_owned()
+            )
+            .await?,
             Outcome::Rejected(_)
         ));
         Ok(())
@@ -504,7 +539,11 @@ mod tests {
             ["#1 ☐ Water the plants · ↻ a week after done"]
         );
         assert!(matches!(
-            done(pool.clone(), Some(crate::testing::ADA), "1".to_owned()).await?,
+            done(
+                crate::testing::ssh(&pool, Some("ada")).await?,
+                "1".to_owned()
+            )
+            .await?,
             Outcome::Done
         ));
         let lines = lines(&pool).await?;
@@ -542,7 +581,11 @@ mod tests {
             lines(&pool).await?,
             ["#1 ☐ Renew passport · 2 Jan 2001, overdue", "#2 ☐ Milk"]
         );
-        done(pool.clone(), Some(crate::testing::ADA), "1".to_owned()).await?;
+        done(
+            crate::testing::ssh(&pool, Some("ada")).await?,
+            "1".to_owned(),
+        )
+        .await?;
         assert_eq!(
             lines(&pool).await?.first().map(String::as_str),
             Some("#1 ☑ Renew passport · 2 Jan 2001")

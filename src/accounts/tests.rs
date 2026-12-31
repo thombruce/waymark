@@ -30,6 +30,29 @@ async fn signed_out_pages_go_to_the_login() -> TestResult {
         location(&res),
         Some("/login?next=%2Ftodos%2F3%2Fedit%3Fx%3D1")
     );
+    // Every page, so a route left without `signed_in` shows (its `Owner`
+    // would still refuse it, but with a bare 401, not the login).
+    for page in [
+        "/todos",
+        "/todos/1/edit",
+        "/calendar",
+        "/map",
+        "/places",
+        "/places/1",
+        "/places/1/edit",
+        "/places/1/locate",
+        "/kinds/1/edit",
+        "/tags/shop",
+        "/views",
+        "/views/1",
+        "/views/1/edit",
+        "/keys",
+    ] {
+        let res = app.clone().oneshot(get(page)?).await?;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER, "{page}");
+        let back = format!("/login?next={}", page.replace('/', "%2F"));
+        assert_eq!(location(&res), Some(back.as_str()), "{page}");
+    }
     // A post's own URL is POST-only: back to the page it came from instead,
     // if that's this site, else just the login.
     let tick = |from: Option<&'static str>| -> Result<_, axum::http::Error> {
@@ -241,14 +264,15 @@ async fn ssh_without_an_account_shows_nothing() -> TestResult {
     let pool = database().await?;
     crate::todos::insert(&pool, ADA, "Milk", None).await?;
     for text in [
-        crate::todos::ssh::text(pool.clone(), None).await?,
-        crate::calendar::text(pool.clone(), None).await?,
-        crate::map::ssh::text(pool.clone(), None).await?,
+        crate::todos::ssh::text(crate::testing::ssh(&pool, None).await?).await?,
+        crate::calendar::text(crate::testing::ssh(&pool, None).await?).await?,
+        crate::map::ssh::text(crate::testing::ssh(&pool, None).await?).await?,
     ] {
         let text = text.to_string();
         assert_eq!(text, crate::accounts::SSH_SIGN_IN, "{text}");
     }
-    let refused = crate::todos::ssh::add(pool, None, "Bread".to_owned()).await?;
+    let refused =
+        crate::todos::ssh::add(crate::testing::ssh(&pool, None).await?, "Bread".to_owned()).await?;
     assert!(matches!(refused, sherwood::Outcome::Rejected(_)));
     Ok(())
 }
@@ -267,8 +291,9 @@ async fn the_store_keeps_sherwoods_contracts() -> TestResult {
     Ok(())
 }
 
-// A key linked to ada is her account over SSH: her list, from the account
-// Sherwood found by the key (`ssh_owner`), not by her name.
+// A key linked to ada is her account over SSH: her list, through the
+// screen function as SSH calls it (Sherwood's `screen_context`, so
+// `ssh_owner` is tested too), from the account the key found.
 #[tokio::test]
 async fn a_linked_key_is_its_account_over_ssh() -> TestResult {
     use sherwood::accounts::{Account as _, KeyStore};
@@ -282,8 +307,16 @@ async fn a_linked_key_is_its_account_over_ssh() -> TestResult {
         .await?
         .ok_or("not found")?;
     assert_eq!(found.id(), 1);
-    let list = crate::todos::ssh::text(pool, Some(ADA)).await?.to_string();
+    let list = crate::todos::ssh::text(crate::testing::ssh(&pool, Some("ada")).await?)
+        .await?
+        .to_string();
     assert!(list.contains("Milk"), "{list}");
+    // bob's key is bob: his own (empty) list, not hers.
+    add_account(&pool, "bob").await?;
+    let his = crate::todos::ssh::text(crate::testing::ssh(&pool, Some("bob")).await?)
+        .await?
+        .to_string();
+    assert!(!his.contains("Milk"), "{his}");
     Ok(())
 }
 

@@ -149,6 +149,31 @@ pub const PASSWORD: &str = "correct horse";
 pub static PASSWORD_HASH: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| password_auth::generate_hash(PASSWORD));
 
+// What an SSH visitor's screens and actions get (Sherwood's
+// `screen_context`): signed in by their key as account `name`, or no one.
+pub async fn ssh(
+    pool: &Pool,
+    name: Option<&str>,
+) -> Result<sherwood::ScreenContext<Pool>, BoxError> {
+    use sherwood::accounts::Store;
+    let account = match name {
+        Some(name) => Some(
+            crate::accounts::Db(pool.clone())
+                .by_name(name)
+                .await?
+                .ok_or("no such account")?,
+        ),
+        None => None,
+    };
+    let sessions = crate::accounts::session_store(pool).await?;
+    let content = site(pool.clone(), None, sessions).load()?;
+    Ok(sherwood::testing::screen_context(
+        pool.clone(),
+        content,
+        account,
+    ))
+}
+
 // A test account `name`, with the test password: its owner.
 pub async fn add_account(pool: &Pool, name: &str) -> Result<crate::accounts::Owner, BoxError> {
     use sherwood::accounts::{Inserted, Store};

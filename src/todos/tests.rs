@@ -1101,8 +1101,11 @@ async fn history_stays_out_of_the_way() -> TestResult {
     )
     .await?;
     assert_eq!(open, 1);
-    let refused =
-        crate::todos::ssh::done(pool.clone(), Some(crate::testing::ADA), "2".to_owned()).await?;
+    let refused = crate::todos::ssh::done(
+        crate::testing::ssh(&pool, Some("ada")).await?,
+        "2".to_owned(),
+    )
+    .await?;
     assert!(matches!(refused, sherwood::Outcome::Rejected(_)));
 
     // A repeating todo's sub-task left open stays with its history: off

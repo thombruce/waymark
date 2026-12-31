@@ -82,12 +82,15 @@ impl KeyStore for Db {
     }
 
     async fn link_key(&self, account: i64, key: &SshKey) -> Result<Inserted<Key>, Error> {
+        // Dated by Waymark's day (UTC, `dates::today`), not the database
+        // server's timezone, which can be a day apart near midnight.
         let inserted = sqlx::query!(
-            "INSERT INTO ssh_keys (user_id, key, fingerprint) VALUES ($1, $2, $3)
+            "INSERT INTO ssh_keys (user_id, key, fingerprint, added) VALUES ($1, $2, $3, $4)
              RETURNING id, added",
             account,
             key.openssh(),
-            key.fingerprint()
+            key.fingerprint(),
+            crate::dates::today()
         )
         .fetch_one(&self.0)
         .await;
