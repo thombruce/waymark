@@ -219,6 +219,7 @@ async fn another_accounts_data_is_out_of_sight() -> TestResult {
         ("/views", "Shop"),
         ("/events", "Ski trip"),
         ("/events/1", "Milk"),
+        ("/calendar", "Ski trip"),
         ("/calendar", "Milk"),
         ("/map", "Milk"),
         ("/places/1", "Milk"),

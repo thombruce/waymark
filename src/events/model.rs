@@ -54,6 +54,32 @@ impl Event {
         rule.next(Some(self.starts), self.starts.day(), after)
     }
 
+    // The days it's on from `first` to `last` (inclusive): each
+    // occurrence's, a span's every day, worked out from its rule (never
+    // copied), each with the start of its occurrence. Occurrences don't
+    // overlap (`check`); a row that skipped it still lists a day once.
+    pub(super) fn days(&self, first: Date, last: Date) -> Vec<(Date, Date)> {
+        let length = self.length();
+        let mut days = Vec::new();
+        let mut start = self.next(first);
+        while let Some(occurrence) = start.filter(|start| *start <= last) {
+            let mut day = Some(occurrence.max(first));
+            let end = occurrence
+                .checked_add(length)
+                .unwrap_or(occurrence)
+                .min(last);
+            while let Some(date) = day.filter(|date| *date <= end) {
+                days.push((date, occurrence));
+                day = date.next_day();
+            }
+            start = self
+                .repeat()
+                .and_then(|rule| rule.next(Some(occurrence), self.starts.day(), occurrence));
+        }
+        days.dedup_by_key(|(date, _)| *date);
+        days
+    }
+
     // When, short: "25 Dec", or "3 Feb – 8 Feb" for a span, from `start`
     // (an occurrence's).
     pub(super) fn when(&self, start: Date, today: Date) -> String {
@@ -227,6 +253,65 @@ mod tests {
             "its second day"
         );
         assert_eq!(trip.when(trip.starts, day("2027-01-01")?), "3 Feb – 8 Feb");
+        Ok(())
+    }
+
+    // A month's days: a yearly one's this year, a monthly one each month on
+    // its day (the 31st clamped, not drifting), a span's every day, cut to
+    // the month at either end.
+    #[test]
+    fn days_in_a_month_are_worked_out() -> Result<(), &'static str> {
+        let day = |iso| dates::parse(iso).ok_or("date");
+        let (first, last) = (day("2027-02-01")?, day("2027-02-28")?);
+        let on =
+            |e: Event| -> Vec<u8> { e.days(first, last).iter().map(|(d, _)| d.day()).collect() };
+        assert_eq!(
+            on(event("2020-02-14", None, Some((1, "year"))).ok_or("e")?),
+            [14]
+        );
+        assert_eq!(
+            on(event("2026-12-31", None, Some((1, "month"))).ok_or("e")?),
+            [28]
+        );
+        assert_eq!(
+            on(event("2027-01-31", None, Some((1, "month"))).ok_or("e")?),
+            [28]
+        );
+        assert_eq!(
+            on(event("2027-02-03", None, Some((1, "week"))).ok_or("e")?),
+            [3, 10, 17, 24]
+        );
+        assert_eq!(
+            on(event("2027-01-30", Some("2027-02-02"), None).ok_or("e")?),
+            [1, 2],
+            "under way"
+        );
+        assert_eq!(
+            on(event("2027-02-26", Some("2027-03-02"), None).ok_or("e")?),
+            [26, 27, 28]
+        );
+        assert_eq!(
+            on(event("2027-01-29", Some("2027-01-30"), Some((1, "week"))).ok_or("e")?),
+            [5, 6, 12, 13, 19, 20, 26, 27]
+        );
+        assert!(on(event("2027-03-01", None, None).ok_or("e")?).is_empty());
+        assert!(
+            on(event("2026-02-14", None, None).ok_or("e")?).is_empty(),
+            "past"
+        );
+        let march = event("2027-01-31", None, Some((1, "month"))).ok_or("e")?;
+        assert_eq!(
+            march.days(day("2027-03-01")?, day("2027-03-31")?),
+            [(day("2027-03-31")?, day("2027-03-31")?)]
+        );
+        // Stepping on from February's clamped 28th goes back to the 31st.
+        let spanning = event("2027-01-31", Some("2027-02-02"), Some((1, "month"))).ok_or("e")?;
+        let march: Vec<u8> = spanning
+            .days(day("2027-03-01")?, day("2027-03-31")?)
+            .iter()
+            .map(|(d, _)| d.day())
+            .collect();
+        assert_eq!(march, [1, 2, 31], "no drift");
         Ok(())
     }
 

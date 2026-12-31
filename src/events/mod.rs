@@ -9,5 +9,5 @@ mod web;
 #[cfg(test)]
 mod tests;
 
-pub use store::choices;
+pub use store::{choices, on_days};
 pub use web::*;

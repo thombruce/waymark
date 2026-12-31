@@ -284,6 +284,13 @@ form[action$="/edit"] > button + a {
   white-space: nowrap;
 }
 
+/* Events, before a day's todos: bold, as what's on rather than what's to
+   do. */
+#calendar [data-events] a,
+#agenda [data-events] a {
+  font-weight: var(--font-weight-bold);
+}
+
 #calendar a[data-done],
 #agenda a[data-done] {
   text-decoration: line-through;

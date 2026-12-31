@@ -1,7 +1,8 @@
-// The calendar at /calendar: a month of todos by their due dates. On a wide
+// The calendar at /calendar: a month of events (each day they're on,
+// repeats worked out) and todos by their due dates. On a wide
 // screen, a month grid (a table: a caption for the month, a column per
 // weekday, a row per week; today marked aria-current="date"); on a narrow
-// one, the same month as an agenda, the days with todos in a list. Both are
+// one, the same month as an agenda, the days with either in a list. Both are
 // in the page and CSS shows one. Weeks start on Monday.
 use std::collections::BTreeMap;
 
@@ -40,9 +41,16 @@ pub async fn show(
     let today = dates::today();
     let first = first_of(&query.month).unwrap_or_else(|| start_of(today));
     let last = end_of(first);
-    match todos::due_between(&pool, owner, first, last).await {
-        Ok(todos) => {
-            let body = calendar(first, last, today, &todos);
+    let read = async {
+        let todos = todos::due_between(&pool, owner, first, last).await?;
+        Ok::<_, crate::db::Error>((
+            todos,
+            crate::events::on_days(&pool, owner, first, last).await?,
+        ))
+    };
+    match read.await {
+        Ok((todos, events)) => {
+            let body = calendar(first, last, today, &todos, &events);
             let title = month_name(first);
             Html(page(&title, &body, &content)).into_response()
         }
@@ -114,8 +122,14 @@ fn by_day(todos: &[Todo]) -> BTreeMap<Date, Vec<&Todo>> {
     days
 }
 
-fn calendar(first: Date, last: Date, today: Date, todos: &[Todo]) -> Markup {
+// A day's events: id and title (`events::on_days`).
+type Events = BTreeMap<Date, Vec<(i64, String)>>;
+
+fn calendar(first: Date, last: Date, today: Date, todos: &[Todo], events: &Events) -> Markup {
     let days = by_day(todos);
+    // The agenda's days: any with an event or a todo.
+    let agenda: std::collections::BTreeSet<Date> =
+        days.keys().chain(events.keys()).copied().collect();
     // No months before year 1 (dates start there).
     let previous = first
         .previous_day()
@@ -158,6 +172,7 @@ fn calendar(first: Date, last: Date, today: Date, todos: &[Todo]) -> Markup {
                                 @match day {
                                     Some(date) => td aria-current=[(date == today).then_some("date")] {
                                         time datetime=(date) { (date.day()) }
+                                        (day_events(events.get(&date), true))
                                         (day_todos(days.get(&date), true))
                                     },
                                     None => td {},
@@ -170,18 +185,35 @@ fn calendar(first: Date, last: Date, today: Date, todos: &[Todo]) -> Markup {
         }
         section id="agenda" aria-labelledby="agenda-month" {
             h2 id="agenda-month" { (month_name(first)) }
-            @if days.is_empty() {
-                p { "Nothing due in " (first.month()) "." }
+            @if agenda.is_empty() {
+                p { "Nothing on in " (first.month()) "." }
             } @else {
                 ul {
-                    @for (due, todos) in &days {
+                    @for day in &agenda {
                         li {
-                            time datetime=(due)
-                                aria-current=[(*due == today).then_some("date")] {
-                                (day_name(*due, today))
+                            time datetime=(day)
+                                aria-current=[(*day == today).then_some("date")] {
+                                (day_name(*day, today))
                             }
-                            (day_todos(Some(todos), false))
+                            (day_events(events.get(day), false))
+                            (day_todos(days.get(day), false))
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A day's events, each linking to its page, a list of their own (named, so
+// it's heard apart from the todos'), cut to fit in the grid as todos are.
+fn day_events(events: Option<&Vec<(i64, String)>>, cut: bool) -> Markup {
+    html! {
+        @if let Some(events) = events {
+            ul aria-label="Events" data-events {
+                @for (id, title) in events {
+                    li {
+                        a href=(format!("/events/{id}")) title=[cut.then_some(title)] { (title) }
                     }
                 }
             }
@@ -220,26 +252,32 @@ pub async fn text(ctx: ScreenContext<Pool>) -> Result<Text<'static>, crate::db::
     let today = dates::today();
     let first = start_of(today);
     let todos = todos::due_between(&pool, owner, first, end_of(first)).await?;
+    let events = crate::events::on_days(&pool, owner, first, end_of(first)).await?;
     let days = by_day(&todos);
+    let agenda: std::collections::BTreeSet<Date> =
+        days.keys().chain(events.keys()).copied().collect();
     let dim = Style::default().add_modifier(Modifier::DIM);
     let mut lines = vec![
         Line::styled(
             month_name(first),
             Style::default().add_modifier(Modifier::BOLD),
         ),
-        Line::styled("This month's todos by due date.", dim),
+        Line::styled("This month's events, and todos by due date.", dim),
         Line::default(),
     ];
-    if days.is_empty() {
-        lines.push(Line::from(format!("Nothing due in {}.", first.month())));
+    if agenda.is_empty() {
+        lines.push(Line::from(format!("Nothing on in {}.", first.month())));
     }
-    for (due, todos) in &days {
-        let name = day_name(*due, today);
+    for day in &agenda {
+        let name = day_name(*day, today);
         lines.push(Line::styled(
             name,
             Style::default().add_modifier(Modifier::BOLD),
         ));
-        for todo in todos {
+        for (_, title) in events.get(day).into_iter().flatten() {
+            lines.push(Line::from(format!("  ◆ {title}")));
+        }
+        for todo in days.get(day).into_iter().flatten() {
             let mark = if todo.done { "☑" } else { "☐" };
             let line = format!("  #{} {mark} {}", todo.id, todo.label());
             lines.push(if todo.done {
@@ -309,6 +347,11 @@ mod tests {
         let today = crate::dates::today();
         crate::todos::insert(&pool, crate::testing::ADA, "Today's thing", Some(today)).await?;
         crate::todos::insert(&pool, crate::testing::ADA, "Undated", None).await?;
+        crate::testing::exec(
+            &pool,
+            &format!("INSERT INTO events (user_id, title, starts) VALUES (1, 'Party', '{today}')"),
+        )
+        .await?;
         let text = super::text(crate::testing::ssh(&pool, Some("ada")).await?).await?;
         let lines: Vec<String> = text.lines.iter().map(ToString::to_string).collect();
         assert_eq!(
@@ -318,6 +361,13 @@ mod tests {
         assert_eq!(
             lines.last().map(String::as_str),
             Some("  #1 ☐ Today's thing")
+        );
+        let party = lines.iter().position(|l| l == "  ◆ Party");
+        assert!(
+            party.is_some_and(|at| lines
+                .get(at + 1)
+                .is_some_and(|l| l.contains("Today's thing"))),
+            "{lines:?}"
         );
         assert!(!lines.iter().any(|l| l.contains("Undated")), "{lines:?}");
         Ok(())
