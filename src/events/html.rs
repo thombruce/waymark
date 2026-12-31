@@ -21,12 +21,12 @@ pub(super) fn row(event: &Event, start: Date, today: Date) -> Markup {
 // When (from `start`), how it repeats, and where.
 pub(super) fn details(event: &Event, start: Date, today: Date) -> Markup {
     html! {
-        span data-when { time datetime=(start) { (event.when(start, today)) } }
+        small data-when { time datetime=(start) { (event.when(start, today)) } }
         @if let Some(rule) = event.repeat() {
-            " " span data-repeat { "↻ " (rule.label()) }
+            " " small data-repeat { "↻ " (rule.label()) }
         }
         @if let (Some(id), Some(place)) = (event.place_id, &event.place) {
-            " " span data-place { "at " a href=(format!("/places/{id}")) { (place) } }
+            " " small data-place { "at " a href=(format!("/places/{id}")) { (place) } }
         }
     }
 }

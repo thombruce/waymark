@@ -240,9 +240,8 @@ fn day_todos(todos: Option<&Vec<&Todo>>, cut: bool) -> Markup {
                 @for todo in todos {
                     li {
                         a href=(format!("/todos/{}/edit", todo.id))
-                            title=[cut.then(|| todo.label())]
-                            data-done[todo.done] {
-                            (todo.label())
+                            title=[cut.then(|| todo.label())] {
+                            @if todo.done { s { (todo.label()) } } @else { (todo.label()) }
                         }
                     }
                 }

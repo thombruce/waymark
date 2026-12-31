@@ -234,13 +234,13 @@ fn card(todo: &Todo, list: &[Todo], column: Column, today: Date, focused: bool) 
             tabindex=[focused.then_some("-1")] autofocus[focused] {
             a href=(format!("/todos/{}/edit", todo.id)) { (todo.title) }
             @if let Some(at) = todo.at() {
-                span data-place { (at) }
+                small data-place { (at) }
             }
             @if let Some(due) = todo.due {
                 (todos::due_date(todo.id, due, todo.done, today))
             }
             @if !subs.is_empty() {
-                span data-subtasks { (done) " of " (subs.len()) " done" }
+                small data-subtasks { (done) " of " (subs.len()) " done" }
             }
             form method="post" action=(action)
                 hx-post=(action) hx-target="#board" hx-swap="outerHTML" {
@@ -326,7 +326,7 @@ mod tests {
         assert_eq!(column_of(&board().await?, 1).as_deref(), Some("doing"));
         let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
         assert!(
-            list.contains(r#"<span id="stage-1" data-stage>in progress</span>"#),
+            list.contains(r#"<small id="stage-1" data-stage>in progress</small>"#),
             "{list}"
         );
         let ssh = crate::todos::ssh::text(ssh_for_ada(&pool).await?)

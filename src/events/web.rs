@@ -160,7 +160,9 @@ pub async fn here(
             ul id="event-todos" {
                 @for todo in &todos {
                     li {
-                        a href=(format!("/todos/{}/edit", todo.id)) { (todo.label()) }
+                        a href=(format!("/todos/{}/edit", todo.id)) {
+                            @if todo.done { s { (todo.label()) } } @else { (todo.label()) }
+                        }
                         @if todo.done { " (done)" }
                     }
                 }

@@ -254,8 +254,13 @@ pub async fn titles(app: &Router) -> Result<Vec<String>, BoxError> {
         .filter_map(|li| li.split(r#"<label for="done-"#).nth(1))
         .filter_map(|rest| rest.split_once('>'))
         .filter_map(|(_, rest)| rest.split("</label>").next())
-        .map(str::to_owned)
+        .map(unstruck)
         .collect())
+}
+
+// A title as shown, a done one's `<s>` taken off.
+fn unstruck(title: &str) -> String {
+    title.replace("<s>", "").replace("</s>", "")
 }
 
 // "Pick up groceries" (1) with sub-tasks Milk (2) and Bread (3), then
@@ -346,7 +351,7 @@ pub fn here_labels(page: &str) -> Vec<String> {
         .skip(1)
         .filter_map(|rest| rest.split_once('>'))
         .filter_map(|(_, rest)| rest.split("</label>").next())
-        .map(str::to_owned)
+        .map(unstruck)
         .collect()
 }
 

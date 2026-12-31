@@ -48,12 +48,12 @@ async fn the_map_shows_a_days_todos_by_place() -> TestResult {
     // Today: the undated, today's and the overdue; not tomorrow's, the
     // done, or the unlocated place's.
     let page = body_string(app.clone().oneshot(get("/map")?).await?).await?;
-    assert!(page.contains(r#"<li data-lat="54.3" data-lon="-2.8" data-when="any"><strong>Home</strong><ul><li><a href="/todos/1/edit">Paint</a> <span data-when="any">any time</span>"#), "{page}");
+    assert!(page.contains(r#"<li data-lat="54.3" data-lon="-2.8" data-when="any"><strong>Home</strong><ul><li><a href="/todos/1/edit">Paint</a> <small data-when="any">any time</small>"#), "{page}");
     assert!(
         page.contains(r#"data-when="overdue"><strong>Tesco</strong>"#),
         "{page}"
     );
-    assert!(page.contains(r#"<span data-when="overdue">"#), "{page}");
+    assert!(page.contains(r#"<small data-when="overdue">"#), "{page}");
     assert!(page.contains(">Milk</a>"), "{page}");
     for absent in ["Check-up", "Eggs", "Wander", "Lost"] {
         assert!(!page.contains(absent), "{absent}: {page}");
@@ -96,7 +96,7 @@ async fn the_map_shows_a_days_todos_by_place() -> TestResult {
         .oneshot(get(&format!("/map?day={overdue}"))?)
         .await?;
     let page = body_string(res).await?;
-    assert!(page.contains(r#"<span data-when="overdue">"#), "{page}");
+    assert!(page.contains(r#"<small data-when="overdue">"#), "{page}");
     assert!(
         page.contains(">Bread</a>") && !page.contains("Milk"),
         "{page}"
@@ -129,7 +129,7 @@ async fn a_kinds_todos_are_at_every_place_of_it_on_the_map() -> TestResult {
     crate::testing::exec(&pool, "UPDATE todos SET kind_id = 1").await?;
     let page = body_string(app.oneshot(get("/map")?).await?).await?;
     // At both supermarkets, saying why; not at home.
-    assert_eq!(page.matches(r#">Milk</a> <span data-when="any">any time</span> <span data-via>any supermarket</span>"#).count(), 2, "{page}");
+    assert_eq!(page.matches(r#">Milk</a> <small data-when="any">any time</small> <small data-via>any supermarket</small>"#).count(), 2, "{page}");
     assert!(
         page.contains("<strong>Co-op</strong>") && page.contains("<strong>Tesco</strong>"),
         "{page}"

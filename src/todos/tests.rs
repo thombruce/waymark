@@ -107,7 +107,7 @@ async fn ticking_and_deleting_answer_with_the_item() -> TestResult {
         "{body}"
     );
     assert!(
-        body.contains(r#"<label for="done-1">Milk</label>"#),
+        body.contains(r#"<label for="done-1"><s>Milk</s></label>"#),
         "{body}"
     );
     // The same post again leaves it ticked: set, not toggled.
@@ -130,6 +130,7 @@ async fn ticking_and_deleting_answer_with_the_item() -> TestResult {
         page.contains(r#"id="done-1" name="done" autocomplete"#),
         "{page}"
     );
+    assert!(!page.contains("<s>Milk</s>"), "unticked, unstruck: {page}");
 
     // Deleting answers htmx with the list, focus back in the form (the
     // button pressed is gone).
@@ -304,7 +305,7 @@ async fn todos_can_be_due_and_show_when_overdue() -> TestResult {
     let page = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
     assert!(
         page.contains(
-            r#"<span id="due-1" data-due data-overdue><time datetime="2001-01-02">2 Jan 2001</time>, overdue</span>"#
+            r#"<small id="due-1" data-due data-overdue><time datetime="2001-01-02">2 Jan 2001</time>, overdue</small>"#
         ),
         "{page}"
     );
@@ -330,7 +331,7 @@ async fn todos_can_be_due_and_show_when_overdue() -> TestResult {
     let page = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
     assert!(
         page.contains(
-            r#"<span id="due-1" data-due><time datetime="2001-01-02">2 Jan 2001</time></span>"#
+            r#"<small id="due-1" data-due><time datetime="2001-01-02">2 Jan 2001</time></small>"#
         ),
         "{page}"
     );
@@ -571,7 +572,7 @@ async fn sub_tasks_drill_down_and_edit_with_their_parent() -> TestResult {
         .oneshot(post("/todos/2/done", "done=on", false)?)
         .await?;
     let page = body_string(app.clone().oneshot(get("/todos/1/edit")?).await?).await?;
-    assert!(page.contains(r#"<h2 id="subtasks-heading">Sub-tasks</h2><ul><li><a href="/todos/2/edit">Milk</a> (done)</li><li><a href="/todos/3/edit">Bread</a></li>"#), "{page}");
+    assert!(page.contains(r#"<h2 id="subtasks-heading">Sub-tasks</h2><ul><li><a href="/todos/2/edit"><s>Milk</s></a> (done)</li><li><a href="/todos/3/edit">Bread</a></li>"#), "{page}");
     let page = body_string(app.clone().oneshot(get("/todos/2/edit")?).await?).await?;
     assert!(
         page.contains(r#"A sub-task of <a href="/todos/1/edit">Pick up groceries</a>"#),
@@ -961,7 +962,7 @@ async fn repeating_todos_come_again_when_ticked() -> TestResult {
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
     assert!(
-        list.contains(r#"<span id="repeat-1" data-repeat>↻ every week</span>"#),
+        list.contains(r#"<small id="repeat-1" data-repeat>↻ every week</small>"#),
         "{list}"
     );
     assert!(
@@ -1163,7 +1164,7 @@ async fn history_stays_out_of_the_way() -> TestResult {
     )
     .await?;
     assert!(
-        calendar.contains(">S</a>") && !calendar.contains("/todos/5/edit"),
+        calendar.contains("><s>S</s></a>") && !calendar.contains("/todos/5/edit"),
         "{calendar}"
     );
     Ok(())
@@ -1205,7 +1206,7 @@ async fn the_calendar_shows_a_month_of_due_todos() -> TestResult {
     );
     // Each todo in its day, linking to its edit page; done ones marked.
     assert!(
-        page.contains(r#"<time datetime="2099-10-05">5</time><ul><li><a href="/todos/1/edit" title="Plant bulbs" data-done>Plant bulbs</a>"#),
+        page.contains(r#"<time datetime="2099-10-05">5</time><ul><li><a href="/todos/1/edit" title="Plant bulbs"><s>Plant bulbs</s></a>"#),
         "{page}"
     );
     assert!(
@@ -1689,7 +1690,10 @@ async fn deep_sub_tasks_on_the_list_and_checklists() -> TestResult {
     );
 
     let page = body_string(app.clone().oneshot(get("/tags/shop")?).await?).await?;
-    let (later, lowest_at) = (page.find(">Later</label>"), page.find(">Lowest</label>"));
+    let (later, lowest_at) = (
+        page.find(">Later</label>"),
+        page.find("><s>Lowest</s></label>"),
+    );
     assert!(
         later.is_some() && later < lowest_at,
         "open before done, five levels down: {page}"
@@ -1710,5 +1714,21 @@ async fn deep_sub_tasks_on_the_list_and_checklists() -> TestResult {
             "{title}"
         );
     }
+    Ok(())
+}
+
+// A ticked sub-task is struck; its parent, answering for it, isn't.
+#[tokio::test]
+async fn a_ticked_sub_task_leaves_its_parent_unstruck() -> TestResult {
+    let app = groceries().await?;
+    let item = body_string(app.oneshot(post("/todos/2/done", "done=on", true)?).await?).await?;
+    assert!(
+        item.contains(r#"<label for="done-2"><s>Milk</s></label>"#),
+        "{item}"
+    );
+    assert!(
+        item.contains(r#"<label for="done-1">Pick up groceries</label>"#),
+        "{item}"
+    );
     Ok(())
 }

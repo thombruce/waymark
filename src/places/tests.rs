@@ -63,7 +63,7 @@ async fn todos_can_be_at_named_places() -> TestResult {
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
     assert!(
-        list.contains(r#"<span id="place-1" data-place>at Tesco Kendal</span>"#),
+        list.contains(r#"<small id="place-1" data-place>at Tesco Kendal</small>"#),
         "{list}"
     );
     assert!(
@@ -95,7 +95,7 @@ async fn todos_can_be_at_named_places() -> TestResult {
 
     // The places page lists each with its address and todos.
     let page = body_string(app.clone().oneshot(get("/places")?).await?).await?;
-    assert!(page.contains(r#"<a href="/places/1">Tesco Kendal</a> <span data-address>Sandes Ave, Kendal</span> <span data-unlocated>· Not found on the map; edit it to try again.</span><ul><li><a href="/todos/1/edit">Milk</a>"#), "{page}");
+    assert!(page.contains(r#"<a href="/places/1">Tesco Kendal</a> <small data-address>Sandes Ave, Kendal</small> <small data-unlocated>· Not found on the map; edit it to try again.</small><ul><li><a href="/todos/1/edit">Milk</a>"#), "{page}");
     assert!(
         page.contains(r#"<a href="/places/2">Home</a></li>"#),
         "{page}"
@@ -106,14 +106,14 @@ async fn todos_can_be_at_named_places() -> TestResult {
         .oneshot(post("/todos/1/done", "done=on", false)?)
         .await?;
     let page = body_string(app.clone().oneshot(get("/places")?).await?).await?;
-    assert!(page.contains("data-done>Milk</a> (done)</li>"), "{page}");
+    assert!(page.contains("<s>Milk</s></a> (done)</li>"), "{page}");
 
     // Renaming shows everywhere; deleting leaves the todo, placeless.
     app.clone()
         .oneshot(post("/places/1/edit", "name=Tesco&address=", false)?)
         .await?;
     let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
-    assert!(list.contains(">at Tesco</span>"), "{list}");
+    assert!(list.contains(">at Tesco</small>"), "{list}");
     let res = app
         .clone()
         .oneshot(post("/places/1/delete", "", false)?)
@@ -304,7 +304,7 @@ async fn places_have_kinds() -> TestResult {
         )?)
         .await?;
     let page = body_string(app.clone().oneshot(get("/places")?).await?).await?;
-    assert!(page.contains(r#"<ul id="kinds"><li><a href="/kinds/2/edit">bakery</a> <span data-kind-places>Co-op</span></li><li><a href="/kinds/1/edit">supermarket</a> <span data-kind-places>Co-op, Tesco</span></li></ul>"#), "{page}");
+    assert!(page.contains(r#"<ul id="kinds"><li><a href="/kinds/2/edit">bakery</a> <small data-kind-places>Co-op</small></li><li><a href="/kinds/1/edit">supermarket</a> <small data-kind-places>Co-op, Tesco</small></li></ul>"#), "{page}");
     let form = body_string(app.clone().oneshot(get("/places/2/edit")?).await?).await?;
     assert!(form.contains(r#"<input type="checkbox" id="kind-1" name="kinds" value="1" checked><label for="kind-1">supermarket</label>"#), "{form}");
     assert!(
@@ -322,7 +322,7 @@ async fn places_have_kinds() -> TestResult {
         .await?;
     let page = body_string(app.clone().oneshot(get("/places")?).await?).await?;
     assert!(
-        page.contains("supermarket</a> <span data-kind-places>Co-op</span>"),
+        page.contains("supermarket</a> <small data-kind-places>Co-op</small>"),
         "{page}"
     );
 
@@ -368,7 +368,7 @@ async fn places_have_kinds() -> TestResult {
         .oneshot(post("/kinds/1/delete", "", false)?)
         .await?;
     let page = body_string(app.clone().oneshot(get("/places")?).await?).await?;
-    assert!(page.contains(r#"<ul id="kinds"><li><a href="/kinds/2/edit">baker</a> <span data-kind-places>Co-op</span></li></ul>"#), "{page}");
+    assert!(page.contains(r#"<ul id="kinds"><li><a href="/kinds/2/edit">baker</a> <small data-kind-places>Co-op</small></li></ul>"#), "{page}");
     let res = app.oneshot(get("/kinds/1/edit")?).await?;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
     Ok(())
@@ -395,7 +395,7 @@ async fn todos_can_be_at_a_kind_of_place() -> TestResult {
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
     assert!(
-        list.contains(r#"<span id="place-1" data-place>at any supermarket</span>"#),
+        list.contains(r#"<small id="place-1" data-place>at any supermarket</small>"#),
         "{list}"
     );
     assert!(list.contains(r#"aria-describedby="place-1""#), "{list}");
@@ -422,7 +422,7 @@ async fn todos_can_be_at_a_kind_of_place() -> TestResult {
         )?)
         .await?;
     let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
-    assert!(list.contains(">at Co-op</span>"), "{list}");
+    assert!(list.contains(">at Co-op</small>"), "{list}");
 
     app.clone()
         .oneshot(post(
@@ -597,7 +597,7 @@ async fn a_place_lists_everything_that_can_be_done_there() -> TestResult {
     );
     assert!(
         page.contains(
-            r#"<label for="here-done-1">Milk</label> <span id="here-via-1" data-via>any supermarket</span>"#
+            r#"<label for="here-done-1">Milk</label> <small id="here-via-1" data-via>any supermarket</small>"#
         ),
         "{page}"
     );

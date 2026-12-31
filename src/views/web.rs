@@ -86,7 +86,7 @@ async fn views_page(
                 @for (view, tags) in &views {
                     li {
                         a href=(format!("/views/{}", view.id)) { (view.name) }
-                        " " span data-summary { (summary(view, tags)) }
+                        " " small data-summary { (summary(view, tags)) }
                     }
                 }
             }
@@ -152,7 +152,7 @@ pub async fn view(
     let body = html! {
         h1 { (view.name) }
         p {
-            span data-summary { (summary(&view, &tags)) }
+            small data-summary { (summary(&view, &tags)) }
             " · "
             a href=(format!("/views/{id}/edit")) { "Edit view" }
         }
