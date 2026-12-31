@@ -335,7 +335,7 @@ async fn places_page(
     let body = html! {
         h1 { "Places" }
         form method="post" action="/places" {
-            (fields("New place", draft, problem, problem.is_some()))
+            (fields("New place", draft, problem, false))
             button { "Add" }
         }
         @if places.is_empty() {

@@ -86,7 +86,7 @@ pub(super) fn edit_page(
     let body = html! {
         h1 { "Edit place" }
         form method="post" action=(action("edit")) {
-            (fields("Name", draft, problem, new_refused.is_none()))
+            (fields("Name", draft, problem, true))
             // What kinds of place it is ("supermarket"), so todos at a kind
             // count here.
             fieldset {
@@ -138,7 +138,7 @@ pub(super) fn fields(
     html! {
         // A new kind's is shown at its own field, in the kinds fieldset.
         @if let Some(problem) = problem.filter(|p| p.field != "new_kind") {
-            (sherwood::form::error(problem.field, problem.message))
+            (problem.error())
         }
         label for="name" { (name_label) }
         input id="name" name="name" value=(draft.name) required autocomplete="off"

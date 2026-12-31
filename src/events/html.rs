@@ -44,7 +44,7 @@ pub(super) fn fields(draft: &Draft, problem: Option<Refusal>, places: &[Place]) 
     let unit = draft.repeat_unit.trim();
     html! {
         @if let Some(problem) = problem {
-            (sherwood::form::error(problem.field, problem.message))
+            (problem.error())
         }
         label for="title" { "Title" }
         input id="title" name="title" value=(draft.title) required autocomplete="off"

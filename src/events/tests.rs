@@ -133,11 +133,18 @@ async fn events_are_checked_edited_and_deleted() -> TestResult {
             page.contains(&format!(r#"id="{field}-error""#)),
             "{field}: {page}"
         );
+        // Its own input marked, focused and described (`id="title"`, not
+        // `title-error`'s).
+        let tag = page
+            .split(&format!(r#"id="{field}""#))
+            .nth(1)
+            .and_then(|rest| rest.split('>').next())
+            .unwrap_or_default();
         assert!(
-            page.contains(&format!(
-                r#"aria-invalid="true" aria-describedby="{field}-error""#
+            tag.contains(&format!(
+                r#"autofocus aria-invalid="true" aria-describedby="{field}-error""#
             )),
-            "{field} marked: {page}"
+            "{field} marked: {tag}"
         );
     }
     assert_eq!(count(&pool, "SELECT COUNT(*) FROM events").await?, 0);

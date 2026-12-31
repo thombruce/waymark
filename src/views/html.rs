@@ -42,7 +42,7 @@ pub(super) fn fields(draft: &Draft, problem: Option<Refusal>) -> Markup {
     let done_marks = Marks::of(problem, "done");
     html! {
         @if let Some(problem) = problem {
-            (sherwood::form::error(problem.field, problem.message))
+            (problem.error())
         }
         label for="name" { "Name" }
         input id="name" name="name" value=(draft.name) required autocomplete="off"

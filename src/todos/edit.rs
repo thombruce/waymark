@@ -309,7 +309,7 @@ fn edit_page(
         titles,
         history,
     } = loaded;
-    let (sub_title, sub_problem): (&str, Option<&str>) = match adding {
+    let (sub_title, sub_problem) = match adding {
         SubForm::Refused { title, message } => (title, Some(message)),
         _ => ("", None),
     };
@@ -488,7 +488,7 @@ fn repeat_fields(draft: &Draft, problem: Option<Refusal>, history: &[Option<Date
         fieldset {
             legend { "Repeat" }
             @if let Some(problem) = message {
-                (sherwood::form::error(problem.field, problem.message))
+                (problem.error())
             }
             label for="repeat_from" { "Repeats" }
             select id="repeat_from" name="repeat_from" autofocus[from_marks.focus]

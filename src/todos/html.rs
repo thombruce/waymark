@@ -111,7 +111,7 @@ pub fn fields(title_label: &str, draft: &Draft, problem: Option<Refusal>, focus:
     html! {
         // The repeat fields' messages are shown in their fieldset.
         @if let Some(problem) = problem.filter(|p| !p.field.starts_with("repeat_")) {
-            (sherwood::form::error(problem.field, problem.message))
+            (problem.error())
         }
         label for="title" { (title_label) }
         input id="title" name="title" value=(draft.title) required list="suggestions"
