@@ -148,24 +148,25 @@ pub(super) fn check(draft: &Draft, places: &[i64]) -> Result<Checked, Refusal> {
             else {
                 return refuse("repeat_every", "Repeat every 1 to 999.");
             };
+            // A span repeating must end before it comes round again, at its
+            // shortest gap (a ten-day trip weekly, or a 31-day one monthly,
+            // would overlap itself). ponytail: months as 28 days, years as
+            // 365, a little stricter than the calendar for every 2+ months.
+            let gap = i64::from(every).saturating_mul(match unit {
+                repeat::Unit::Day => 1,
+                repeat::Unit::Week => 7,
+                repeat::Unit::Month => 28,
+                repeat::Unit::Year => 365,
+            });
+            let length = ends.map_or(0, |ends| {
+                i64::from(ends.to_julian_day().saturating_sub(starts.to_julian_day()))
+            });
+            if length >= gap {
+                return refuse("ends", "End it before it comes round again.");
+            }
             Some((every, unit.column()))
         }
     };
-    // A span repeating must end before it comes round again (a ten-day
-    // trip weekly would overlap itself).
-    if let (Some(ends), Some((every, unit))) = (ends, repeat) {
-        let rule = Repeat {
-            every: i64::from(every),
-            unit: repeat::Unit::parse(unit).unwrap_or(repeat::Unit::Day),
-            from: repeat::From::Due,
-        };
-        if rule
-            .next(Some(starts), starts.day(), starts)
-            .is_some_and(|again| ends >= again)
-        {
-            return refuse("ends", "End it before it comes round again.");
-        }
-    }
     let place = match draft.place.trim() {
         "" => None,
         place => match place.parse::<i64>().ok().filter(|id| places.contains(id)) {
@@ -268,6 +269,20 @@ mod tests {
             field(draft("2027-02-03", "2027-02-09", "week", "1", "")),
             None,
             "ends before the next"
+        );
+        assert_eq!(
+            field(draft("2027-01-01", "2027-01-31", "month", "1", "")),
+            Some("ends"),
+            "February's shorter"
+        );
+        assert_eq!(
+            field(draft("2027-01-31", "2027-02-27", "month", "1", "")),
+            None
+        );
+        assert_eq!(
+            field(draft("2027-03-01", "2028-02-29", "year", "1", "")),
+            Some("ends"),
+            "a leap year's longer"
         );
         let same_day =
             check(&draft("2027-02-03", "2027-02-03", "", "", ""), &[]).map_err(|_| "refused")?;

@@ -55,11 +55,15 @@ async fn events_page(
     };
     let today = dates::today();
     // Each one's next occurrence, worked out once: coming up if it has one.
-    let (mut coming, past): (Vec<(Option<Date>, &Event)>, Vec<_>) = events
+    let (coming, past): (Vec<_>, Vec<_>) = events
         .iter()
         .rev()
         .map(|event| (event.next(today), event))
         .partition(|(next, _)| next.is_some());
+    let mut coming: Vec<(Date, &Event)> = coming
+        .into_iter()
+        .filter_map(|(next, event)| Some((next?, event)))
+        .collect();
     coming.sort_by_key(|(next, event)| (*next, event.id));
     let body = html! {
         h1 { "Events" }
@@ -70,9 +74,7 @@ async fn events_page(
             h2 { "Coming up" }
             ul id="coming" {
                 @for (next, event) in &coming {
-                    @if let Some(next) = next {
-                        (row(event, *next, today))
-                    }
+                    (row(event, *next, today))
                 }
             }
         }

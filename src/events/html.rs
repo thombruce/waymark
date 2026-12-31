@@ -78,7 +78,7 @@ pub(super) fn fields(draft: &Draft, problem: Option<Refusal>, places: &[Place]) 
             label for="repeat_every" { "Every how many (2 for every other)" }
             // No min/max: "Doesn't repeat" ignores it, and the browser
             // shouldn't stop that saving; the server checks it when it counts.
-            input id="repeat_every" name="repeat_every" type="number" inputmode="numeric"
+            input id="repeat_every" name="repeat_every" type="number"
                 value=(draft.repeat_every)
                 autofocus[every_focus] aria-invalid=[every_invalid] aria-describedby=[every_described];
         }
