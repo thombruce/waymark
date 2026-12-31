@@ -1,6 +1,6 @@
 # Waymark
 
-Todos that know where and when, built on [Sherwood](https://github.com/thombruce/sherwood) and served as HTML over HTTP and as a terminal UI over SSH: a list, a calendar, a grocery list, a board of what's to do, in progress and done, and a map you can scrub through time.
+Todos that know where and when, built on [Sherwood](https://github.com/thombruce/sherwood) and served as HTML over HTTP and as a terminal UI over SSH: a list, a calendar, events (birthdays, Christmas, a trip: places in time), a grocery list, a board of what's to do, in progress and done, and a map you can scrub through time.
 
 ```sh
 export DATABASE_URL=postgres://…/waymark    # any Postgres 15 or later you can reach

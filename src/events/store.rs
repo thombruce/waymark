@@ -1,0 +1,95 @@
+// Events in the database, each account's its own.
+use super::model::{Checked, Event};
+use crate::accounts::Owner;
+use crate::db::{self, Error, Pool};
+
+// The account's events, by start (the list sorts by next occurrence).
+pub(super) async fn all(pool: &Pool, owner: Owner) -> Result<Vec<Event>, Error> {
+    sqlx::query_as!(
+        Event,
+        r#"SELECT e.id, e.title, e.starts, e.ends, e.repeat_every, e.repeat_unit,
+                  e.place_id, p.name::text AS "place?"
+           FROM events e LEFT JOIN places p ON p.id = e.place_id AND p.user_id = e.user_id
+           WHERE e.user_id = $1 ORDER BY e.starts, e.id"#,
+        owner.id()
+    )
+    .fetch_all(pool)
+    .await
+}
+
+pub(super) async fn find(pool: &Pool, owner: Owner, id: i64) -> Result<Option<Event>, Error> {
+    sqlx::query_as!(
+        Event,
+        r#"SELECT e.id, e.title, e.starts, e.ends, e.repeat_every, e.repeat_unit,
+                  e.place_id, p.name::text AS "place?"
+           FROM events e LEFT JOIN places p ON p.id = e.place_id AND p.user_id = e.user_id
+           WHERE e.id = $1 AND e.user_id = $2"#,
+        id,
+        owner.id()
+    )
+    .fetch_optional(pool)
+    .await
+}
+
+// A new event: its id.
+pub(super) async fn insert(pool: &Pool, owner: Owner, event: &Checked) -> Result<i64, Error> {
+    let mut tx = pool.begin().await?;
+    db::write_lock(&mut tx, owner).await?;
+    let id = sqlx::query_scalar!(
+        "INSERT INTO events (user_id, title, starts, ends, repeat_every, repeat_unit, place_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+        owner.id(),
+        event.title,
+        event.starts,
+        event.ends,
+        event.repeat.map(|(every, _)| every),
+        event.repeat.map(|(_, unit)| unit),
+        event.place
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+// False if it's gone (or another account's).
+pub(super) async fn update(
+    pool: &Pool,
+    owner: Owner,
+    id: i64,
+    event: &Checked,
+) -> Result<bool, Error> {
+    let mut tx = pool.begin().await?;
+    db::write_lock(&mut tx, owner).await?;
+    let saved = sqlx::query!(
+        "UPDATE events SET title = $1, starts = $2, ends = $3, repeat_every = $4,
+                repeat_unit = $5, place_id = $6
+         WHERE id = $7 AND user_id = $8",
+        event.title,
+        event.starts,
+        event.ends,
+        event.repeat.map(|(every, _)| every),
+        event.repeat.map(|(_, unit)| unit),
+        event.place,
+        id,
+        owner.id()
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(saved.rows_affected() > 0)
+}
+
+pub(super) async fn remove(pool: &Pool, owner: Owner, id: i64) -> Result<(), Error> {
+    let mut tx = pool.begin().await?;
+    db::write_lock(&mut tx, owner).await?;
+    sqlx::query!(
+        "DELETE FROM events WHERE id = $1 AND user_id = $2",
+        id,
+        owner.id()
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
