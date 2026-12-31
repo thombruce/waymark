@@ -1,0 +1,1 @@
+DROP FUNCTION todo_rows(BIGINT);
