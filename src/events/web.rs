@@ -6,6 +6,7 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use maud::html;
 use sherwood::{SiteContent, page};
+use time::Date;
 
 use super::html::{details, fields, row};
 use super::model::{Draft, Event, check};
@@ -53,16 +54,13 @@ async fn events_page(
         Err(err) => return SECTION.unavailable(content, &err),
     };
     let today = dates::today();
-    let mut coming: Vec<(Date, &Event)> = events
-        .iter()
-        .filter_map(|event| Some((event.next(today)?, event)))
-        .collect();
-    coming.sort_by_key(|(start, event)| (*start, event.id));
-    let past: Vec<&Event> = events
+    // Each one's next occurrence, worked out once: coming up if it has one.
+    let (mut coming, past): (Vec<(Option<Date>, &Event)>, Vec<_>) = events
         .iter()
         .rev()
-        .filter(|event| event.next(today).is_none())
-        .collect();
+        .map(|event| (event.next(today), event))
+        .partition(|(next, _)| next.is_some());
+    coming.sort_by_key(|(next, event)| (*next, event.id));
     let body = html! {
         h1 { "Events" }
         @if events.is_empty() {
@@ -71,15 +69,17 @@ async fn events_page(
         @if !coming.is_empty() {
             h2 { "Coming up" }
             ul id="coming" {
-                @for (start, event) in &coming {
-                    (row(event, *start, today))
+                @for (next, event) in &coming {
+                    @if let Some(next) = next {
+                        (row(event, *next, today))
+                    }
                 }
             }
         }
         @if !past.is_empty() {
             h2 { "Past" }
             ul id="past" {
-                @for event in &past {
+                @for (_, event) in &past {
                     (row(event, event.starts, today))
                 }
             }
@@ -92,8 +92,6 @@ async fn events_page(
     };
     (status, Html(page("Events", &body, content))).into_response()
 }
-
-use time::Date;
 
 // The draft checked against the account's places.
 fn checked(draft: &Draft, places: &[Place]) -> Result<super::model::Checked, Refusal> {

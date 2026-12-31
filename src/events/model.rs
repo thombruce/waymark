@@ -151,6 +151,21 @@ pub(super) fn check(draft: &Draft, places: &[i64]) -> Result<Checked, Refusal> {
             Some((every, unit.column()))
         }
     };
+    // A span repeating must end before it comes round again (a ten-day
+    // trip weekly would overlap itself).
+    if let (Some(ends), Some((every, unit))) = (ends, repeat) {
+        let rule = Repeat {
+            every: i64::from(every),
+            unit: repeat::Unit::parse(unit).unwrap_or(repeat::Unit::Day),
+            from: repeat::From::Due,
+        };
+        if rule
+            .next(Some(starts), starts.day(), starts)
+            .is_some_and(|again| ends >= again)
+        {
+            return refuse("ends", "End it before it comes round again.");
+        }
+    }
     let place = match draft.place.trim() {
         "" => None,
         place => match place.parse::<i64>().ok().filter(|id| places.contains(id)) {
@@ -243,6 +258,16 @@ mod tests {
             field(draft("2027-02-03", "", "", "", "8")),
             Some("place"),
             "not this account's"
+        );
+        assert_eq!(
+            field(draft("2027-02-03", "2027-02-12", "week", "1", "")),
+            Some("ends"),
+            "overlapping"
+        );
+        assert_eq!(
+            field(draft("2027-02-03", "2027-02-09", "week", "1", "")),
+            None,
+            "ends before the next"
         );
         let same_day =
             check(&draft("2027-02-03", "2027-02-03", "", "", ""), &[]).map_err(|_| "refused")?;

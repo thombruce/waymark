@@ -115,6 +115,16 @@ async fn events_are_checked_edited_and_deleted() -> TestResult {
         (form("Trip", "2027-02-03", "2027-02-01", "", ""), "ends"),
         (form("", "2027-02-03", "", "", ""), "title"),
         (form("Trip", "2027-02-03", "", "", "99"), "place"),
+        (
+            "title=Trip&starts=2027-02-03&ends=&repeat_unit=fortnight&repeat_every=1&place="
+                .to_owned(),
+            "repeat_unit",
+        ),
+        (
+            "title=Trip&starts=2027-02-03&ends=&repeat_unit=week&repeat_every=0&place=".to_owned(),
+            "repeat_every",
+        ),
+        (form("Trip", "2027-02-03", "2027-02-12", "week", ""), "ends"),
     ] {
         let res = app.clone().oneshot(post("/events", &draft, false)?).await?;
         assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{field}");
@@ -207,5 +217,33 @@ async fn an_event_is_only_at_its_own_accounts_places() -> TestResult {
         .await?;
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(count(&pool, "SELECT COUNT(*) FROM events").await?, 0);
+    Ok(())
+}
+
+// The store's own writes are the account's: bob's update of ada's event
+// changes nothing, whatever the handler checked first.
+#[tokio::test]
+async fn an_update_is_the_accounts_own() -> TestResult {
+    let pool = database().await?;
+    let ada = app_on(pool.clone()).await?;
+    ada.oneshot(post(
+        "/events",
+        &form("Party", "2027-02-03", "", "", ""),
+        false,
+    )?)
+    .await?;
+    let bob = add_account(&pool, "bob").await?;
+    let draft = super::model::Draft {
+        title: "Bob's".to_owned(),
+        starts: "2027-02-03".to_owned(),
+        repeat_every: "1".to_owned(),
+        ..super::model::Draft::default()
+    };
+    let checked = super::model::check(&draft, &[]).map_err(|_| "refused")?;
+    assert!(!super::store::update(&pool, bob, 1, &checked).await?);
+    assert_eq!(
+        count(&pool, "SELECT COUNT(*) FROM events WHERE title = 'Party'").await?,
+        1
+    );
     Ok(())
 }

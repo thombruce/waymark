@@ -107,12 +107,35 @@ impl Repeat {
             From::Due => {
                 let due = due.unwrap_or(today);
                 // The first slot after the due date that's also after today:
-                // early, the next one; late, missed ones skipped.
-                (1..=100_000_i64)
+                // early, the next one; late, missed ones skipped. From the
+                // slot just before today's, worked out (so an old date, an
+                // event's from years back, takes a step or two, not one per
+                // interval since).
+                let start = self.slots_before(due, today.max(due)).unwrap_or(1).max(1);
+                (start..=start.saturating_add(100))
                     .map_while(|k| self.step(due, k, day))
                     .find(|slot| *slot > due && *slot > today)
             }
         }
+    }
+
+    // About how many intervals from `from` to `to`, rounded down, less one
+    // (a month's slot on a clamped day can fall either side of `to` in its
+    // month): a count of slots all on or before `to`.
+    fn slots_before(self, from: Date, to: Date) -> Option<i64> {
+        let (span, per) = match self.unit {
+            Unit::Day => (julian(to).checked_sub(julian(from))?, self.every),
+            Unit::Week => (
+                julian(to).checked_sub(julian(from))?,
+                self.every.checked_mul(7)?,
+            ),
+            Unit::Month => (months(to)?.checked_sub(months(from)?)?, self.every),
+            Unit::Year => (
+                months(to)?.checked_sub(months(from)?)?,
+                self.every.checked_mul(12)?,
+            ),
+        };
+        span.checked_div(per)?.checked_sub(1)
     }
 
     // `k` intervals on from `from`, months and years on `day` (clamped).
@@ -140,6 +163,17 @@ pub fn series_day(due: Option<Date>, first: Option<Date>, today: Date) -> u8 {
         Some(day) if due.day() == last && day > last => day,
         _ => due.day(),
     }
+}
+
+fn julian(date: Date) -> i64 {
+    i64::from(date.to_julian_day())
+}
+
+// Months since year 0, for counting months between dates.
+fn months(date: Date) -> Option<i64> {
+    i64::from(date.year())
+        .checked_mul(12)?
+        .checked_add(i64::from(u8::from(date.month())))
 }
 
 fn add_days(date: Date, days: i64) -> Option<Date> {
@@ -299,5 +333,37 @@ mod tests {
             Repeat::from_columns(Some(2), Some("week"), Some("due")),
             Some(every(2, Unit::Week))
         );
+    }
+
+    // Working out the slot before today's gives what stepping from the due
+    // date one interval at a time would, in every unit, from dates long
+    // past (an event's from 1700) to now, months on a clamped day too.
+    #[test]
+    fn next_from_long_ago_is_what_stepping_gives() -> TestResult {
+        let today = parse("2026-12-31").ok_or("date")?;
+        let stepped = |rule: Repeat, due, day| {
+            (1..=2_000_000_i64)
+                .map_while(|k| rule.step(due, k, day))
+                .find(|slot| *slot > due && *slot > today)
+        };
+        for (due, rule) in [
+            ("1700-01-01", every(1, Unit::Day)),
+            ("0001-01-01", every(1, Unit::Week)),
+            ("1700-01-31", every(1, Unit::Month)),
+            ("1904-02-29", every(1, Unit::Year)),
+            ("2026-12-31", every(3, Unit::Day)),
+            ("2026-11-30", every(2, Unit::Month)),
+            ("2027-05-01", every(1, Unit::Month)),
+            ("2025-12-31", every(1, Unit::Year)),
+        ] {
+            let due = parse(due).ok_or("date")?;
+            let day = due.day();
+            assert_eq!(
+                rule.next(Some(due), day, today),
+                stepped(rule, due, day),
+                "{due} {rule:?}"
+            );
+        }
+        Ok(())
     }
 }
