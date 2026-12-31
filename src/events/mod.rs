@@ -24,5 +24,5 @@ pub fn mount(site: sherwood::Site<Pool>) -> sherwood::Site<Pool> {
             signed_in(get(web::edit).post(web::save)),
         )
         .route("/events/{id}/delete", signed_in(post(web::delete)))
-        .nav("/events", "Events", 4)
+        .nav("/events", "Events")
 }

@@ -13,6 +13,7 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use maud::{Markup, html};
 use serde::Deserialize;
+use sherwood::form::Marks;
 use sherwood::{SiteContent, page};
 use time::Date;
 
@@ -312,6 +313,7 @@ fn edit_page(
         SubForm::Refused { title, message } => (title, Some(message)),
         _ => ("", None),
     };
+    let sub_marks = Marks::when(sub_problem.is_some(), "subtask");
     let id = todo.id;
     let back = back_to(todo);
     let parent = todo.parent_id.zip(todo.parent.as_deref());
@@ -359,15 +361,14 @@ fn edit_page(
                 form method="post" action=(format!("/todos/{id}/subtasks")) {
                     input type="hidden" name="back" value="edit";
                     @if let Some(message) = sub_problem {
-                        (crate::form::error("subtask", message))
+                        (sherwood::form::error("subtask", message))
                     }
                     label for="subtask" { "New sub-task" }
                     input id="subtask" name="title" value=(sub_title) required list="suggestions"
                         maxlength="200"
                         autocomplete="off"
                         autofocus[!matches!(adding, SubForm::Idle)]
-                        aria-invalid=[sub_problem.map(|_| "true")]
-                        aria-describedby=[sub_problem.map(|_| crate::form::error_id("subtask"))];
+                        aria-invalid=[sub_marks.invalid] aria-describedby=[sub_marks.described];
                     button { "Add" }
                 }
             }
@@ -390,7 +391,7 @@ fn where_picker(
     draft: &Draft,
     problem: Option<Refusal>,
 ) -> Markup {
-    let place_refused = problem.filter(|p| p.field == "place");
+    let place_marks = Marks::of(problem, "place");
     let parent = todo.parent.as_deref();
     // A sub-task's "same as": its parent's place, kind, or neither.
     let parent_at = todo
@@ -403,9 +404,8 @@ fn where_picker(
             // A place, or a kind of place (any place of it), or neither.
             label for="place" { "Where (optional)" }
             select id="place" name="place"
-                autofocus[place_refused.is_some()]
-                aria-invalid=[place_refused.map(|_| "true")]
-                aria-describedby=[place_refused.map(|_| crate::form::error_id("place"))] {
+                autofocus[place_marks.focus]
+                aria-invalid=[place_marks.invalid] aria-describedby=[place_marks.described] {
                 option value="" {
                     @match parent {
                         Some(parent) => { "Same as " (parent) " (" (parent_at) ")" },
@@ -440,14 +440,13 @@ fn event_picker(
     draft: &Draft,
     problem: Option<Refusal>,
 ) -> Markup {
-    let refused = problem.filter(|p| p.field == "event");
+    let marks = Marks::of(problem, "event");
     let chosen = draft.event.trim();
     html! {
         label for="event" { "For an event (optional)" }
         select id="event" name="event"
-            autofocus[refused.is_some()]
-            aria-invalid=[refused.map(|_| "true")]
-            aria-describedby=[refused.map(|_| crate::form::error_id("event"))] {
+            autofocus[marks.focus]
+            aria-invalid=[marks.invalid] aria-describedby=[marks.described] {
             option value="" {
                 @match &todo.parent {
                     Some(parent) => {
@@ -469,18 +468,9 @@ fn event_picker(
 // date, or N units after it's done), then N and the unit; and when its
 // series was done before.
 fn repeat_fields(draft: &Draft, problem: Option<Refusal>, history: &[Option<Date>]) -> Markup {
-    let refused = |field: &str| problem.filter(|p| p.field == field);
-    let marked = |field: &'static str| {
-        let refusal = refused(field);
-        (
-            refusal.is_some(),
-            refusal.map(|_| "true"),
-            refusal.map(|_| crate::form::error_id(field)),
-        )
-    };
-    let (from_focus, from_invalid, from_described) = marked("repeat_from");
-    let (every_focus, every_invalid, every_described) = marked("repeat_every");
-    let (unit_focus, unit_invalid, unit_described) = marked("repeat_unit");
+    let from_marks = Marks::of(problem, "repeat_from");
+    let every_marks = Marks::of(problem, "repeat_every");
+    let unit_marks = Marks::of(problem, "repeat_unit");
     let from = draft.repeat_from.trim();
     let unit = draft.repeat_unit.trim();
     let message = problem.filter(|p| p.field.starts_with("repeat_"));
@@ -498,22 +488,22 @@ fn repeat_fields(draft: &Draft, problem: Option<Refusal>, history: &[Option<Date
         fieldset {
             legend { "Repeat" }
             @if let Some(problem) = message {
-                (crate::form::error(problem.field, problem.message))
+                (problem.error())
             }
             label for="repeat_from" { "Repeats" }
-            select id="repeat_from" name="repeat_from" autofocus[from_focus]
-                aria-invalid=[from_invalid] aria-describedby=[from_described] {
+            select id="repeat_from" name="repeat_from" autofocus[from_marks.focus]
+                aria-invalid=[from_marks.invalid] aria-describedby=[from_marks.described] {
                 option value="" selected[from.is_empty()] { "Doesn't repeat" }
                 option value="due" selected[from == "due"] { "Every…, from its date" }
                 option value="done" selected[from == "done"] { "…after it's done" }
             }
             label for="repeat_every" { "How many" }
             input id="repeat_every" name="repeat_every" type="number" min="1"
-                max=(repeat::MAX_EVERY) value=(draft.repeat_every) autofocus[every_focus]
-                aria-invalid=[every_invalid] aria-describedby=[every_described];
+                max=(repeat::MAX_EVERY) value=(draft.repeat_every) autofocus[every_marks.focus]
+                aria-invalid=[every_marks.invalid] aria-describedby=[every_marks.described];
             label for="repeat_unit" { "Of" }
-            select id="repeat_unit" name="repeat_unit" autofocus[unit_focus]
-                aria-invalid=[unit_invalid] aria-describedby=[unit_described] {
+            select id="repeat_unit" name="repeat_unit" autofocus[unit_marks.focus]
+                aria-invalid=[unit_marks.invalid] aria-describedby=[unit_marks.described] {
                 @for option in repeat::Unit::ALL {
                     @let value = option.column();
                     option value=(value) selected[unit == value] { (value) "s" }
@@ -530,14 +520,13 @@ fn repeat_fields(draft: &Draft, problem: Option<Refusal>, history: &[Option<Date
 
 // Its tags: words, `+` optional ("ski-trip budget"); new ones are made.
 fn tags_field(draft: &Draft, problem: Option<Refusal>) -> Markup {
-    let refused = problem.filter(|p| p.field == "tags");
+    let marks = Marks::of(problem, "tags");
     html! {
         label for="tags" { "Tags (optional)" }
         input id="tags" name="tags" value=(draft.tags) autocomplete="off"
             placeholder="ski-trip budget"
-            autofocus[refused.is_some()]
-            aria-invalid=[refused.map(|_| "true")]
-            aria-describedby=[refused.map(|_| crate::form::error_id("tags"))];
+            autofocus[marks.focus]
+            aria-invalid=[marks.invalid] aria-describedby=[marks.described];
     }
 }
 

@@ -2,6 +2,7 @@
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use maud::{Markup, html};
+use sherwood::form::Marks;
 use sherwood::{SiteContent, page};
 
 use super::model::Kind;
@@ -44,16 +45,16 @@ pub(super) fn edit_page(
     status: StatusCode,
 ) -> Response {
     let action = |verb: &str| format!("/kinds/{id}/{verb}");
+    let marks = Marks::when(problem.is_some(), "name");
     let body = html! {
         h1 { "Edit kind of place" }
         form method="post" action=(action("edit")) {
             @if let Some(problem) = problem {
-                (crate::form::error("name", problem.message))
+                (sherwood::form::error("name", problem.message))
             }
             label for="name" { "Name" }
             input id="name" name="name" value=(name) required autocomplete="off" autofocus
-                aria-invalid=[problem.map(|_| "true")]
-                aria-describedby=[problem.map(|_| crate::form::error_id("name"))];
+                aria-invalid=[marks.invalid] aria-describedby=[marks.described];
             button { "Save" }
             " "
             a href="/places" { "Cancel" }

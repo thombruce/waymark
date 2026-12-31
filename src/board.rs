@@ -261,7 +261,7 @@ pub fn mount(site: sherwood::Site<Pool>) -> sherwood::Site<Pool> {
     use sherwood::accounts::signed_in;
     site.route("/board", signed_in(get(show)))
         .route("/board/{id}/move", signed_in(post(move_to)))
-        .nav("/board", "Board", 8)
+        .nav("/board", "Board")
 }
 
 #[cfg(test)]

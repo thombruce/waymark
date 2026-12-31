@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use maud::html;
 use serde::Deserialize;
+use sherwood::form::Marks;
 use sherwood::{Htmx, SiteContent, page};
 
 use super::model::title_and_tags;
@@ -75,17 +76,17 @@ async fn tag_page(
         Err(err) => return SECTION.unavailable(content, &err),
     };
     let url = page_url(&name);
+    let marks = Marks::when(problem.is_some(), "title");
     let body = html! {
         h1 { "+" (name) }
         form method="post" action=(url) {
             @if let Some(problem) = problem {
-                (crate::form::error("title", problem))
+                (sherwood::form::error("title", problem))
             }
             label for="title" { "New todo +" (name) }
             input id="title" name="title" value=(draft) required maxlength="1000" autocomplete="off"
-                autofocus[focus || problem.is_some()]
-                aria-invalid=[problem.map(|_| "true")]
-                aria-describedby=[problem.map(|_| crate::form::error_id("title"))];
+                autofocus[focus || marks.focus]
+                aria-invalid=[marks.invalid] aria-describedby=[marks.described];
             button { "Add" }
         }
         (checklist::section(content, &format!("{url}/tick"), &todos))

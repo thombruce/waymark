@@ -4,6 +4,7 @@
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use maud::{Markup, html};
+use sherwood::form::Marks;
 use sherwood::{SiteContent, page};
 
 use super::model::Draft;
@@ -81,10 +82,11 @@ pub(super) fn edit_page(
 ) -> Response {
     let action = |verb: &str| format!("/places/{id}/{verb}");
     let new_refused = problem.filter(|p| p.field == "new_kind");
+    let new_marks = Marks::of(problem, "new_kind");
     let body = html! {
         h1 { "Edit place" }
         form method="post" action=(action("edit")) {
-            (fields("Name", draft, problem, new_refused.is_none()))
+            (fields("Name", draft, problem, true))
             // What kinds of place it is ("supermarket"), so todos at a kind
             // count here.
             fieldset {
@@ -98,14 +100,13 @@ pub(super) fn edit_page(
                     }
                 }
                 @if let Some(problem) = new_refused {
-                    (crate::form::error("new_kind", problem.message))
+                    (sherwood::form::error("new_kind", problem.message))
                 }
                 label for="new_kind" { "New kind" }
                 input id="new_kind" name="new_kind" value=(draft.new_kind) autocomplete="off"
                     placeholder="supermarket"
-                    autofocus[new_refused.is_some()]
-                    aria-invalid=[new_refused.map(|_| "true")]
-                    aria-describedby=[new_refused.map(|_| crate::form::error_id("new_kind"))];
+                    autofocus[new_marks.focus]
+                    aria-invalid=[new_marks.invalid] aria-describedby=[new_marks.described];
             }
             button { "Save" }
             " "
@@ -132,22 +133,20 @@ pub(super) fn fields(
     problem: Option<Refusal>,
     focus: bool,
 ) -> Markup {
-    let refused = |field: &str| problem.filter(|p| p.field == field).map(|p| p.field);
-    let focused = |field: &str| focus && problem.map_or("name", |p| p.field) == field;
+    let name_marks = Marks::of(problem, "name");
+    let address_marks = Marks::of(problem, "address");
     html! {
         // A new kind's is shown at its own field, in the kinds fieldset.
         @if let Some(problem) = problem.filter(|p| p.field != "new_kind") {
-            (crate::form::error(problem.field, problem.message))
+            (problem.error())
         }
         label for="name" { (name_label) }
         input id="name" name="name" value=(draft.name) required autocomplete="off"
-            autofocus[focused("name")]
-            aria-invalid=[refused("name").map(|_| "true")]
-            aria-describedby=[refused("name").map(crate::form::error_id)];
+            autofocus[name_marks.focus || (focus && problem.is_none())]
+            aria-invalid=[name_marks.invalid] aria-describedby=[name_marks.described];
         label for="address" { "Address (optional)" }
         input id="address" name="address" value=(draft.address) autocomplete="street-address"
-            autofocus[focused("address")]
-            aria-invalid=[refused("address").map(|_| "true")]
-            aria-describedby=[refused("address").map(crate::form::error_id)];
+            autofocus[address_marks.focus]
+            aria-invalid=[address_marks.invalid] aria-describedby=[address_marks.described];
     }
 }

@@ -16,6 +16,6 @@ pub fn mount(site: sherwood::Site<Pool>) -> sherwood::Site<Pool> {
     use axum::routing::get;
     use sherwood::accounts::signed_in;
     site.route("/map", signed_in(get(web::show)))
-        .nav("/map", "Map", 6)
+        .nav("/map", "Map")
         .screen("/map", ssh::text)
 }

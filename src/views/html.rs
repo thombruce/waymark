@@ -2,6 +2,7 @@
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use maud::{Markup, html};
+use sherwood::form::Marks;
 use sherwood::{SiteContent, page};
 
 use super::model::{DONES, DUES, Draft};
@@ -35,38 +36,30 @@ pub(super) fn edit_page(
 // The view's fields: a refusal's message, then name, tags, when and done,
 // the refused one marked and focused (else the name, when it's refused).
 pub(super) fn fields(draft: &Draft, problem: Option<Refusal>) -> Markup {
-    let marked = |field: &str| {
-        let refused = problem.filter(|p| p.field == field);
-        (
-            refused.is_some(),
-            refused.map(|_| "true"),
-            refused.map(|p| crate::form::error_id(p.field)),
-        )
-    };
-    let (name_focus, name_invalid, name_described) = marked("name");
-    let (tags_focus, tags_invalid, tags_described) = marked("tags");
-    let (due_focus, due_invalid, due_described) = marked("due");
-    let (done_focus, done_invalid, done_described) = marked("done");
+    let name_marks = Marks::of(problem, "name");
+    let tags_marks = Marks::of(problem, "tags");
+    let due_marks = Marks::of(problem, "due");
+    let done_marks = Marks::of(problem, "done");
     html! {
         @if let Some(problem) = problem {
-            (crate::form::error(problem.field, problem.message))
+            (problem.error())
         }
         label for="name" { "Name" }
         input id="name" name="name" value=(draft.name) required autocomplete="off"
-            autofocus[name_focus] aria-invalid=[name_invalid] aria-describedby=[name_described];
+            autofocus[name_marks.focus] aria-invalid=[name_marks.invalid] aria-describedby=[name_marks.described];
         label for="tags" { "Tags (optional; any of them, else everything)" }
         input id="tags" name="tags" value=(draft.tags) autocomplete="off" placeholder="ski-trip gear"
-            autofocus[tags_focus] aria-invalid=[tags_invalid] aria-describedby=[tags_described];
+            autofocus[tags_marks.focus] aria-invalid=[tags_marks.invalid] aria-describedby=[tags_marks.described];
         label for="due" { "When" }
         select id="due" name="due"
-            autofocus[due_focus] aria-invalid=[due_invalid] aria-describedby=[due_described] {
+            autofocus[due_marks.focus] aria-invalid=[due_marks.invalid] aria-describedby=[due_marks.described] {
             @for (value, label) in DUES {
                 option value=(value) selected[draft.due.trim() == value] { (label) }
             }
         }
         label for="done" { "Done ones" }
         select id="done" name="done"
-            autofocus[done_focus] aria-invalid=[done_invalid] aria-describedby=[done_described] {
+            autofocus[done_marks.focus] aria-invalid=[done_marks.invalid] aria-describedby=[done_marks.described] {
             @for (value, label) in DONES {
                 option value=(value) selected[draft.done.trim() == value] { (label) }
             }
