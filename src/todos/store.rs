@@ -253,8 +253,10 @@ pub async fn set_done(
     let today = dates::today();
     let mut tx = pool.begin().await?;
     db::write_lock(&mut tx, owner).await?;
-    // History stays done: unticking it would open a second copy.
-    sqlx::query!(
+    // History stays done: unticking it would open a second copy. And only
+    // a todo this ticked rolls: history (left alone here) or one that's gone
+    // mustn't make a new copy.
+    let ticked = sqlx::query!(
         "UPDATE todos AS t SET done = $1, done_on = CASE WHEN $1 THEN COALESCE(done_on, $2) END
          WHERE t.id = $3 AND t.user_id = $4 AND NOT is_history(t)",
         done,
@@ -264,7 +266,7 @@ pub async fn set_done(
     )
     .execute(&mut *tx)
     .await?;
-    if done {
+    if done && ticked.rows_affected() > 0 {
         roll(&mut tx, owner, id, today).await?;
     }
     tx.commit().await?;
@@ -621,14 +623,15 @@ pub async fn todos(pool: &Pool, owner: Owner) -> Result<Vec<Todo>, Error> {
     .await
 }
 
-// Moves a todo to a stage before done ("todo" or "doing"); false if it's
-// gone, another account's, or history (which stays as it was). Its done is
-// left alone: the board unticks first (`set_done`) to move a done one back.
-pub async fn set_stage(pool: &Pool, owner: Owner, id: i64, stage: &str) -> Result<bool, Error> {
+// Moves a top-level todo to a stage before done ("todo" or "doing"),
+// unticking it if it was done, in one write; false if it's gone, another
+// account's, a sub-task (not a card) or history (which stays as it was).
+pub async fn move_to_stage(pool: &Pool, owner: Owner, id: i64, stage: &str) -> Result<bool, Error> {
     let mut tx = pool.begin().await?;
     db::write_lock(&mut tx, owner).await?;
     let moved = sqlx::query!(
-        "UPDATE todos AS t SET stage = $1 WHERE t.id = $2 AND t.user_id = $3 AND NOT is_history(t)",
+        "UPDATE todos AS t SET stage = $1, done = false, done_on = NULL
+         WHERE t.id = $2 AND t.user_id = $3 AND t.parent_id IS NULL AND NOT is_history(t)",
         stage,
         id,
         owner.id()

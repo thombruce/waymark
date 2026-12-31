@@ -11,7 +11,7 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use maud::{Markup, html};
 use serde::Deserialize;
-use sherwood::{Htmx, SiteContent, page};
+use sherwood::{Htmx, Retarget, SiteContent, page};
 use time::{Date, Duration};
 
 use crate::accounts::Owner;
@@ -26,8 +26,8 @@ const SECTION: Section = Section {
     log: "board",
 };
 
-// How long a done todo stays in Done, so it doesn't fill with every todo
-// ever ticked.
+// How long a done todo stays in Done (today and the six days before), so
+// it doesn't fill with every todo ever ticked.
 const DONE_FOR: Duration = Duration::days(7);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,7 +76,10 @@ pub async fn show(State(pool): State<Pool>, owner: Owner, content: SiteContent) 
         Ok(list) => {
             let body = html! {
                 h1 { (SECTION.heading) }
-                (board(&list, &content, dates::today()))
+                // What a move did, or why it didn't, said aloud; outside the
+                // board, which a move replaces.
+                p #board-status role="status" {}
+                (board(&list, &content, dates::today(), None))
                 script type="module" src=(content.asset_href("board.js")) {}
             };
             Html(page(SECTION.heading, &body, &content)).into_response()
@@ -90,8 +93,11 @@ pub struct Move {
     to: String,
 }
 
-// POST /board/{id}/move (`to`: a column's key): then the board, for htmx
-// (the whole board, as a move changes two columns), else back to it.
+// POST /board/{id}/move (`to`: a column's key): then, for htmx, the board
+// (the whole board, as a move changes two columns) with the moved card
+// focused and the move said in the status line; else back to the board.
+// Only cards move: a sub-task, a repeating todo's history or a todo that's
+// gone is refused as gone.
 pub async fn move_to(
     State(pool): State<Pool>,
     owner: Owner,
@@ -100,49 +106,80 @@ pub async fn move_to(
     Path(id): Path<i64>,
     Form(form): Form<Move>,
 ) -> Response {
+    let refused = |status: StatusCode, text: &str| {
+        // htmx: into the status line, the board left as it is (a dragged
+        // card is put back by board.js, which reloads it).
+        if hx.fragment() {
+            (
+                status,
+                Retarget::new("#board-status", "innerHTML"),
+                text.to_owned(),
+            )
+                .into_response()
+        } else {
+            SECTION.message(&content, status, text)
+        }
+    };
+    let failed = |err: &crate::db::Error| {
+        tracing::error!("{}: {err}", SECTION.log);
+        refused(StatusCode::INTERNAL_SERVER_ERROR, crate::todos::UNAVAILABLE)
+    };
     let Some(to) = Column::parse(&form.to) else {
-        let text = "Move it to To do, In progress or Done.";
-        return SECTION.message(&content, StatusCode::UNPROCESSABLE_ENTITY, text);
+        return refused(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Move it to To do, In progress or Done.",
+        );
     };
-    let todo = match todos::find(&pool, owner, id).await {
-        Ok(Some(todo)) => todo,
-        Ok(None) => {
-            return SECTION.message(&content, StatusCode::NOT_FOUND, "That todo's gone.");
-        }
-        Err(err) => return SECTION.unavailable(&content, &err),
+    let card = match todos::find(&pool, owner, id).await {
+        Ok(Some(todo)) if todo.parent_id.is_none() => Some(todo),
+        Ok(_) => None,
+        Err(err) => return failed(&err),
     };
-    let moved = match to {
-        Column::Done => todos::set_done(&pool, owner, id, true).await.map(|_| ()),
-        stage => {
-            async {
-                if todo.done {
-                    todos::set_done(&pool, owner, id, false).await?;
-                }
-                todos::set_stage(&pool, owner, id, stage.key())
-                    .await
-                    .map(|_| ())
-            }
-            .await
-        }
+    let moved = match (card, to) {
+        (None, _) => Ok(false),
+        // Ticking: history is left alone (and doesn't roll), so ask first.
+        (Some(_), Column::Done) => match todos::is_current(&pool, owner, id).await {
+            Ok(true) => todos::set_done(&pool, owner, id, true)
+                .await
+                .map(|t| t.is_some()),
+            other => other,
+        },
+        (Some(_), stage) => todos::move_to_stage(&pool, owner, id, stage.key()).await,
     };
-    if let Err(err) = moved {
-        return SECTION.unavailable(&content, &err);
+    match moved {
+        Ok(true) => {}
+        Ok(false) => return refused(StatusCode::NOT_FOUND, "That todo's gone, or isn't a card."),
+        Err(err) => return failed(&err),
     }
     if !hx.fragment() {
         return Redirect::to("/board").into_response();
     }
     match todos::todos(&pool, owner).await {
-        Ok(list) => Html(board(&list, &content, dates::today())).into_response(),
-        Err(err) => SECTION.unavailable(&content, &err),
+        Ok(list) => {
+            let title = list
+                .iter()
+                .find(|todo| todo.id == id)
+                .map_or("It", |todo| todo.title.as_str());
+            let said = format!("Moved {title} to {}.", to.name());
+            Html(html! {
+                (board(&list, &content, dates::today(), Some(id)))
+                p #board-status role="status" hx-swap-oob="true" { (said) }
+            })
+            .into_response()
+        }
+        Err(err) => failed(&err),
     }
 }
 
 // The columns: each top-level todo as a card in its own, with its sub-tasks
-// counted. Done shows those ticked in the last week.
-fn board(list: &[Todo], content: &SiteContent, today: Date) -> Markup {
+// counted. Done shows those ticked in the last week. `moved`: the card a
+// move just moved, focused, so a keyboard carries on from it.
+// ponytail: every current todo is read and the week's done picked in Rust;
+// a `done_on` filter in the query, if the list grows long.
+fn board(list: &[Todo], content: &SiteContent, today: Date, moved: Option<i64>) -> Markup {
     let recent = today.checked_sub(DONE_FOR).unwrap_or(today);
     let shown = |todo: &&Todo| {
-        todo.parent_id.is_none() && (!todo.done || todo.done_on.is_some_and(|on| on >= recent))
+        todo.parent_id.is_none() && (!todo.done || todo.done_on.is_some_and(|on| on > recent))
     };
     let cards: Vec<&Todo> = list.iter().filter(shown).collect();
     html! {
@@ -154,7 +191,7 @@ fn board(list: &[Todo], content: &SiteContent, today: Date) -> Markup {
                     ul data-column=(column.key())
                         data-sortable=(content.asset_href("vendor/sortable.esm.js")) {
                         @for todo in &here {
-                            (card(todo, list, column, today))
+                            (card(todo, list, column, today, moved == Some(todo.id)))
                         }
                     }
                     @if here.is_empty() {
@@ -166,7 +203,7 @@ fn board(list: &[Todo], content: &SiteContent, today: Date) -> Markup {
     }
 }
 
-fn card(todo: &Todo, list: &[Todo], column: Column, today: Date) -> Markup {
+fn card(todo: &Todo, list: &[Todo], column: Column, today: Date, focused: bool) -> Markup {
     let subs: Vec<&Todo> = list
         .iter()
         .filter(|sub| sub.parent_id == Some(todo.id))
@@ -174,7 +211,8 @@ fn card(todo: &Todo, list: &[Todo], column: Column, today: Date) -> Markup {
     let done = subs.iter().filter(|sub| sub.done).count();
     let action = format!("/board/{}/move", todo.id);
     html! {
-        li id=(format!("card-{}", todo.id)) data-id=(todo.id) {
+        li id=(format!("card-{}", todo.id)) data-id=(todo.id)
+            tabindex=[focused.then_some("-1")] autofocus[focused] {
             a href=(format!("/todos/{}/edit", todo.id)) { (todo.title) }
             @if let Some(at) = todo.at() {
                 span data-place { (at) }
@@ -278,6 +316,17 @@ mod tests {
             "{fragment}"
         );
         assert_eq!(column_of(&fragment, 1).as_deref(), Some("done"));
+        // The moved card focused, and the move said in the status line.
+        assert!(
+            fragment.contains(r#"<li id="card-1" data-id="1" tabindex="-1" autofocus>"#),
+            "{fragment}"
+        );
+        assert!(
+            fragment.contains(
+                r#"<p id="board-status" role="status" hx-swap-oob="true">Moved Milk to Done.</p>"#
+            ),
+            "{fragment}"
+        );
         assert_eq!(
             count(
                 &pool,
@@ -354,13 +403,100 @@ mod tests {
             .await?;
         let page = body_string(app.clone().oneshot(get("/board")?).await?).await?;
         assert_eq!(column_of(&page, 2).as_deref(), Some("done"), "{page}");
-        exec(
-            &pool,
-            &format!("UPDATE todos SET done_on = '{today}'::date - 8 WHERE id = 2"),
-        )
-        .await?;
+        // The last week: today and the six days before.
+        let done_on = |days: i64| {
+            let pool = pool.clone();
+            async move {
+                let sql =
+                    format!("UPDATE todos SET done_on = '{today}'::date - {days} WHERE id = 2");
+                exec(&pool, &sql).await
+            }
+        };
+        done_on(6).await?;
+        let page = body_string(app.clone().oneshot(get("/board")?).await?).await?;
+        assert_eq!(
+            column_of(&page, 2).as_deref(),
+            Some("done"),
+            "six days ago: {page}"
+        );
+        done_on(7).await?;
         let page = body_string(app.oneshot(get("/board")?).await?).await?;
-        assert_eq!(column_of(&page, 2), None, "done over a week ago: {page}");
+        assert_eq!(column_of(&page, 2), None, "a week ago: {page}");
+        Ok(())
+    }
+
+    // Only cards move: a sub-task, a repeating todo's history and a gone
+    // todo are refused, changing nothing (ticking history from the list
+    // makes no new copy either). For htmx a refusal goes to the status
+    // line, the board left as it is: never a page inside the page.
+    #[tokio::test]
+    async fn only_cards_move_and_a_refusal_stays_in_the_status_line() -> TestResult {
+        let pool = database().await?;
+        let app = app_on(pool.clone()).await?;
+        let today = crate::dates::today();
+        let form = format!(
+            "title=Bins&due={today}&place=&repeat_from=due&repeat_every=1&repeat_unit=week"
+        );
+        for (uri, form) in [
+            ("/todos", "title=Bins"),
+            ("/todos/1/edit", form.as_str()),
+            ("/todos/1/done", "done=on"),
+            ("/todos/2/subtasks", "title=Bag"),
+        ] {
+            app.clone().oneshot(post(uri, form, false)?).await?;
+        }
+        // 1 is history (2, its next copy, is open); 3 is 2's sub-task.
+        let todos = "SELECT COUNT(*) FROM todos";
+        assert_eq!(count(&pool, todos).await?, 3);
+        for (id, to) in [(1, "done"), (1, "doing"), (3, "doing"), (99, "done")] {
+            let res = app
+                .clone()
+                .oneshot(post(
+                    &format!("/board/{id}/move"),
+                    &format!("to={to}"),
+                    true,
+                )?)
+                .await?;
+            assert_eq!(res.status(), StatusCode::NOT_FOUND, "{id} {to}");
+            let retarget = res
+                .headers()
+                .get("hx-retarget")
+                .and_then(|v| v.to_str().ok());
+            assert_eq!(retarget, Some("#board-status"), "{id} {to}");
+            let body = body_string(res).await?;
+            assert!(!body.contains("<nav"), "{body}");
+        }
+        assert_eq!(
+            count(&pool, todos).await?,
+            3,
+            "history moved to Done made no copy"
+        );
+        assert_eq!(
+            count(&pool, "SELECT COUNT(*) FROM todos WHERE stage = 'doing'").await?,
+            0
+        );
+        // The store refuses a sub-task itself too, not only the handler.
+        let moved = crate::todos::move_to_stage(&pool, ADA, 3, "doing").await?;
+        assert!(!moved, "a sub-task isn't a card");
+        // With no open copy left in its series (2's rule dropped, 2 ticked),
+        // ticking history from the list still makes no new copy.
+        exec(&pool, "UPDATE todos SET repeat_every = NULL, repeat_unit = NULL, repeat_from = NULL WHERE id = 2").await?;
+        app.clone()
+            .oneshot(post("/todos/2/done", "done=on", false)?)
+            .await?;
+        app.clone()
+            .oneshot(post("/todos/1/done", "done=on", false)?)
+            .await?;
+        assert_eq!(
+            count(&pool, todos).await?,
+            3,
+            "nor ticking history from the list"
+        );
+        let res = app
+            .oneshot(post("/board/2/move", "to=later", true)?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(!body_string(res).await?.contains("<nav"));
         Ok(())
     }
 }

@@ -39,6 +39,17 @@ async function setUp(elt) {
   }
 }
 
+// A move that fails (refused: its message goes to the status line; or the
+// network) leaves a dragged card where it was dropped, unsaved: reload the
+// board so it's back where it is.
+const isMove = (event) => /^\/board\/\d+\/move$/.test(event.detail.requestConfig?.path ?? "");
+for (const failure of ["htmx:responseError", "htmx:sendError"]) {
+  document.addEventListener(failure, (event) => {
+    if (!isMove(event)) return;
+    htmx.ajax("GET", "/board", { target: "#board", select: "#board", swap: "outerHTML" });
+  });
+}
+
 // A board htmx swaps out is released, as Sortable otherwise keeps it.
 document.addEventListener("htmx:beforeCleanupElement", (event) => {
   const sortable = made.get(event.target);
