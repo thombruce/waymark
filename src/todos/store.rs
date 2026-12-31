@@ -126,7 +126,8 @@ pub async fn insert_tagged(
 }
 
 // Add a sub-task to the end of a parent's; None if the parent is gone,
-// another account's, or already at the deepest level (`MAX_DEPTH`).
+// another account's, history (or under it), or already at the deepest
+// level (`MAX_DEPTH`).
 #[cfg(test)]
 pub async fn insert_subtask(
     pool: &Pool,
@@ -151,7 +152,7 @@ pub async fn insert_subtask_tagged(
     let id = sqlx::query_scalar!(
         "INSERT INTO todos (user_id, title, parent_id, position)
          SELECT $1, $2, r.id, (SELECT COALESCE(MAX(position), 0) + 1 FROM todos WHERE user_id = $1)
-         FROM todo_rows($1) r WHERE r.id = $3 AND r.depth < $4 - 1 RETURNING id",
+         FROM todo_rows($1) r WHERE r.id = $3 AND r.current AND r.depth < $4 - 1 RETURNING id",
         owner.id(),
         title,
         parent,

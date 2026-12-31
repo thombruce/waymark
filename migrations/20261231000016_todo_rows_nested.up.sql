@@ -7,7 +7,8 @@
 -- (`under_history`: any ancestor is history). `depth` is 0 at the top;
 -- `lineage` is the ids from the top down to itself (so a tag on any
 -- ancestor is a todo's too); `list_path` orders a list depth first, each
--- todo after its parent, siblings by position.
+-- todo after its parent, siblings by position. `todo_rows.owner`, so a
+-- `todos` column of that name could never take its place.
 DROP VIEW todo_rows;
 CREATE FUNCTION todo_rows(owner BIGINT) RETURNS TABLE (
     id BIGINT, title TEXT, done BOOLEAN, done_on DATE, due DATE, "position" BIGINT,
@@ -25,7 +26,7 @@ BEGIN ATOMIC
                          history, under_history) AS (
         SELECT t.id, 0, ARRAY[t.id], ARRAY[t."position", t.id],
             t.due, t.place_id, t.kind_id, t.event_id, is_history(t), false
-        FROM todos t WHERE t.user_id = owner AND t.parent_id IS NULL
+        FROM todos t WHERE t.user_id = todo_rows.owner AND t.parent_id IS NULL
         UNION ALL
         SELECT c.id, tr.depth + 1, tr.lineage || c.id, tr.list_path || ARRAY[c."position", c.id],
             COALESCE(c.due, tr.due),
@@ -34,7 +35,7 @@ BEGIN ATOMIC
             COALESCE(c.event_id, tr.event_id),
             is_history(c), tr.under_history OR tr.history
         FROM todos c JOIN tree tr ON c.parent_id = tr.id
-        WHERE c.user_id = owner
+        WHERE c.user_id = todo_rows.owner
     )
     SELECT t.id, t.title, t.done, t.done_on, t.due, t."position",
         t.place_id, p.name::text, t.kind_id, k.name::text, t.parent_id, pt.title,
