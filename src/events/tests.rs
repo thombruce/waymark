@@ -296,7 +296,10 @@ async fn todos_are_for_an_event() -> TestResult {
         .await?;
 
     let page = body_string(app.clone().oneshot(get("/events/1")?).await?).await?;
-    let todos = page.split(r#"<ul id="todos">"#).nth(1).unwrap_or_default();
+    let todos = page
+        .split(r#"<ul id="event-todos">"#)
+        .nth(1)
+        .unwrap_or_default();
     assert!(
         todos.contains(">Pack<") && todos.contains("Skis (Pack)"),
         "{page}"
@@ -307,11 +310,17 @@ async fn todos_are_for_an_event() -> TestResult {
         list.contains(r#"for <a href="/events/1">Ski trip</a>"#),
         "{list}"
     );
+    assert!(
+        list.contains(r#"aria-describedby="event-1""#),
+        "read with the checkbox: {list}"
+    );
     let edit = body_string(app.clone().oneshot(get("/todos/1/edit")?).await?).await?;
     assert!(
-        edit.contains(r#"<option value="1" selected>Ski trip</option>"#),
+        edit.contains(r#"<option value="1" selected>Ski trip (3 Feb"#),
         "{edit}"
     );
+    let sub = body_string(app.clone().oneshot(get("/todos/2/edit")?).await?).await?;
+    assert!(sub.contains(">Same as Pack (Ski trip)</option>"), "{sub}");
 
     app.clone()
         .oneshot(post("/events/1/delete", "", false)?)
@@ -346,6 +355,23 @@ async fn a_repeating_todos_next_copy_keeps_its_event() -> TestResult {
     app.clone()
         .oneshot(post("/todos/1/subtasks", "title=Buy+wax", false)?)
         .await?;
+    app.clone()
+        .oneshot(post("/todos/1/subtasks", "title=Book+lesson", false)?)
+        .await?;
+    app.clone()
+        .oneshot(post(
+            "/events",
+            &form("Lessons", "2027-01-03", "", "", ""),
+            false,
+        )?)
+        .await?;
+    app.clone()
+        .oneshot(post(
+            "/todos/3/edit",
+            "title=Book+lesson&due=&place=&event=2",
+            false,
+        )?)
+        .await?;
     let edit = format!(
         "title=Wax+skis&due={today}&place=&repeat_from=due&repeat_every=1&repeat_unit=week&event=1"
     );
@@ -362,6 +388,15 @@ async fn a_repeating_todos_next_copy_keeps_its_event() -> TestResult {
         )
         .await?,
         2
+    );
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT COUNT(*) FROM todos WHERE title = 'Book lesson' AND event_id = 2"
+        )
+        .await?,
+        2,
+        "a sub-task's own event, copied"
     );
     // The sub-task's copy takes it from its todo.
     let page = body_string(app.oneshot(get("/events/1")?).await?).await?;

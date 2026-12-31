@@ -157,7 +157,7 @@ pub async fn here(
         @if todos.is_empty() {
             p { "None yet: pick this event on a todo's edit page." }
         } @else {
-            ul id="todos" {
+            ul id="event-todos" {
                 @for todo in &todos {
                     li {
                         a href=(format!("/todos/{}/edit", todo.id)) { (todo.label()) }

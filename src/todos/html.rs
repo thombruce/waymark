@@ -167,7 +167,7 @@ pub(super) fn item(
             @if let Some(at) = todo.at() {
                 span id=(format!("place-{}", todo.id)) data-place { (at) }
             }
-            @if let (Some(event), Some(title)) = (todo.event_id, &todo.event) {
+            @if let Some((event, title)) = todo.own_event() {
                 span id=(format!("event-{}", todo.id)) data-event {
                     "for " a href=(format!("/events/{event}")) { (title) }
                 }
@@ -284,7 +284,7 @@ fn described_by(todo: &Todo) -> Option<String> {
     let ids: Vec<String> = [
         todo.in_progress().then(|| format!("stage-{}", todo.id)),
         todo.at().map(|_| format!("place-{}", todo.id)),
-        todo.event_id.map(|_| format!("event-{}", todo.id)),
+        todo.own_event().map(|_| format!("event-{}", todo.id)),
         todo.due.as_ref().map(|_| format!("due-{}", todo.id)),
         todo.repeat().map(|_| format!("repeat-{}", todo.id)),
     ]

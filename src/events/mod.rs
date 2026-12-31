@@ -9,5 +9,5 @@ mod web;
 #[cfg(test)]
 mod tests;
 
-pub use store::titles;
+pub use store::choices;
 pub use web::*;

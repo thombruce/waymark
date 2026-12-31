@@ -266,7 +266,7 @@ async fn read(pool: &Pool, owner: Owner, id: i64) -> Result<Option<Loaded>, crat
         subs: todos::subtasks(pool, owner, id).await?,
         places: places::all(pool, owner).await?,
         kinds: kinds::all(pool, owner).await?,
-        events: crate::events::titles(pool, owner).await?,
+        events: crate::events::choices(pool, owner).await?,
         titles: todos::suggestions(pool, owner).await?,
         history: match todo.series_id {
             Some(series) => todos::history(pool, owner, series).await?,
@@ -442,7 +442,10 @@ fn event_picker(
             aria-describedby=[refused.map(|_| crate::form::error_id("event"))] {
             option value="" {
                 @match &todo.parent {
-                    Some(parent) => { "Same as " (parent) },
+                    Some(parent) => {
+                        "Same as " (parent) " ("
+                        (todo.parent_event.as_deref().unwrap_or("no event")) ")"
+                    },
                     None => "No event",
                 }
             }

@@ -1,6 +1,9 @@
 // Events in the database, each account's its own.
 use super::model::{Checked, Event};
 use crate::accounts::Owner;
+use std::cmp::Reverse;
+
+use crate::dates;
 use crate::db::{self, Error, Pool};
 
 // The account's events, by start (the list sorts by next occurrence).
@@ -17,16 +20,24 @@ pub(super) async fn all(pool: &Pool, owner: Owner) -> Result<Vec<Event>, Error> 
     .await
 }
 
-// The account's events as a todo's picker lists them: id and title, by
-// start.
-pub async fn titles(pool: &Pool, owner: Owner) -> Result<Vec<(i64, String)>, Error> {
-    let rows = sqlx::query!(
-        "SELECT id, title FROM events WHERE user_id = $1 ORDER BY starts, id",
-        owner.id()
-    )
-    .fetch_all(pool)
-    .await?;
-    Ok(rows.into_iter().map(|row| (row.id, row.title)).collect())
+// The account's events as a todo's picker lists them, "Birthday (3 Feb)"
+// (titles needn't be unique): what's coming up by when it next is, then
+// what's past, latest first, as /events has them.
+pub async fn choices(pool: &Pool, owner: Owner) -> Result<Vec<(i64, String)>, Error> {
+    let today = dates::today();
+    let mut events: Vec<_> = all(pool, owner)
+        .await?
+        .into_iter()
+        .map(|event| (event.next(today), event))
+        .collect();
+    events.sort_by_key(|(next, event)| (next.is_none(), *next, Reverse(event.starts), event.id));
+    Ok(events
+        .into_iter()
+        .map(|(next, event)| {
+            let when = dates::label(next.unwrap_or(event.starts), today);
+            (event.id, format!("{} ({when})", event.title))
+        })
+        .collect())
 }
 
 pub(super) async fn find(pool: &Pool, owner: Owner, id: i64) -> Result<Option<Event>, Error> {
