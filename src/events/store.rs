@@ -30,7 +30,7 @@ pub async fn choices(pool: &Pool, owner: Owner) -> Result<Vec<(i64, String)>, Er
         .into_iter()
         .map(|event| (event.next(today), event))
         .collect();
-    events.sort_by_key(|(next, event)| (next.is_none(), *next, Reverse(event.starts), event.id));
+    events.sort_by_key(|(next, event)| (next.is_none(), *next, Reverse((event.starts, event.id))));
     Ok(events
         .into_iter()
         .map(|(next, event)| {

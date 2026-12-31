@@ -321,6 +321,11 @@ async fn todos_are_for_an_event() -> TestResult {
     );
     let sub = body_string(app.clone().oneshot(get("/todos/2/edit")?).await?).await?;
     assert!(sub.contains(">Same as Pack (Ski trip)</option>"), "{sub}");
+    // Cake has its own event: "Same as" still names its todo's.
+    let cake = body_string(app.clone().oneshot(get("/todos/3/edit")?).await?).await?;
+    assert!(cake.contains(">Same as Pack (Ski trip)</option>"), "{cake}");
+    // Skis takes its todo's event, so says nothing of it on its row.
+    assert!(!list.contains(r#"id="event-2""#), "only its own: {list}");
 
     app.clone()
         .oneshot(post("/events/1/delete", "", false)?)
@@ -444,5 +449,30 @@ async fn a_todo_is_only_for_its_own_accounts_events() -> TestResult {
         .await?,
         0
     );
+    Ok(())
+}
+
+// The picker lists events as /events does: coming up first, then past,
+// latest first.
+#[tokio::test]
+async fn the_picker_lists_whats_coming_first() -> TestResult {
+    let pool = database().await?;
+    let app = app_on(pool).await?;
+    let year = crate::dates::today().year();
+    for (title, starts) in [
+        ("Older", format!("{}-05-01", year - 2)),
+        ("Soon", format!("{}-05-01", year + 1)),
+        ("Old", format!("{}-05-01", year - 1)),
+    ] {
+        app.clone()
+            .oneshot(post("/events", &form(title, &starts, "", "", ""), false)?)
+            .await?;
+    }
+    app.clone()
+        .oneshot(post("/todos", "title=Cake", false)?)
+        .await?;
+    let page = body_string(app.oneshot(get("/todos/1/edit")?).await?).await?;
+    let at = |title: &str| page.find(&format!(">{title} (")).unwrap_or(usize::MAX);
+    assert!(at("Soon") < at("Old") && at("Old") < at("Older"), "{page}");
     Ok(())
 }
