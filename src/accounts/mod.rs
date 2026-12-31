@@ -1,25 +1,18 @@
-// Accounts: who's signed in, and the commands that make accounts (sign-up
-// is closed). Started from the guestbook's; Waymark owns this code.
-mod auth;
-mod html;
-pub mod keys;
+// Accounts are Sherwood's (`sherwood::accounts`): Waymark keeps its `users`
+// and `ssh_keys` tables and writes their queries (`Db`), and Sherwood signs
+// people in, on the web and over SSH. Sign-up is closed: accounts are made
+// by command (`sherwood::accounts::cli`, from `main`). `Owner` is the
+// signed-in account as every store function takes it.
 mod model;
-mod sessions;
 mod store;
 mod web;
-
-pub mod cli;
 
 #[cfg(test)]
 mod tests;
 
-pub use auth::layer;
-pub use sessions::Sessions;
-#[cfg(test)]
-pub use store::insert;
-pub use store::{session_store, ssh_identity, ssh_owner};
+pub use store::{Db, session_store, ssh_owner};
+pub use web::Owner;
 
 // What an SSH screen says to a visitor it doesn't know.
 pub const SSH_SIGN_IN: &str =
-    "Sign in to see your list: on the web, signed in, link your SSH key under SSH keys.";
-pub use web::*;
+    "Sign in to see your list: link this key with a code from SSH keys, on the web.";

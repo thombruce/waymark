@@ -1101,8 +1101,11 @@ async fn history_stays_out_of_the_way() -> TestResult {
     )
     .await?;
     assert_eq!(open, 1);
-    let refused =
-        crate::todos::ssh::done(pool.clone(), Some("ada".to_owned()), "2".to_owned()).await?;
+    let refused = crate::todos::ssh::done(
+        crate::testing::ssh(&pool, Some("ada")).await?,
+        "2".to_owned(),
+    )
+    .await?;
     assert!(matches!(refused, sherwood::Outcome::Rejected(_)));
 
     // A repeating todo's sub-task left open stays with its history: off
@@ -1290,9 +1293,7 @@ async fn one_accounts_writes_dont_wait_on_anothers() -> TestResult {
     use crate::todos::insert;
     use std::time::Duration;
     let pool = crate::testing::database().await?;
-    let bob = crate::accounts::Owner::for_tests(
-        crate::accounts::insert(&pool, "bob", &PASSWORD_HASH).await?,
-    );
+    let bob = crate::testing::add_account(&pool, "bob").await?;
     let mut held = pool.begin().await?;
     crate::db::write_lock(&mut held, ADA).await?;
 

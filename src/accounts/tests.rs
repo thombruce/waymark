@@ -1,10 +1,13 @@
-// Router tests: logging in and out, sign-in required, and the commands.
+// Router tests of Waymark's accounts on Sherwood's: its routes need
+// signing in, each account's data is its own, and SSH shows an account only
+// its own; Waymark's store keeps Sherwood's contracts. (Logging in and out,
+// sessions, the cookie and the commands are Sherwood's, tested there.)
 // Tests are allowed to panic (asserts); the panic-restriction lints target the
 // long-running server, not the test harness.
 #![allow(clippy::panic_in_result_fn)]
 
 use axum::Router;
-use axum::http::header::{COOKIE, LOCATION, SET_COOKIE};
+use axum::http::header::LOCATION;
 use axum::http::{HeaderValue, StatusCode};
 use tower::ServiceExt; // for `oneshot`
 
@@ -27,6 +30,29 @@ async fn signed_out_pages_go_to_the_login() -> TestResult {
         location(&res),
         Some("/login?next=%2Ftodos%2F3%2Fedit%3Fx%3D1")
     );
+    // Every page, so a route left without `signed_in` shows (its `Owner`
+    // would still refuse it, but with a bare 401, not the login).
+    for page in [
+        "/todos",
+        "/todos/1/edit",
+        "/calendar",
+        "/map",
+        "/places",
+        "/places/1",
+        "/places/1/edit",
+        "/places/1/locate",
+        "/kinds/1/edit",
+        "/tags/shop",
+        "/views",
+        "/views/1",
+        "/views/1/edit",
+        "/keys",
+    ] {
+        let res = app.clone().oneshot(get(page)?).await?;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER, "{page}");
+        let back = format!("/login?next={}", page.replace('/', "%2F"));
+        assert_eq!(location(&res), Some(back.as_str()), "{page}");
+    }
     // A post's own URL is POST-only: back to the page it came from instead,
     // if that's this site, else just the login.
     let tick = |from: Option<&'static str>| -> Result<_, axum::http::Error> {
@@ -57,10 +83,10 @@ async fn signed_out_pages_go_to_the_login() -> TestResult {
             "{from:?}"
         );
     }
-    // The keys page and its posts too.
+    // The keys page and its posts too (Sherwood's).
     for req in [
         get("/keys")?,
-        post("/keys", "key=x", false)?,
+        post("/keys/code", "", false)?,
         post("/keys/1/delete", "", false)?,
     ] {
         let res = app.clone().oneshot(req).await?;
@@ -74,313 +100,48 @@ async fn signed_out_pages_go_to_the_login() -> TestResult {
     Ok(())
 }
 
-// One message for a wrong password or an unknown name, both fields marked;
-// right, on to `next` if it's this site's, else the list.
+// Signed out, every post too, as htmx sends it, is told to go to the login
+// (a route left without `signed_in` would get a bare 401, and htmx do
+// nothing).
 #[tokio::test]
-async fn logging_in_says_little_and_goes_on() -> TestResult {
-    let pool = database().await?;
-    let app = signed_out(pool.clone(), None).await?;
-    sign_in(&app, &pool, "ada").await?;
-    for form in [
-        "username=ada&password=wrong+horse",
-        "username=bob&password=correct+horse",
-    ] {
-        let res = app.clone().oneshot(post("/login", form, false)?).await?;
-        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        assert!(res.headers().get(SET_COOKIE).is_none());
-        let page = body_string(res).await?;
-        assert!(
-            page.contains(r#"<div id="login-error" role="alert">Wrong name or password.</div>"#),
-            "{page}"
-        );
-        assert_eq!(page.matches(r#"aria-describedby="login-error""#).count(), 2);
-    }
-    // Browsers drop tabs and newlines from a URL and read `\` as `/`.
-    let hostile = [
-        ("%2F%2Fevil.example", "/todos"),
-        ("%2F%5Cevil.example", "/todos"),
-        ("%2F%09%2Fevil.example", "/todos"),
-        ("%2F%09%5Cevil.example", "/todos"),
-        ("%2F%0A%2Fevil.example", "/todos"),
-        ("https%3A%2F%2Fevil.example", "/todos"),
-        ("javascript%3Aalert(1)", "/todos"),
-        ("", "/todos"),
-        ("%2Fplaces%2F1", "/places/1"),
-    ];
-    let mut cookie = None;
-    for (next, to) in hostile {
-        let form = format!("username=ADA&password=correct+horse&next={next}");
-        let res = app.clone().oneshot(post("/login", &form, false)?).await?;
-        assert_eq!(res.status(), StatusCode::SEE_OTHER, "{next}");
-        assert_eq!(location(&res), Some(to), "{next}");
-        cookie = res.headers().get(SET_COOKIE).cloned();
-    }
-    // Signed in, the login page goes straight on: by the same rule.
-    let cookie = cookie.ok_or("no cookie")?;
-    let cookie = HeaderValue::from_str(cookie.to_str()?.split(';').next().unwrap_or(""))?;
-    for (next, to) in hostile {
-        let res = app
-            .clone()
-            .oneshot(with_cookie(get(&format!("/login?next={next}"))?, &cookie))
-            .await?;
-        assert_eq!(res.status(), StatusCode::SEE_OTHER, "{next}");
-        assert_eq!(location(&res), Some(to), "{next}");
-    }
-    Ok(())
-}
-
-// Signed in: the nav says who; logging out ends the session.
-#[tokio::test]
-async fn logging_out_ends_the_session() -> TestResult {
-    let pool = database().await?;
-    let app = signed_out(pool.clone(), None).await?;
-    let cookie = sign_in(&app, &pool, "ada").await?;
-    let with = |req: axum::http::Request<axum::body::Body>| with_cookie(req, &cookie);
-    let res = app.clone().oneshot(with(get("/todos")?)).await?;
-    assert_eq!(res.status(), StatusCode::OK);
-    let page = body_string(res).await?;
-    assert!(page.contains("Signed in as <strong>ada</strong>"), "{page}");
-    let res = app
-        .clone()
-        .oneshot(with(post("/logout", "", false)?))
-        .await?;
-    assert_eq!(location(&res), Some("/"));
-    let res = app.oneshot(with(get("/todos")?)).await?;
-    assert_eq!(res.status(), StatusCode::SEE_OTHER);
-    Ok(())
-}
-
-fn with_cookie(
-    mut req: axum::http::Request<axum::body::Body>,
-    cookie: &HeaderValue,
-) -> axum::http::Request<axum::body::Body> {
-    req.headers_mut().insert(COOKIE, cookie.clone());
-    req
-}
-
-// The commands: a name taken (any case) or badly formed, or a short
-// password, refused; a new password signs out the old one's sessions.
-#[tokio::test]
-async fn accounts_are_made_and_changed_by_command() -> TestResult {
-    use crate::accounts::cli::run;
-    let pool = database().await?;
-    assert_eq!(
-        run(&pool, "add-user", "cyd", PASSWORD).await,
-        Ok("Added cyd.".to_owned())
-    );
-    assert_eq!(
-        run(&pool, "add-user", "ADA", PASSWORD).await,
-        Err("ADA is taken.".to_owned())
-    );
-    assert!(run(&pool, "add-user", "a d", PASSWORD).await.is_err());
-    assert!(run(&pool, "add-user", "bob", "short").await.is_err());
-    assert!(
-        run(&pool, "add-user", "bob", "correct\thorse")
-            .await
-            .is_err()
-    );
-    assert!(
-        run(&pool, "set-password", "nobody", PASSWORD)
-            .await
-            .is_err()
-    );
-    assert!(run(&pool, "remove-user", "ada", PASSWORD).await.is_err());
-
-    let app: Router = signed_out(pool.clone(), None).await?;
-    // The new account's password works.
-    let res = app
-        .clone()
-        .oneshot(post(
-            "/login",
-            "username=cyd&password=correct+horse",
-            false,
-        )?)
-        .await?;
-    assert_eq!(res.status(), StatusCode::SEE_OTHER);
-    let res = app
-        .clone()
-        .oneshot(post(
-            "/login",
-            "username=ada&password=correct+horse",
-            false,
-        )?)
-        .await?;
-    let cookie = res
-        .headers()
-        .get(SET_COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(';').next())
-        .ok_or("no cookie")?;
-    let cookie = HeaderValue::from_str(cookie)?;
-    run(&pool, "set-password", "ada", "another horse").await?;
-    let res = app
-        .clone()
-        .oneshot(with_cookie(get("/todos")?, &cookie))
-        .await?;
-    assert_eq!(res.status(), StatusCode::SEE_OTHER);
-    // The new one logs in; the old one doesn't.
-    let res = app
-        .clone()
-        .oneshot(post(
-            "/login",
-            "username=ada&password=another+horse",
-            false,
-        )?)
-        .await?;
-    assert_eq!(res.status(), StatusCode::SEE_OTHER);
-    let res = app
-        .oneshot(post(
-            "/login",
-            "username=ada&password=correct+horse",
-            false,
-        )?)
-        .await?;
-    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    Ok(())
-}
-
-// The cookie: host-only (`__Host-`), Secure, HttpOnly, Lax, for the whole
-// site; saved on every request, so 30 days idle, not 30 days from login; a
-// new id at every login, even over another's; holding no password hash.
-#[tokio::test]
-async fn the_session_cookie_is_tight_and_kept_fresh() -> TestResult {
-    let pool = database().await?;
-    let app = signed_out(pool.clone(), None).await?;
-    let cookie = sign_in(&app, &pool, "ada").await?;
-    let res = app
-        .clone()
-        .oneshot(with_cookie(get("/todos")?, &cookie))
-        .await?;
-    let set = res
-        .headers()
-        .get(SET_COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .ok_or("a visit didn't renew the session")?;
-    assert!(set.starts_with("__Host-id="), "{set}");
-    for part in [
-        "Secure",
-        "HttpOnly",
-        "SameSite=Lax",
-        "Path=/",
-        "Max-Age=2592000",
-    ] {
-        assert!(set.split("; ").any(|p| p == part), "{part}: {set}");
-    }
-    crate::accounts::insert(&pool, "bob", PASSWORD_HASH.as_str()).await?;
-    let login = post("/login", "username=bob&password=correct+horse", false)?;
-    let res = app.oneshot(with_cookie(login, &cookie)).await?;
-    let again = res
-        .headers()
-        .get(SET_COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(';').next())
-        .ok_or("no cookie")?;
-    assert_ne!(again, cookie.to_str()?);
-    let hashes = count(
-        &pool,
-        "SELECT COUNT(*) FROM sessions WHERE position('$argon2' in encode(data, 'escape')) > 0",
-    )
-    .await?;
-    assert_eq!(hashes, 0);
-    Ok(())
-}
-
-// With the database down, a page says so rather than an empty 500.
-#[tokio::test]
-async fn an_outage_says_so() -> TestResult {
-    let pool = database().await?;
-    let app = signed_out(pool.clone(), None).await?;
-    let cookie = sign_in(&app, &pool, "ada").await?;
-    pool.close().await;
-    for uri in ["/todos", "/"] {
-        let res = app.clone().oneshot(with_cookie(get(uri)?, &cookie)).await?;
-        assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR, "{uri}");
-        let page = body_string(res).await?;
-        assert!(page.contains(crate::todos::UNAVAILABLE), "{uri}: {page}");
-    }
-    // For htmx, as the whole page, not inside the row it targeted.
-    let tick = with_cookie(post("/todos/1/done", "done=on", true)?, &cookie);
-    let res = app.oneshot(tick).await?;
-    assert_eq!(
-        res.headers().get("hx-retarget").map(HeaderValue::as_bytes),
-        Some(&b"body"[..])
-    );
-    Ok(())
-}
-
-// A plain post (no htmx) goes back to its `Referer`, if it's this site's.
-#[tokio::test]
-async fn a_signed_out_post_goes_back_to_its_page() -> TestResult {
+async fn signed_out_posts_go_to_the_login() -> TestResult {
     let app = signed_out(database().await?, None).await?;
-    let mut req = post("/todos/1/done", "done=on", false)?;
-    req.headers_mut()
-        .insert("host", HeaderValue::from_static("waymark.test"));
-    req.headers_mut().insert(
-        "referer",
-        HeaderValue::from_static("https://waymark.test/views/3"),
-    );
-    let res = app.oneshot(req).await?;
-    assert_eq!(res.status(), StatusCode::SEE_OTHER);
-    assert_eq!(location(&res), Some("/login?next=%2Fviews%2F3"));
-    Ok(())
-}
-
-// Logging out ends the session even with other requests on it still going
-// (each saves the session as it ends: an upsert would bring it back).
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn logging_out_holds_with_requests_in_flight() -> TestResult {
-    let pool = database().await?;
-    let app = signed_out(pool.clone(), None).await?;
-    for round in 0..5 {
-        let cookie = sign_in(&app, &pool, &format!("ada{round}")).await?;
-        let mut busy = tokio::task::JoinSet::new();
-        for _ in 0..6 {
-            let (app, cookie) = (app.clone(), cookie.clone());
-            busy.spawn(async move {
-                for _ in 0..20 {
-                    let req = with_cookie(get("/style.css")?, &cookie);
-                    app.clone().oneshot(req).await?;
-                }
-                Ok::<_, BoxError>(())
-            });
-        }
-        let res = app
-            .clone()
-            .oneshot(with_cookie(post("/logout", "", false)?, &cookie))
-            .await?;
-        assert_eq!(location(&res), Some("/"));
-        while let Some(done) = busy.join_next().await {
-            done??;
-        }
-        let res = app
-            .clone()
-            .oneshot(with_cookie(get("/todos")?, &cookie))
-            .await?;
-        assert_eq!(res.status(), StatusCode::SEE_OTHER, "round {round}");
+    for route in [
+        "/todos",
+        "/todos/1/done",
+        "/todos/1/edit",
+        "/todos/1/subtasks",
+        "/todos/1/delete",
+        "/todos/1/up",
+        "/todos/1/down",
+        "/todos/order",
+        "/places",
+        "/places/1/edit",
+        "/places/1/locate",
+        "/places/1/tick",
+        "/places/1/delete",
+        "/kinds/1/edit",
+        "/kinds/1/delete",
+        "/views",
+        "/views/1/edit",
+        "/views/1/tick",
+        "/views/1/delete",
+        "/tags/shop",
+        "/tags/shop/tick",
+        "/keys/code",
+        "/keys/1/delete",
+    ] {
+        let res = app.clone().oneshot(post(route, "", true)?).await?;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{route}");
+        let to = res
+            .headers()
+            .get("hx-redirect")
+            .and_then(|v| v.to_str().ok());
+        assert!(
+            to.is_some_and(|to| to.starts_with("/login")),
+            "{route}: {to:?}"
+        );
     }
-    Ok(())
-}
-
-// A login over a session whose account has gone still gets a new id: the
-// old cookie mustn't become the new login's.
-#[tokio::test]
-async fn a_login_over_a_gone_account_gets_a_new_session() -> TestResult {
-    let pool = database().await?;
-    let app = signed_out(pool.clone(), None).await?;
-    let cookie = sign_in(&app, &pool, "ada").await?;
-    exec(&pool, "DELETE FROM users WHERE username = 'ada'").await?;
-    crate::accounts::insert(&pool, "bob", PASSWORD_HASH.as_str()).await?;
-    let login = post("/login", "username=bob&password=correct+horse", false)?;
-    let res = app.clone().oneshot(with_cookie(login, &cookie)).await?;
-    let new = res
-        .headers()
-        .get(SET_COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(';').next())
-        .ok_or("no cookie")?;
-    assert_ne!(new, cookie.to_str()?);
-    let res = app.oneshot(with_cookie(get("/todos")?, &cookie)).await?;
-    assert_eq!(res.status(), StatusCode::SEE_OTHER);
     Ok(())
 }
 
@@ -548,14 +309,15 @@ async fn ssh_without_an_account_shows_nothing() -> TestResult {
     let pool = database().await?;
     crate::todos::insert(&pool, ADA, "Milk", None).await?;
     for text in [
-        crate::todos::ssh::text(pool.clone(), None).await?,
-        crate::calendar::text(pool.clone(), None).await?,
-        crate::map::ssh::text(pool.clone(), None).await?,
+        crate::todos::ssh::text(crate::testing::ssh(&pool, None).await?).await?,
+        crate::calendar::text(crate::testing::ssh(&pool, None).await?).await?,
+        crate::map::ssh::text(crate::testing::ssh(&pool, None).await?).await?,
     ] {
         let text = text.to_string();
         assert_eq!(text, crate::accounts::SSH_SIGN_IN, "{text}");
     }
-    let refused = crate::todos::ssh::add(pool, None, "Bread".to_owned()).await?;
+    let refused =
+        crate::todos::ssh::add(crate::testing::ssh(&pool, None).await?, "Bread".to_owned()).await?;
     assert!(matches!(refused, sherwood::Outcome::Rejected(_)));
     Ok(())
 }
@@ -563,90 +325,133 @@ async fn ssh_without_an_account_shows_nothing() -> TestResult {
 // Throwaway public keys (their private halves were deleted).
 const ADA_KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEqVBnoPef6uZ2TDN07MQeehaNnIlnEeIfrK9mdcg38c ada@laptop";
-const BOB_KEY: &str =
-    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK/L5UvcznzqQh8xkabz3TieiweEYbk8Ub6S0Q7rPb66 bob@desk";
 
-fn key_form(key: &str) -> String {
-    form_urlencoded::Serializer::new(String::new())
-        .append_pair("key", key)
-        .finish()
-}
-
-// A key linked on the keys page signs its holder in over SSH, to their own
-// list; one key is one account's; only its account can remove it.
+// Waymark's store keeps what Sherwood relies on, against Postgres: names
+// ignoring case (citext), each account's keys its own.
 #[tokio::test]
-async fn linked_keys_sign_in_over_ssh() -> TestResult {
-    let (pool, ada, bob) = ada_and_bob().await?;
-    let send = |app: &Router, req| app.clone().oneshot(req);
-    let who = |key: &str| {
-        let pool = pool.clone();
-        let key = sherwood::SshKey::parse(key);
-        async move { Ok::<_, BoxError>(crate::accounts::ssh_identity(pool, key?).await?) }
-    };
-    assert_eq!(who(ADA_KEY).await?, None, "not linked yet");
-
-    let res = send(&ada, post("/keys", "key=not+a+key", false)?).await?;
-    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(
-        body_string(res)
-            .await?
-            .contains("Paste a line of your .pub file.")
-    );
-    let res = send(&ada, post("/keys", &key_form(ADA_KEY), false)?).await?;
-    assert_eq!(res.status(), StatusCode::SEE_OTHER);
-    let page = body_string(send(&ada, get("/keys")?).await?).await?;
-    let fingerprint = sherwood::SshKey::parse(ADA_KEY)?.fingerprint().to_owned();
-    assert!(page.contains(&fingerprint), "{page}");
-
-    // Over SSH: her name, her account, her list.
-    let name = who(ADA_KEY).await?;
-    assert_eq!(name.as_deref(), Some("ada"));
-    let owner = crate::accounts::ssh_owner(&pool, name.clone()).await?;
-    assert_eq!(owner, Some(ADA));
-    let list = crate::todos::ssh::text(pool.clone(), name)
-        .await?
-        .to_string();
-    assert!(list.contains("Milk"), "{list}");
-    assert_eq!(who(BOB_KEY).await?, None);
-
-    // bob can't take her key, see it, or remove it.
-    let res = send(&bob, post("/keys", &key_form(ADA_KEY), false)?).await?;
-    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let page = body_string(res).await?;
-    assert!(page.contains("already linked"), "{page}");
-    let page = body_string(send(&bob, get("/keys")?).await?).await?;
-    assert!(
-        page.contains("No keys linked yet."),
-        "his list isn't hers: {page}"
-    );
-    let res = send(&bob, post("/keys/1/delete", "", false)?).await?;
-    assert_eq!(res.status(), StatusCode::NOT_FOUND);
-    assert_eq!(who(ADA_KEY).await?.as_deref(), Some("ada"));
-    // His own is his.
-    send(&bob, post("/keys", &key_form(BOB_KEY), false)?).await?;
-    assert_eq!(who(BOB_KEY).await?.as_deref(), Some("bob"));
-
-    // Removed, it signs no one in.
-    let res = send(&ada, post("/keys/1/delete", "", false)?).await?;
-    assert_eq!(res.status(), StatusCode::SEE_OTHER);
-    assert_eq!(who(ADA_KEY).await?, None);
-    let page = body_string(send(&ada, get("/keys")?).await?).await?;
-    assert!(page.contains("No keys linked yet."), "{page}");
+async fn the_store_keeps_sherwoods_contracts() -> TestResult {
+    let db = crate::accounts::Db(database().await?);
+    sherwood::testing::accounts_contract(&db).await?;
+    sherwood::testing::keys_contract(&db).await?;
     Ok(())
 }
 
-// A key too long to sign in with (RSA past 8192 bits, which russh can't
-// verify) is refused at the field, not stored.
+// A key linked to ada is her account over SSH: her list, from the account
+// the key found, through the screen function as SSH calls it (Sherwood's
+// `screen_context`, so `ssh_owner` is tested too).
 #[tokio::test]
-async fn keys_too_long_to_sign_in_with_are_refused() -> TestResult {
-    // An RSA-16384 key's shape (e = 65537, a made-up 2048-byte modulus).
-    const LONG: &str = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAIAQDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQ==";
-    sherwood::SshKey::parse(LONG)?;
+async fn a_linked_key_is_its_account_over_ssh() -> TestResult {
+    use sherwood::accounts::{Account as _, KeyStore};
     let pool = database().await?;
-    let app = app_on(pool.clone()).await?;
-    let res = app.oneshot(post("/keys", &key_form(LONG), false)?).await?;
-    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(body_string(res).await?.contains("too long to sign in with"));
-    assert_eq!(count(&pool, "SELECT COUNT(*) FROM ssh_keys").await?, 0);
+    crate::todos::insert(&pool, ADA, "Milk", None).await?;
+    let db = crate::accounts::Db(pool.clone());
+    let key = sherwood::SshKey::parse(ADA_KEY)?;
+    db.link_key(1, &key).await?;
+    let found = db
+        .by_fingerprint(key.fingerprint())
+        .await?
+        .ok_or("not found")?;
+    assert_eq!(found.id(), 1);
+    let list = crate::todos::ssh::text(crate::testing::ssh_for(&pool, Some(found)).await?)
+        .await?
+        .to_string();
+    assert!(list.contains("Milk"), "{list}");
+    // Another account sees its own (empty) list, not hers.
+    add_account(&pool, "bob").await?;
+    let his = crate::todos::ssh::text(crate::testing::ssh(&pool, Some("bob")).await?)
+        .await?
+        .to_string();
+    assert!(!his.contains("Milk"), "{his}");
+    Ok(())
+}
+
+// The keys page is Sherwood's, over Waymark's table: ada's key, dated.
+#[tokio::test]
+async fn the_keys_page_lists_an_accounts_keys() -> TestResult {
+    use sherwood::accounts::KeyStore;
+    let pool = database().await?;
+    crate::accounts::Db(pool.clone())
+        .link_key(1, &sherwood::SshKey::parse(ADA_KEY)?)
+        .await?;
+    let app = app_on(pool).await?;
+    let page = body_string(app.oneshot(get("/keys")?).await?).await?;
+    assert!(
+        page.contains("SHA256:FqZGwxaxjutqYxIiGSam9zyvtX7umJkg1pjBJYf2gHM"),
+        "{page}"
+    );
+    let today = crate::dates::label(crate::dates::today(), crate::dates::today());
+    assert!(page.contains(&format!(", added {today}")), "{page}");
+    Ok(())
+}
+
+// Over SSH, each key runs its own action (`main.rs`'s table, through
+// Sherwood's `testing::act`), as ada; an anonymous visitor isn't offered
+// them and sees the sign-in line on every screen.
+#[tokio::test]
+async fn the_terminals_keys_run_their_actions() -> TestResult {
+    use sherwood::Outcome;
+    use sherwood::testing::{act, screen};
+    let pool = database().await?;
+    let site = loaded(&pool).await?;
+    let ada = || crate::testing::ssh(&pool, Some("ada"));
+    let order =
+        "SELECT string_agg(id::text, ',' ORDER BY position, id) FROM todos WHERE parent_id IS NULL";
+    let order = || async {
+        let ids: Option<String> = sqlx::query_scalar(order).fetch_one(&pool).await?;
+        Ok::<_, BoxError>(ids.unwrap_or_default())
+    };
+    for (key, input) in [('a', "Milk"), ('a', "Bread"), ('s', "1 Oat")] {
+        let outcome = act(&site, "/todos", key, ada().await?, input).await?;
+        assert!(matches!(outcome, Outcome::Done), "{key} {input}");
+    }
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT COUNT(*) FROM todos WHERE id = 3 AND parent_id = 1"
+        )
+        .await?,
+        1
+    );
+    act(&site, "/todos", 'd', ada().await?, "1").await?;
+    assert_eq!(
+        count(&pool, "SELECT COUNT(*) FROM todos WHERE id = 1 AND done").await?,
+        1,
+        "d ticks"
+    );
+    act(&site, "/todos", 'w', ada().await?, "2 2027-01-05").await?;
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT COUNT(*) FROM todos WHERE id = 2 AND due = '2027-01-05'"
+        )
+        .await?,
+        1,
+        "w dates"
+    );
+    assert_eq!(order().await?, "1,2");
+    act(&site, "/todos", 'k', ada().await?, "2").await?;
+    assert_eq!(order().await?, "2,1", "k moves up");
+    act(&site, "/todos", 'j', ada().await?, "2").await?;
+    assert_eq!(order().await?, "1,2", "j moves down");
+    act(&site, "/todos", 'x', ada().await?, "2").await?;
+    assert_eq!(
+        count(&pool, "SELECT COUNT(*) FROM todos WHERE id = 2").await?,
+        0,
+        "x deletes"
+    );
+    let list = screen(&site, "/todos", ada().await?).await?.to_string();
+    assert!(list.contains("Milk"), "{list}");
+
+    for key in ['a', 's', 'd', 'w', 'x', 'k', 'j'] {
+        let anonymous = crate::testing::ssh(&pool, None).await?;
+        assert!(
+            act(&site, "/todos", key, anonymous, "1").await.is_err(),
+            "{key} offered"
+        );
+    }
+    for path in ["/todos", "/calendar", "/map"] {
+        let text = screen(&site, path, crate::testing::ssh(&pool, None).await?).await?;
+        assert_eq!(text.to_string(), crate::accounts::SSH_SIGN_IN, "{path}");
+    }
     Ok(())
 }

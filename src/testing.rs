@@ -11,7 +11,7 @@ use crate::places::geocode::Geocoder;
 use crate::site;
 use axum::Router;
 use axum::body::Body;
-use axum::http::header::{COOKIE, LOCATION, SET_COOKIE};
+use axum::http::header::{COOKIE, LOCATION};
 use axum::http::{HeaderValue, Request, StatusCode};
 use tower::ServiceExt; // for `oneshot`
 
@@ -79,7 +79,7 @@ pub async fn database() -> Result<Pool, BoxError> {
         .options([("search_path", format!("{schema},public"))]);
     let pool = db::connect_with(options).await?;
     // Every test database has ada (`ADA`, id 1), whose data tests make.
-    crate::accounts::insert(&pool, "ada", &PASSWORD_HASH).await?;
+    add_account(&pool, "ada").await?;
     Ok(pool)
 }
 
@@ -149,21 +149,62 @@ pub const PASSWORD: &str = "correct horse";
 pub static PASSWORD_HASH: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| password_auth::generate_hash(PASSWORD));
 
+// What an SSH visitor's screens and actions get (Sherwood's
+// `screen_context`): signed in by their key as account `name`, or no one.
+pub async fn ssh(
+    pool: &Pool,
+    name: Option<&str>,
+) -> Result<sherwood::ScreenContext<Pool>, BoxError> {
+    use sherwood::accounts::Store;
+    let account = match name {
+        Some(name) => Some(
+            crate::accounts::Db(pool.clone())
+                .by_name(name)
+                .await?
+                .ok_or("no such account")?,
+        ),
+        None => None,
+    };
+    ssh_for(pool, account).await
+}
+
+// The same, signed in as `account` itself (one a key found, say).
+pub async fn ssh_for<A: sherwood::accounts::Account>(
+    pool: &Pool,
+    account: Option<A>,
+) -> Result<sherwood::ScreenContext<Pool>, BoxError> {
+    let content = loaded(pool).await?.load()?;
+    Ok(sherwood::testing::screen_context(
+        pool.clone(),
+        content,
+        account,
+    ))
+}
+
+// The site on `pool`, as `serve` would run it (for Sherwood's
+// `testing::screen` and `act`, which run what it registered).
+pub async fn loaded(pool: &Pool) -> Result<sherwood::Site<Pool>, BoxError> {
+    let sessions = crate::accounts::session_store(pool).await?;
+    Ok(site(pool.clone(), None, sessions))
+}
+
+// A test account `name`, with the test password: its owner.
+pub async fn add_account(pool: &Pool, name: &str) -> Result<crate::accounts::Owner, BoxError> {
+    use sherwood::accounts::{Inserted, Store};
+    let made = Store::insert(&crate::accounts::Db(pool.clone()), name, &PASSWORD_HASH).await?;
+    let Inserted::Made(user) = made else {
+        return Err(format!("{name} is taken").into());
+    };
+    Ok(crate::accounts::Owner::for_tests(user.id))
+}
+
 // An account `name` on `pool` (made, unless it's ada, who's always there),
-// logged in through the form: its session cookie.
+// logged in through Sherwood's form: its session cookie.
 pub async fn sign_in(app: &Router, pool: &Pool, name: &str) -> Result<HeaderValue, BoxError> {
     if name != "ada" {
-        crate::accounts::insert(pool, name, &PASSWORD_HASH).await?;
+        add_account(pool, name).await?;
     }
-    let form = format!("username={name}&password=correct+horse");
-    let res = app.clone().oneshot(post("/login", &form, false)?).await?;
-    let cookie = res
-        .headers()
-        .get(SET_COOKIE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(';').next())
-        .ok_or("logging in set no cookie")?;
-    Ok(HeaderValue::from_str(cookie)?)
+    sherwood::testing::sign_in(app, name, PASSWORD).await
 }
 
 // A stand-in geocoder on a local port, answering by the address:
