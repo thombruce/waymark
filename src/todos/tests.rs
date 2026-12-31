@@ -1460,3 +1460,95 @@ async fn writes_at_once_go_one_at_a_time_through_rolls_and_deletes() -> TestResu
     }
     Ok(())
 }
+
+// Sub-tasks at any depth (the schema's; adding stops at `MAX_DEPTH`): each
+// takes its date, place and event from its nearest ancestor with one and
+// its tags from every ancestor; lists go depth first; a repeating todo's
+// whole subtree comes again, and goes into history with it.
+#[tokio::test]
+async fn sub_tasks_nest_to_any_depth() -> TestResult {
+    let pool = crate::testing::database().await?;
+    let ada = crate::testing::ADA;
+    let today = crate::dates::today();
+    crate::testing::exec(
+        &pool,
+        &format!(
+            "INSERT INTO places (user_id, name) VALUES (1, 'Tesco');
+             INSERT INTO events (user_id, title, starts) VALUES (1, 'Trip', '{today}');
+             INSERT INTO tags (user_id, name) VALUES (1, 'shop');
+             INSERT INTO todos (user_id, title, position, due, place_id, event_id,
+                                repeat_every, repeat_unit, repeat_from)
+                 VALUES (1, 'Top', 1, '{today}', 1, 1, 1, 'week', 'due');
+             INSERT INTO todos (user_id, title, position, parent_id) VALUES (1, 'Mid', 3, 1);
+             INSERT INTO todos (user_id, title, position, parent_id, due)
+                 VALUES (1, 'Low', 4, 2, '2099-01-01');
+             INSERT INTO todos (user_id, title, position, parent_id) VALUES (1, 'Lower', 5, 3);
+             INSERT INTO todos (user_id, title, position) VALUES (1, 'Next', 2);
+             INSERT INTO todo_tags (user_id, todo_id, tag_id) VALUES (1, 1, 1);"
+        ),
+    )
+    .await?;
+    let lower = super::find(&pool, ada, 4).await?.ok_or("Lower")?;
+    assert_eq!(
+        lower.effective_due,
+        crate::dates::parse("2099-01-01"),
+        "Low's, the nearest"
+    );
+    assert_eq!(lower.effective_place_id, Some(1), "Top's, three up");
+    assert_eq!(
+        lower.parent_place.as_deref(),
+        Some("Tesco"),
+        "its parent's, inherited"
+    );
+    assert_eq!(lower.event.as_deref(), Some("Trip"));
+    assert_eq!(lower.parent.as_deref(), Some("Low"));
+    let titles = |todos: Vec<super::Todo>| todos.into_iter().map(|t| t.title).collect::<Vec<_>>();
+    assert_eq!(
+        titles(super::tagged(&pool, ada, 1).await?),
+        ["Top", "Mid", "Low", "Lower"]
+    );
+    assert_eq!(
+        titles(super::todos(&pool, ada).await?),
+        ["Top", "Mid", "Low", "Lower", "Next"]
+    );
+    // Adding stops at the cap: under a top-level todo, not under Mid.
+    assert!(
+        super::insert_subtask(&pool, ada, 1, "Bread")
+            .await?
+            .is_some()
+    );
+    assert!(super::insert_subtask(&pool, ada, 2, "Oat").await?.is_none());
+
+    super::set_done(&pool, ada, 1, true).await?;
+    let current = titles(super::todos(&pool, ada).await?);
+    assert_eq!(
+        current,
+        ["Top", "Mid", "Low", "Lower", "Bread", "Next"],
+        "the copy's, not history's"
+    );
+    let copy = super::next_copy(&pool, ada, 1).await?.ok_or("copy")?;
+    let copied = count(
+        &pool,
+        &format!(
+            "SELECT COUNT(*) FROM todo_rows(1)
+             WHERE lineage[1] = {copy} AND NOT done AND current"
+        ),
+    )
+    .await?;
+    assert_eq!(copied, 5, "the copy and its whole subtree");
+    let history = count(
+        &pool,
+        "SELECT COUNT(*) FROM todo_rows(1) WHERE lineage[1] = 1 AND NOT current",
+    )
+    .await?;
+    assert_eq!(history, 5, "history takes its subtree with it");
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT COUNT(*) FROM todos WHERE title = 'Lower' AND parent_id IS NOT NULL"
+        )
+        .await?,
+        2
+    );
+    Ok(())
+}

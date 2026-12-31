@@ -31,7 +31,7 @@ pub(super) async fn stops(pool: &Pool, owner: Owner) -> Result<Vec<Stop>, Error>
                       AS "title!",
                   t.effective_due AS "due?", p.id AS "place_id!", p.name::text AS "place!",
                   p.lat AS "lat!", p.lon AS "lon!", k.name::text AS "via?"
-           FROM todo_rows t
+           FROM todo_rows($1) t
                LEFT JOIN kinds k ON k.id = t.effective_kind_id
                JOIN places p ON p.id = t.effective_place_id
                    OR p.id IN (SELECT place_id FROM place_kinds WHERE kind_id = k.id)
@@ -39,7 +39,7 @@ pub(super) async fn stops(pool: &Pool, owner: Owner) -> Result<Vec<Stop>, Error>
                -- Not a sub-task left open under a repeating todo's history.
                AND NOT t.under_history
            ORDER BY p.name, p.id, t.effective_due IS NULL, t.effective_due,
-               t.list_position, t.parent_id IS NOT NULL, t.position, t.id"#,
+               t.list_path"#,
         owner.id()
     )
     .fetch_all(pool)

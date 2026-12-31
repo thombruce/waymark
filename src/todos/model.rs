@@ -10,6 +10,12 @@ use crate::todos::repeat::Repeat;
 // Longest accepted title, in characters.
 pub(super) const MAX_TITLE: usize = 200;
 
+// How deep sub-tasks go, in levels, the top one counted: validation, not
+// the schema (`parent_id` and `todo_rows` go on), so raise it freely. Two
+// (sub-tasks, none of their own) until the list, the edit page and SSH
+// show deeper levels; then five.
+pub const MAX_DEPTH: i32 = 2;
+
 pub struct Todo {
     pub id: i64,
     pub title: String,

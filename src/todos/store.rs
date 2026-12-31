@@ -1,9 +1,11 @@
 // Todos in the database: every query and write (none in handlers), in SQL
 // checked against the schema at compile time (`query!`). Reads go through
-// the `todo_rows` view (the migration), which joins a todo's place, kind
-// and parent and says what's shared: its effective date, place and kind,
-// whether it's history (`is_history`, one definition) or `current`, and
-// its `list_position`. `select_todos!` reads `Todo`s from it.
+// `todo_rows(user_id)` (the migration), a function walking the account's
+// trees, which joins a todo's place, kind and parent and says what's
+// shared: its effective date, place, kind and event (the nearest
+// ancestor's), whether it's history (`is_history`, one definition, its
+// own or an ancestor's) or `current`, its `lineage` and its `list_path`.
+// `select_todos!` reads `Todo`s from it.
 //
 // Every function takes the account (`Owner`) and touches only its todos:
 // each query filters by `user_id`, and the foreign keys keep a todo's
@@ -19,9 +21,10 @@ use crate::dates;
 use crate::db::{self, Error, Pool};
 use crate::todos::repeat::Repeat;
 
-// `Todo`s from `todo_rows`, the rest of the statement (a literal: WHERE,
-// ORDER BY) and its arguments given. The list's order is
-// `ORDER BY list_position, parent_id IS NOT NULL, position, id`.
+// `Todo`s from `todo_rows`, the rest of the statement given (a literal:
+// `todo_rows($1)` with the account's parameter, then WHERE and ORDER BY)
+// and its arguments. The list's order is `ORDER BY list_path` (depth
+// first: each todo after its parent, siblings by position).
 macro_rules! select_todos {
     ($rest:tt $(, $arg:expr)* $(,)?) => {
         sqlx::query_as!(
@@ -35,7 +38,7 @@ macro_rules! select_todos {
                    repeat_from AS "repeat_from?", series_id AS "series_id?", tags AS "tags?",
                    stage AS "stage!", done_on AS "done_on?", event_id AS "event_id?", event AS "event?",
                    parent_event AS "parent_event?"
-               FROM todo_rows "# + $rest
+               FROM "# + $rest
             $(, $arg)*
         )
     };
@@ -123,7 +126,7 @@ pub async fn insert_tagged(
 }
 
 // Add a sub-task to the end of a parent's; None if the parent is gone,
-// another account's, or itself a sub-task (one level only).
+// another account's, or already at the deepest level (`MAX_DEPTH`).
 #[cfg(test)]
 pub async fn insert_subtask(
     pool: &Pool,
@@ -147,11 +150,12 @@ pub async fn insert_subtask_tagged(
     db::write_lock(&mut tx, owner).await?;
     let id = sqlx::query_scalar!(
         "INSERT INTO todos (user_id, title, parent_id, position)
-         SELECT $1, $2, id, (SELECT COALESCE(MAX(position), 0) + 1 FROM todos WHERE user_id = $1)
-         FROM todos WHERE id = $3 AND user_id = $1 AND parent_id IS NULL RETURNING id",
+         SELECT $1, $2, r.id, (SELECT COALESCE(MAX(position), 0) + 1 FROM todos WHERE user_id = $1)
+         FROM todo_rows($1) r WHERE r.id = $3 AND r.depth < $4 - 1 RETURNING id",
         owner.id(),
         title,
-        parent
+        parent,
+        super::model::MAX_DEPTH
     )
     .fetch_optional(&mut *tx)
     .await?;
@@ -165,7 +169,7 @@ pub async fn insert_subtask_tagged(
 // A todo's sub-tasks, in order.
 pub async fn subtasks(pool: &Pool, owner: Owner, parent: i64) -> Result<Vec<Todo>, Error> {
     select_todos!(
-        "WHERE user_id = $1 AND parent_id = $2 ORDER BY position, id",
+        "todo_rows($1) WHERE parent_id = $2 ORDER BY position, id",
         owner.id(),
         parent
     )
@@ -175,7 +179,7 @@ pub async fn subtasks(pool: &Pool, owner: Owner, parent: i64) -> Result<Vec<Todo
 
 // One todo, if it exists (and is this account's).
 pub async fn find(pool: &Pool, owner: Owner, id: i64) -> Result<Option<Todo>, Error> {
-    select_todos!("WHERE user_id = $1 AND id = $2", owner.id(), id)
+    select_todos!("todo_rows($1) WHERE id = $2", owner.id(), id)
         .fetch_optional(pool)
         .await
 }
@@ -301,7 +305,8 @@ pub async fn toggle_done(pool: &Pool, owner: Owner, id: i64) -> Result<bool, Err
 
 // A repeating todo just ticked (its account's, checked by the caller): its
 // next copy (same title, place or kind, rule and series, at the next
-// date, for the same event), with its sub-tasks again, unticked. Not for a sub-task, nor if the
+// date, for the same event), with its whole subtree of sub-tasks again,
+// unticked. Not for a sub-task, nor if the
 // series already has an open copy (a second tick of the same one).
 async fn roll(conn: &mut PgConnection, owner: Owner, id: i64, today: Date) -> Result<(), Error> {
     let ticked = sqlx::query!(
@@ -375,16 +380,7 @@ async fn roll(conn: &mut PgConnection, owner: Owner, id: i64, today: Date) -> Re
     )
     .fetch_one(&mut *conn)
     .await?;
-    sqlx::query!(
-        "INSERT INTO todos (user_id, title, place_id, kind_id, parent_id, position, event_id)
-         SELECT user_id, title, place_id, kind_id, $1, position, event_id FROM todos
-         WHERE parent_id = $2 AND user_id = $3",
-        copy,
-        id,
-        owner.id()
-    )
-    .execute(&mut *conn)
-    .await?;
+    copy_subtasks(conn, owner, id, copy).await?;
     // Its tags too (its sub-tasks', ponytail: not yet).
     sqlx::query!(
         "INSERT INTO todo_tags (user_id, todo_id, tag_id)
@@ -395,6 +391,45 @@ async fn roll(conn: &mut PgConnection, owner: Owner, id: i64, today: Date) -> Re
     )
     .execute(&mut *conn)
     .await?;
+    Ok(())
+}
+
+// `from`'s sub-tasks at every level, again under `to` (a repeating todo's
+// next copy), each under its own parent's copy, unticked and undated.
+// ponytail: a statement per sub-task; trees are small (`MAX_DEPTH`).
+async fn copy_subtasks(
+    conn: &mut PgConnection,
+    owner: Owner,
+    from: i64,
+    to: i64,
+) -> Result<(), Error> {
+    let mut copying = vec![(from, to)];
+    while let Some((old, new)) = copying.pop() {
+        let subs = sqlx::query!(
+            "SELECT id, title, place_id, kind_id, position, event_id FROM todos
+             WHERE parent_id = $1 AND user_id = $2 ORDER BY position, id",
+            old,
+            owner.id()
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        for sub in subs {
+            let copied = sqlx::query_scalar!(
+                "INSERT INTO todos (user_id, title, place_id, kind_id, parent_id, position, event_id)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+                owner.id(),
+                sub.title,
+                sub.place_id,
+                sub.kind_id,
+                new,
+                sub.position,
+                sub.event_id
+            )
+            .fetch_one(&mut *conn)
+            .await?;
+            copying.push((sub.id, copied));
+        }
+    }
     Ok(())
 }
 
@@ -510,8 +545,8 @@ pub async fn due_between(
     last: Date,
 ) -> Result<Vec<Todo>, Error> {
     select_todos!(
-        "WHERE user_id = $1 AND effective_due BETWEEN $2 AND $3 AND NOT under_history
-         ORDER BY effective_due, list_position, parent_id IS NOT NULL, position, id",
+        "todo_rows($1) WHERE effective_due BETWEEN $2 AND $3 AND NOT under_history
+         ORDER BY effective_due, list_path",
         owner.id(),
         first,
         last
@@ -544,11 +579,10 @@ pub async fn suggestions(pool: &Pool, owner: Owner) -> Result<Vec<String>, Error
 // the place's page sinks them).
 pub async fn at_place(pool: &Pool, owner: Owner, place: i64) -> Result<Vec<Todo>, Error> {
     select_todos!(
-        "WHERE user_id = $1
-         AND (effective_place_id = $2
+        "todo_rows($1) WHERE (effective_place_id = $2
             OR effective_kind_id IN (SELECT kind_id FROM place_kinds WHERE place_id = $2))
          AND current
-         ORDER BY list_position, parent_id IS NOT NULL, position, id",
+         ORDER BY list_path",
         owner.id(),
         place
     )
@@ -560,8 +594,8 @@ pub async fn at_place(pool: &Pool, owner: Owner, place: i64) -> Result<Vec<Todo>
 // taking it from their todo (done ones too).
 pub async fn for_event(pool: &Pool, owner: Owner, event: i64) -> Result<Vec<Todo>, Error> {
     select_todos!(
-        "WHERE user_id = $1 AND effective_event_id = $2 AND current
-         ORDER BY list_position, parent_id IS NOT NULL, position, id",
+        "todo_rows($1) WHERE effective_event_id = $2 AND current
+         ORDER BY list_path",
         owner.id(),
         event
     )
@@ -573,11 +607,10 @@ pub async fn for_event(pool: &Pool, owner: Owner, event: i64) -> Result<Vec<Todo
 // those (which have their todo's tags too).
 pub async fn tagged(pool: &Pool, owner: Owner, tag: i64) -> Result<Vec<Todo>, Error> {
     select_todos!(
-        "WHERE user_id = $1
-         AND EXISTS (SELECT 1 FROM todo_tags
-                     WHERE todo_id IN (todo_rows.id, todo_rows.parent_id) AND tag_id = $2)
+        "todo_rows($1) WHERE EXISTS (SELECT 1 FROM todo_tags
+                     WHERE todo_id = ANY(todo_rows.lineage) AND tag_id = $2)
          AND current
-         ORDER BY list_position, parent_id IS NOT NULL, position, id",
+         ORDER BY list_path",
         owner.id(),
         tag
     )
@@ -609,15 +642,14 @@ pub async fn in_view(
         _ => None,
     };
     select_todos!(
-        "WHERE user_id = $6
-         AND (NOT EXISTS (SELECT 1 FROM view_tags WHERE view_id = $1)
+        "todo_rows($6) WHERE (NOT EXISTS (SELECT 1 FROM view_tags WHERE view_id = $1)
             OR EXISTS (SELECT 1 FROM todo_tags tt JOIN view_tags vt ON vt.tag_id = tt.tag_id
-                       WHERE vt.view_id = $1 AND tt.todo_id IN (todo_rows.id, todo_rows.parent_id)))
+                       WHERE vt.view_id = $1 AND tt.todo_id = ANY(todo_rows.lineage)))
          AND ($2::date IS NULL OR (effective_due <= $2 AND (NOT done OR done_on = $3)))
          AND ($4 <> 'undated' OR effective_due IS NULL)
          AND ($5 <> 'hide' OR NOT done)
          AND current
-         ORDER BY list_position, parent_id IS NOT NULL, position, id",
+         ORDER BY list_path",
         view,
         by,
         today,
@@ -632,8 +664,8 @@ pub async fn in_view(
 // Every todo, sub-tasks included, in list order.
 pub async fn todos(pool: &Pool, owner: Owner) -> Result<Vec<Todo>, Error> {
     select_todos!(
-        "WHERE user_id = $1 AND current
-         ORDER BY list_position, parent_id IS NOT NULL, position, id",
+        "todo_rows($1) WHERE current
+         ORDER BY list_path",
         owner.id()
     )
     .fetch_all(pool)
