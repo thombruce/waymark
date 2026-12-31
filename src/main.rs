@@ -17,6 +17,7 @@ use tower_sessions_sqlx_store::PostgresStore;
 use crate::db::Pool;
 
 mod accounts;
+mod board;
 mod calendar;
 mod checklist;
 mod dates;
@@ -31,7 +32,7 @@ mod views;
 
 static CONTENT: Dir = include_dir!("$CARGO_MANIFEST_DIR/content");
 // Served under /assets/: the stylesheet, the icon sprite, the drag-to-reorder
-// script and SortableJS.
+// and board scripts, and SortableJS.
 static ASSETS: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets");
 
 // Waymark's routes need a signed-in account (`signed_in`); its content
@@ -83,6 +84,8 @@ fn site(
         )
         .route("/kinds/{id}/delete", signed_in(post(places::kinds::delete)))
         .route("/todos/order", signed_in(post(todos::order)))
+        .route("/board", signed_in(get(board::show)))
+        .route("/board/{id}/move", signed_in(post(board::move_to)))
         .route(
             "/todos/{id}/edit",
             signed_in(get(todos::edit::form).post(todos::edit::save)),
@@ -96,7 +99,8 @@ fn site(
         .nav("/calendar", "Calendar", 3)
         .nav("/places", "Places", 4)
         .nav("/map", "Map", 5)
-        .nav("/views", "Views", 6);
+        .nav("/views", "Views", 6)
+        .nav("/board", "Board", 7);
     terminal(site)
         .assets(&ASSETS)
         .stylesheet("waymark.css")

@@ -42,6 +42,10 @@ pub struct Todo {
     // Its own tags, space-separated (`Todo::tags`). (A sub-task has its
     // todo's too, which the tag queries count.)
     pub tags: Option<String>,
+    // Its stage before done, "todo" or "doing" (the board's columns), kept
+    // while it's done, to go back to; and the day it was ticked.
+    pub stage: String,
+    pub done_on: Option<Date>,
 }
 
 // Where a todo is: a place, a kind of place (any place of it), or neither.
@@ -53,6 +57,11 @@ pub enum Where {
 }
 
 impl Todo {
+    // In progress: open, at the board's "doing" stage.
+    pub fn in_progress(&self) -> bool {
+        !self.done && self.stage == "doing"
+    }
+
     // Its own tags, by name.
     pub fn tags(&self) -> Vec<&str> {
         let mut tags: Vec<&str> = self

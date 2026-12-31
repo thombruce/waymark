@@ -161,6 +161,9 @@ pub(super) fn item(
                 noscript { button aria-label=(format!("Save: {}", todo.title)) { "Save" } }
             }
             label for=(checkbox) { (todo.title) }
+            @if todo.in_progress() {
+                span id=(format!("stage-{}", todo.id)) data-stage { "in progress" }
+            }
             @if let Some(at) = todo.at() {
                 span id=(format!("place-{}", todo.id)) data-place { (at) }
             }
@@ -274,6 +277,7 @@ fn subtask_list(
 // when it has them, so a screen reader hears them with it.
 fn described_by(todo: &Todo) -> Option<String> {
     let ids: Vec<String> = [
+        todo.in_progress().then(|| format!("stage-{}", todo.id)),
         todo.at().map(|_| format!("place-{}", todo.id)),
         todo.due.as_ref().map(|_| format!("due-{}", todo.id)),
         todo.repeat().map(|_| format!("repeat-{}", todo.id)),

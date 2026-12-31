@@ -46,6 +46,7 @@ async fn signed_out_pages_go_to_the_login() -> TestResult {
         "/views",
         "/views/1",
         "/views/1/edit",
+        "/board",
         "/keys",
     ] {
         let res = app.clone().oneshot(get(page)?).await?;
@@ -128,6 +129,7 @@ async fn signed_out_posts_go_to_the_login() -> TestResult {
         "/views/1/delete",
         "/tags/shop",
         "/tags/shop/tick",
+        "/board/1/move",
         "/keys/code",
         "/keys/1/delete",
     ] {
@@ -197,6 +199,7 @@ async fn another_accounts_data_is_out_of_sight() -> TestResult {
     let (_, ada, bob) = ada_and_bob().await?;
     for (uri, shows) in [
         ("/todos", "Milk"),
+        ("/board", "Milk"),
         ("/places", "Tesco"),
         ("/views", "Shop"),
         ("/calendar", "Milk"),
@@ -243,6 +246,8 @@ async fn another_accounts_data_is_out_of_reach() -> TestResult {
         ("/todos/2/up", ""),
         ("/todos/2/down", ""),
         ("/todos/order", "order=2%2C1&parent=1"),
+        ("/board/1/move", "to=doing"),
+        ("/board/1/move", "to=done"),
         ("/todos/1/delete", ""),
         ("/places/1/edit", "name=Bob%27s&address="),
         ("/places/1/locate", "pick=54.32%2C-2.74&address=Kendal"),
