@@ -159,6 +159,11 @@ main > form {
   white-space: nowrap;
 }
 
+#todos li > [data-subcount]:hover,
+#todos li > [data-subcount]:focus-visible {
+  color: var(--color-link-hover);
+}
+
 /* Where it is, what for, how it repeats, its tags: quiet beside the
    title, like its date. */
 #todos li > [data-place],
