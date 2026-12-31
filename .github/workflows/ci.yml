@@ -31,6 +31,10 @@ jobs:
       # query! checks every query against the service's database as it
       # compiles, so it needs the schema first.
       - run: for f in migrations/*.up.sql; do psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$f"; done
+      # schema.sql is that schema as pg_dump shows it (scripts/schema.sh, with
+      # the service's own pg_dump): out of step with migrations/ fails.
+      - run: SCHEMA_DUMP="docker exec ${{ job.services.postgres.id }} pg_dump -U waymark waymark" scripts/schema.sh
+      - run: git diff --exit-code schema.sql
       - run: cargo fmt --all -- --check
       # Denied restriction lints fail here; pedantic/nursery stay warnings by design.
       # --locked: a Cargo.lock pointing at local checkouts (the gitignored
