@@ -16,6 +16,7 @@ use crate::dates;
 use crate::db::Pool;
 use crate::pages::Section;
 use crate::places::{self, Place};
+use crate::todos;
 use crate::todos::Refusal;
 
 const SECTION: Section = Section {
@@ -125,15 +126,22 @@ pub async fn add(
     }
 }
 
-// GET /events/{id}: when it next is (or was), how it repeats, where.
+// GET /events/{id}: when it next is (or was), how it repeats, where, and
+// its todos (sub-tasks of a todo for it too).
 pub async fn here(
     State(pool): State<Pool>,
     owner: Owner,
     content: SiteContent,
     Path(id): Path<i64>,
 ) -> Response {
-    let event = match find(&pool, owner, id).await {
-        Ok(Some(event)) => event,
+    let read = async {
+        let Some(event) = find(&pool, owner, id).await? else {
+            return Ok(None);
+        };
+        Ok::<_, crate::db::Error>(Some((event, todos::for_event(&pool, owner, id).await?)))
+    };
+    let (event, todos) = match read.await {
+        Ok(Some(read)) => read,
         Ok(None) => return gone(&content),
         Err(err) => return SECTION.unavailable(&content, &err),
     };
@@ -144,6 +152,19 @@ pub async fn here(
         p {
             (details(&event, start, today))
             " · " a href=(format!("/events/{id}/edit")) { "Edit event" }
+        }
+        h2 { "Todos" }
+        @if todos.is_empty() {
+            p { "None yet: pick this event on a todo's edit page." }
+        } @else {
+            ul id="todos" {
+                @for todo in &todos {
+                    li {
+                        a href=(format!("/todos/{}/edit", todo.id)) { (todo.label()) }
+                        @if todo.done { " (done)" }
+                    }
+                }
+            }
         }
     };
     Html(page(&event.title, &body, &content)).into_response()

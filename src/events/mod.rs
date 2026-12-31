@@ -9,4 +9,5 @@ mod web;
 #[cfg(test)]
 mod tests;
 
+pub use store::titles;
 pub use web::*;

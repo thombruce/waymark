@@ -17,6 +17,18 @@ pub(super) async fn all(pool: &Pool, owner: Owner) -> Result<Vec<Event>, Error> 
     .await
 }
 
+// The account's events as a todo's picker lists them: id and title, by
+// start.
+pub async fn titles(pool: &Pool, owner: Owner) -> Result<Vec<(i64, String)>, Error> {
+    let rows = sqlx::query!(
+        "SELECT id, title FROM events WHERE user_id = $1 ORDER BY starts, id",
+        owner.id()
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(|row| (row.id, row.title)).collect())
+}
+
 pub(super) async fn find(pool: &Pool, owner: Owner, id: i64) -> Result<Option<Event>, Error> {
     sqlx::query_as!(
         Event,

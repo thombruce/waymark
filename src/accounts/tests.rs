@@ -179,6 +179,10 @@ async fn ada_and_bob() -> Result<(Pool, Router, Router), BoxError> {
             "/events",
             format!("title=Ski+trip&starts={today}&ends=&repeat_unit=&repeat_every=1&place=1"),
         ),
+        (
+            "/todos/1/edit",
+            format!("title=Milk&due={today}&place=place%3A1&tags=shop&event=1"),
+        ),
     ] {
         let res = ada.clone().oneshot(post(uri, &form, false)?).await?;
         assert_eq!(res.status(), StatusCode::SEE_OTHER, "{uri}");
@@ -214,6 +218,7 @@ async fn another_accounts_data_is_out_of_sight() -> TestResult {
         ("/places", "Tesco"),
         ("/views", "Shop"),
         ("/events", "Ski trip"),
+        ("/events/1", "Milk"),
         ("/calendar", "Milk"),
         ("/map", "Milk"),
         ("/places/1", "Milk"),
