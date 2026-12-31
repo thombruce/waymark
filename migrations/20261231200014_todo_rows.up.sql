@@ -8,7 +8,10 @@
 -- `lineage` is the ids from the top down to itself (so a tag on any
 -- ancestor is a todo's too); `list_path` orders a list depth first, each
 -- todo after its parent, siblings by position. `todo_rows.owner`, so a
--- `todos` column of that name could never take its place.
+-- `todos` column of that name could never take its place. Each join also
+-- matches `user_id` (the foreign keys make that so anyway): it lets the
+-- account's filter reach the joined tables, so a list doesn't scan every
+-- account's todos for its parents.
 CREATE FUNCTION todo_rows(owner BIGINT) RETURNS TABLE (
     id BIGINT, title TEXT, done BOOLEAN, done_on DATE, due DATE, "position" BIGINT,
     place_id BIGINT, place TEXT, kind_id BIGINT, kind TEXT, parent_id BIGINT, parent TEXT,

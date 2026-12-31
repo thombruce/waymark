@@ -4,8 +4,12 @@
 -- todo deletes its sub-tasks, at any depth. At a place or a kind of place,
 -- never both. A repeat rule (every N units from its due date, or N units
 -- after it's done), all or none; `series_id`, its series' first copy's id
--- (no foreign key: history stays), `done_on`, the day it was ticked.
--- `stage`, the board's steps before done (done is `done` itself).
+-- (no foreign key: the first copy can be deleted), `done_on`, the day it
+-- was ticked; a repeating todo's copies keep its event. `position` ranks
+-- siblings. `stage`, the board's steps before done (done is `done`
+-- itself): a done todo keeps the stage it had, to go back to if it's
+-- unticked; a fixed CHECK to start, a table of each account's own stages
+-- when they're user-defined.
 CREATE TABLE todos (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     title TEXT NOT NULL,
