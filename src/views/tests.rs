@@ -33,7 +33,9 @@ async fn saved_views_filter_by_tags_and_dates() -> TestResult {
     let page = body_string(app.clone().oneshot(get("/views/1")?).await?).await?;
     assert_eq!(here_labels(&page), ["Gloves", "Snacks"]);
     assert!(
-        page.contains("<span data-summary>+ski-trip · due within a week · done ones hidden</span>"),
+        page.contains(
+            "<small data-summary>+ski-trip · due within a week · done ones hidden</small>"
+        ),
         "{page}"
     );
     // Everything due today or overdue, done ones last.
@@ -60,7 +62,7 @@ async fn saved_views_filter_by_tags_and_dates() -> TestResult {
     assert_eq!(here_labels(&body_string(res).await?), ["Snacks (Gloves)"]);
     // The views page lists them, by name; the nav has it.
     let page = body_string(app.oneshot(get("/views")?).await?).await?;
-    assert!(page.contains(r#"<a href="/views/2">Now</a> <span data-summary>everything · due today or overdue · done ones last</span>"#), "{page}");
+    assert!(page.contains(r#"<a href="/views/2">Now</a> <small data-summary>everything · due today or overdue · done ones last</small>"#), "{page}");
     assert!(page.contains(r#"<a href="/views">Views</a>"#), "{page}");
     Ok(())
 }

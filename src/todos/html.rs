@@ -179,15 +179,19 @@ pub(super) fn item(
                     aria-describedby=[described_by(todo)];
                 noscript { button aria-label=(format!("Save: {}", todo.title)) { "Save" } }
             }
-            label for=(checkbox) { (todo.title) }
+            // Done: struck through (`<s>`, no longer relevant), as the
+            // server draws it after a tick.
+            label for=(checkbox) {
+                @if todo.done { s { (todo.title) } } @else { (todo.title) }
+            }
             @if todo.in_progress() {
-                span id=(format!("stage-{}", todo.id)) data-stage { "in progress" }
+                small id=(format!("stage-{}", todo.id)) data-stage { "in progress" }
             }
             @if let Some(at) = todo.at() {
-                span id=(format!("place-{}", todo.id)) data-place { (at) }
+                small id=(format!("place-{}", todo.id)) data-place { (at) }
             }
             @if let Some((event, title)) = todo.own_event() {
-                span id=(format!("event-{}", todo.id)) data-event {
+                small id=(format!("event-{}", todo.id)) data-event {
                     "for " a href=(format!("/events/{event}")) { (title) }
                 }
             }
@@ -195,11 +199,11 @@ pub(super) fn item(
                 (due_date(todo.id, *due, todo.done, today))
             }
             @if let Some(rule) = todo.repeat() {
-                span id=(format!("repeat-{}", todo.id)) data-repeat { "↻ " (rule.label()) }
+                small id=(format!("repeat-{}", todo.id)) data-repeat { "↻ " (rule.label()) }
             }
             @let tags = todo.tags();
             @if !tags.is_empty() {
-                span data-tags {
+                small data-tags {
                     @for (n, tag) in tags.iter().enumerate() {
                         @if n > 0 { " " }
                         a href=(format!("/tags/{tag}")) { "+" (tag) }
@@ -337,7 +341,7 @@ fn described_by(todo: &Todo) -> Option<String> {
 pub fn due_date(todo_id: i64, due: Date, done: bool, today: Date) -> Markup {
     let overdue = !done && due < today;
     html! {
-        span id=(format!("due-{todo_id}")) data-due data-overdue[overdue] {
+        small id=(format!("due-{todo_id}")) data-due data-overdue[overdue] {
             time datetime=(due) { (dates::label(due, today)) }
             @if overdue { ", overdue" }
         }

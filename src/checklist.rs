@@ -113,9 +113,11 @@ fn row(
                 input type="hidden" name="todo" value=(todo.id);
                 noscript { button aria-label=(format!("Save: {title}")) { "Save" } }
             }
-            label for=(checkbox) { (title) }
+            label for=(checkbox) {
+                @if todo.done { s { (title) } } @else { (title) }
+            }
             @if let Some(kind) = todo.effective_kind() {
-                " " span id=(via) data-via { "any " (kind) }
+                " " small id=(via) data-via { "any " (kind) }
             }
             @if let Some(due) = &todo.effective_due {
                 " " (todos::due_date(todo.id, *due, todo.done, today))

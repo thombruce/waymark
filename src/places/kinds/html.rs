@@ -21,7 +21,7 @@ pub fn section(kinds: &[(Kind, Vec<String>)]) -> Markup {
                         li {
                             a href=(format!("/kinds/{}/edit", kind.id)) { (kind.name) }
                             " "
-                            span data-kind-places {
+                            small data-kind-places {
                                 @if places.is_empty() {
                                     "No places yet."
                                 } @else {

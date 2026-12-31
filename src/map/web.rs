@@ -119,10 +119,10 @@ fn map(content: &SiteContent, stops: &[Stop], day: Date, today: Date) -> Markup 
                                     li {
                                         a href=(format!("/todos/{}/edit", stop.todo_id)) { (stop.title) }
                                         " "
-                                        span data-when=(when.attr()) { (when_label(stop, *when, today)) }
+                                        small data-when=(when.attr()) { (when_label(stop, *when, today)) }
                                         // Why it's here: any supermarket.
                                         @if let Some(kind) = &stop.via {
-                                            " " span data-via { "any " (kind) }
+                                            " " small data-via { "any " (kind) }
                                         }
                                     }
                                 }

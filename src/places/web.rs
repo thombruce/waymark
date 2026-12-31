@@ -248,12 +248,12 @@ pub async fn here(
         h1 { (place.name) }
         p {
             @if let Some(address) = &place.address {
-                span data-address { (address) }
+                small data-address { (address) }
                 @match (place.lat, place.lon) {
                     (Some(lat), Some(lon)) => {
                         " · " a href=(osm(lat, lon)) aria-label=(format!("Map of {}", place.name)) { "Map" }
                     },
-                    _ => { " · " span data-unlocated { "Not found on the map" } },
+                    _ => { " · " small data-unlocated { "Not found on the map" } },
                 }
                 " · "
             }
@@ -346,7 +346,7 @@ async fn places_page(
                     li {
                         a href=(format!("/places/{}", place.id)) { (place.name) }
                         @if let Some(address) = &place.address {
-                            " " span data-address { (address) }
+                            " " small data-address { (address) }
                             @match (place.lat, place.lon) {
                                 (Some(lat), Some(lon)) => {
                                     " "
@@ -354,7 +354,7 @@ async fn places_page(
                                         aria-label=(format!("Map of {}", place.name)) { "Map" }
                                 },
                                 _ => {
-                                    " " span data-unlocated { "· Not found on the map; edit it to try again." }
+                                    " " small data-unlocated { "· Not found on the map; edit it to try again." }
                                 },
                             }
                         }
@@ -362,8 +362,9 @@ async fn places_page(
                             ul {
                                 @for todo in todos {
                                     li {
-                                        a href=(format!("/todos/{}/edit", todo.id))
-                                            data-done[todo.done] { (todo.label()) }
+                                        a href=(format!("/todos/{}/edit", todo.id)) {
+                                            @if todo.done { s { (todo.label()) } } @else { (todo.label()) }
+                                        }
                                         // In words, not only struck through.
                                         @if todo.done { " (done)" }
                                     }

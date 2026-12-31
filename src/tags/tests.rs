@@ -25,7 +25,7 @@ async fn todos_are_tagged_as_they_are_added_and_edited() -> TestResult {
         .await?;
     assert_eq!(titles(&app).await?, ["Buy gloves", "Call +44 7700"]);
     let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
-    assert!(list.contains(r#"<span data-tags><a href="/tags/budget">+budget</a> <a href="/tags/ski-trip">+ski-trip</a></span>"#), "{list}");
+    assert!(list.contains(r#"<small data-tags><a href="/tags/budget">+budget</a> <a href="/tags/ski-trip">+ski-trip</a></small>"#), "{list}");
     // Only tags: no title.
     let res = app
         .clone()
@@ -49,7 +49,7 @@ async fn todos_are_tagged_as_they_are_added_and_edited() -> TestResult {
     let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
     assert!(
         list.contains(
-            r#"<a href="/tags/gear">+gear</a> <a href="/tags/ski-trip">+ski-trip</a></span>"#
+            r#"<a href="/tags/gear">+gear</a> <a href="/tags/ski-trip">+ski-trip</a></small>"#
         ),
         "{list}"
     );

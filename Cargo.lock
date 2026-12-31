@@ -899,9 +899,9 @@ checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
 
 [[package]]
 name = "drizzle-css"
-version = "0.1.13"
+version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0cb77382aa6723052afb66800fbe6c7cc23eb327e24d7eacf2909a864451c624"
+checksum = "42c8c2b09165ea50c1e8f23a6426608ed3f07aa40e4485b6ce60897b2c87a985"
 
 [[package]]
 name = "dunce"

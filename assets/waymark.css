@@ -24,9 +24,11 @@ main > form {
   margin-bottom: var(--gutter-md);
 }
 
-/* A todo: checkbox, title, then its handle and actions, on one line; its
-   sub-tasks, when it has them, wrap onto the lines below. */
-#todos li {
+/* A todo, on the list or a checklist (a place's, a tag's, a view's):
+   checkbox, title, then its details and actions, on one line; its
+   sub-tasks, when it has them, wrap onto the lines below. Done, its title
+   is <s> (Drizzle's: struck through, quiet). */
+:is(#todos, #here) li {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -35,18 +37,11 @@ main > form {
 
 /* A zero basis: the title shrinks (and wraps) before the row's controls
    wrap onto a line of their own. */
-#todos li > label {
+:is(#todos, #here) li > label {
   flex: 1 1 0;
   margin: 0;
   font-weight: var(--font-weight-normal);
   cursor: pointer;
-}
-
-/* Done: crossed out and quiet. The row's own checkbox only: a ticked
-   sub-task mustn't cross out its parent. */
-#todos li:has(> form > input[type="checkbox"]:checked) > label {
-  text-decoration: line-through;
-  color: var(--color-muted);
 }
 
 /* Sub-tasks: a <details> last in the row (so keyboard and reading order are
@@ -164,23 +159,13 @@ main > form {
   color: var(--color-link-hover);
 }
 
-/* Where it is, what for, how it repeats, its tags: quiet beside the
-   title, like its date. */
+/* Where it is, what for, how it repeats, its tags, when: each a <small>
+   (Drizzle's: small and quiet) beside the title, kept whole in the row. */
 #todos li > [data-place],
 #todos li > [data-event],
 #todos li > [data-repeat],
 #todos li > [data-tags] {
-  font-size: var(--font-size-sm);
-  color: var(--color-muted);
   white-space: nowrap;
-}
-
-/* Places: each one's address quiet beside its name; likewise each kind's
-   places. */
-#places [data-address],
-#kinds [data-kind-places] {
-  font-size: var(--font-size-sm);
-  color: var(--color-muted);
 }
 
 /* "Which one?": each match a row, its radio, its (wrapping) name, its map
@@ -196,23 +181,15 @@ main > form {
   margin: 0;
 }
 
-/* Not located, and the map data's credit: quiet. */
-#places [data-unlocated],
+/* The map data's credit: quiet. */
 [data-credit] {
   font-size: var(--font-size-sm);
-  color: var(--color-muted);
-}
-
-#places a[data-done] {
-  text-decoration: line-through;
   color: var(--color-muted);
 }
 
 /* When it's due: quiet beside the title; overdue in the error colour (the
    text says "overdue" too, not only the colour). */
 #todos li > [data-due] {
-  font-size: var(--font-size-sm);
-  color: var(--color-muted);
   white-space: nowrap;
 }
 
@@ -220,21 +197,6 @@ main > form {
   /* Drizzle's error red, mixed towards the text colour: darker on light,
      lighter on dark, so small text keeps its contrast in both. */
   color: color-mix(in srgb, var(--color-error) 70%, var(--color-text));
-}
-
-/* The edit link: an icon, quiet like Drizzle's icon buttons. */
-#todos li > a[aria-label],
-#here li > a[aria-label] {
-  display: inline-flex;
-  padding: var(--gutter-xs);
-  color: var(--color-muted);
-  border-radius: var(--radius);
-}
-
-#todos li > a[aria-label]:hover,
-#here li > a[aria-label]:hover {
-  color: var(--color-text);
-  background: var(--color-surface);
 }
 
 /* The drag handle (shown by todos.js): an icon, sized as Drizzle sizes
@@ -254,11 +216,6 @@ main > form {
 #todos li noscript button {
   padding: 0 var(--gutter-sm);
   font-size: var(--font-size-sm);
-}
-
-/* The edit page: room between Save and Cancel. */
-form[action$="/edit"] > button + a {
-  margin-left: var(--gutter-sm);
 }
 
 /* The calendar: a month grid on a wide screen, an agenda on a narrow one
@@ -306,12 +263,6 @@ form[action$="/edit"] > button + a {
   font-weight: var(--font-weight-bold);
 }
 
-#calendar a[data-done],
-#agenda a[data-done] {
-  text-decoration: line-through;
-  color: var(--color-muted);
-}
-
 #agenda > ul {
   list-style: none;
   padding: 0;
@@ -348,42 +299,17 @@ form[action$="/edit"] > button + a {
   margin-block: var(--gutter-sm);
 }
 
-/* The day's places: each one's todos with when, quiet; overdue in Drizzle's
-   error text colour (the text says "overdue" too). */
-#map-places span[data-when],
-#map-places span[data-via] {
-  font-size: var(--font-size-sm);
-  color: var(--color-muted);
-}
-
-#map-places span[data-when="overdue"] {
+/* The day's places: each one's todos with when (a <small>); overdue in
+   Drizzle's error text colour (the text says "overdue" too). */
+#map-places [data-when="overdue"] {
   color: var(--color-error-text);
 }
 
-/* A place's checklist (its page): checkbox, title, why it's here (a kind)
-   and when, the edit link; a todo's sub-tasks under it, indented. Ticked
-   ones crossed out and quiet (the server sinks them). */
-#here li {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--gutter-xs);
-}
-
-#here li > label {
-  flex: 1 1 0;
-  margin: 0;
-  font-weight: var(--font-weight-normal);
-  cursor: pointer;
-}
-
-#here li:has(> form > input[type="checkbox"]:checked) > label {
-  text-decoration: line-through;
-  color: var(--color-muted);
-}
-
 #here li > [data-via],
-#here li > [data-due],
+#here li > [data-due] {
+  white-space: nowrap;
+}
+
 [data-kinds] {
   font-size: var(--font-size-sm);
   color: var(--color-muted);
@@ -432,9 +358,6 @@ form[action$="/edit"] > button + a {
   flex-basis: 100%;
 }
 
-#board li > [data-place],
-#board li > [data-due],
-#board li > [data-subtasks],
 #board [data-empty] {
   font-size: var(--font-size-sm);
   color: var(--color-muted);
