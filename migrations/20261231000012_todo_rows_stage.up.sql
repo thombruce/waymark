@@ -1,6 +1,6 @@
--- `todo_rows` gains each todo's stage (added at the end, as CREATE OR
--- REPLACE VIEW can only add columns there).
-CREATE OR REPLACE VIEW todo_rows AS
+-- `todo_rows` again (dropped for altering `todos`), with each todo's stage
+-- at the end.
+CREATE VIEW todo_rows AS
 SELECT t.id, t.title, t.done, t.done_on, t.due, t.position,
     t.place_id, p.name::text AS place, t.kind_id, k.name::text AS kind,
     t.parent_id, pt.title AS parent,
