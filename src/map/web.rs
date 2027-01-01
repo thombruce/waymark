@@ -10,7 +10,7 @@ use sherwood::{SiteContent, page};
 use time::Date;
 
 use super::model::{When, bounds, pins, span};
-use super::store::{Stop, stops};
+use crate::todos::TodoAtPlace;
 use crate::{calendar, dates, todos};
 
 #[derive(Default, Deserialize)]
@@ -29,7 +29,7 @@ pub async fn show(
 ) -> Response {
     let today = dates::today();
     let day = dates::parse(query.day.trim()).unwrap_or(today);
-    match stops(&pool, owner).await {
+    match todos::at_located_places(&pool, owner).await {
         Ok(stops) => {
             Html(page("Map", &map(&content, &stops, day, today), &content)).into_response()
         }
@@ -47,7 +47,7 @@ pub async fn show(
     }
 }
 
-fn map(content: &SiteContent, stops: &[Stop], day: Date, today: Date) -> Markup {
+fn map(content: &SiteContent, stops: &[TodoAtPlace], day: Date, today: Date) -> Markup {
     let span = span(stops, day, today);
     let link = |date: Date| format!("/map?day={date}");
     let swap = "#map-day";
@@ -137,7 +137,7 @@ fn map(content: &SiteContent, stops: &[Stop], day: Date, today: Date) -> Markup 
 }
 
 // "30 Dec", "28 Dec, overdue" or "any time".
-fn when_label(stop: &Stop, when: When, today: Date) -> String {
+fn when_label(stop: &TodoAtPlace, when: When, today: Date) -> String {
     let date = stop.due;
     match (date, when) {
         (Some(date), When::Overdue) => format!("{}, overdue", dates::label(date, today)),

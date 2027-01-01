@@ -2,7 +2,7 @@
 // slider's span, the bounds.
 use time::Date;
 
-use super::store::Stop;
+use crate::todos::TodoAtPlace;
 
 // When a todo shows, as the list and the pins mark it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -43,7 +43,7 @@ pub(super) struct Span {
     pub(super) offset: i32,
 }
 
-pub(super) fn span(stops: &[Stop], day: Date, today: Date) -> Span {
+pub(super) fn span(stops: &[TodoAtPlace], day: Date, today: Date) -> Span {
     let from = day.min(today);
     let latest = stops
         .iter()
@@ -63,7 +63,7 @@ pub(super) fn span(stops: &[Stop], day: Date, today: Date) -> Span {
 
 // `south,west,north,east` around every pin, any day, so the view stays put
 // while scrubbing; None with no pins.
-pub(super) fn bounds(stops: &[Stop]) -> Option<String> {
+pub(super) fn bounds(stops: &[TodoAtPlace]) -> Option<String> {
     let first = stops.first()?;
     let (s, w, n, e) = stops.iter().fold(
         (first.lat, first.lon, first.lat, first.lon),
@@ -87,11 +87,11 @@ pub(super) struct Pin<'a> {
     pub(super) lat: f64,
     pub(super) lon: f64,
     pub(super) when: When,
-    pub(super) todos: Vec<(&'a Stop, When)>,
+    pub(super) todos: Vec<(&'a TodoAtPlace, When)>,
 }
 
 // The day's pins; `stops` come grouped by place.
-pub(super) fn pins(stops: &[Stop], day: Date, today: Date) -> Vec<Pin<'_>> {
+pub(super) fn pins(stops: &[TodoAtPlace], day: Date, today: Date) -> Vec<Pin<'_>> {
     let mut pins: Vec<Pin> = Vec::new();
     for stop in stops {
         let Some(when) = shows(stop.due, day, today) else {
