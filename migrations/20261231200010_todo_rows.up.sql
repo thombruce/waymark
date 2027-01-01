@@ -5,8 +5,8 @@
 -- parent's columns are the parent's effective ones (what "Same as" means).
 -- History, a repeating todo's done copy, takes its whole subtree with it
 -- (`under_history`: any ancestor is history). `depth` is 0 at the top;
--- `lineage` is the ids from the top down to itself (so a tag on any
--- ancestor is a todo's too); `list_path` orders a list depth first, each
+-- `lineage` is the ids from the top down to itself (its ancestors, so a
+-- tree's todos are those with its root first); `list_path` orders a list depth first, each
 -- todo after its parent, siblings by position. `todo_rows.owner`, so a
 -- `todos` column of that name could never take its place. Each join also
 -- matches `user_id` (the foreign keys make that so anyway): it lets the
@@ -17,7 +17,7 @@ CREATE FUNCTION todo_rows(owner BIGINT) RETURNS TABLE (
     place_id BIGINT, place TEXT, kind_id BIGINT, kind TEXT, parent_id BIGINT, parent TEXT,
     effective_due DATE, effective_place_id BIGINT, effective_kind_id BIGINT,
     parent_place TEXT, parent_kind TEXT,
-    repeat_every BIGINT, repeat_unit TEXT, repeat_from TEXT, series_id BIGINT, tags TEXT,
+    repeat_every BIGINT, repeat_unit TEXT, repeat_from TEXT, series_id BIGINT,
     under_history BOOLEAN, current BOOLEAN, list_path BIGINT[], user_id BIGINT, stage TEXT,
     event_id BIGINT, effective_event_id BIGINT, event TEXT, parent_event TEXT,
     depth INTEGER, lineage BIGINT[]
@@ -44,8 +44,6 @@ BEGIN ATOMIC
         tr.due, tr.place_id, tr.kind_id,
         pp.name::text, pk.name::text,
         t.repeat_every, t.repeat_unit, t.repeat_from, t.series_id,
-        (SELECT string_agg(g.name::text, ' ' ORDER BY tt.tag_id) FROM todo_tags tt JOIN tags g ON g.id = tt.tag_id
-         WHERE tt.todo_id = t.id),
         tr.under_history, NOT tr.history AND NOT tr.under_history, tr.list_path, t.user_id, t.stage,
         t.event_id, tr.event_id, e.title, pe.title,
         tr.depth, tr.lineage

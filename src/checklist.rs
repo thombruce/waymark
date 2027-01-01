@@ -1,4 +1,4 @@
-// A checklist of todos (a place's "Everything here", a tag's page): each
+// A checklist of todos (a place's "Everything here"): each
 // row a checkbox, the title, why it's here (a kind) and when, an edit link;
 // a todo's sub-tasks under it when they're here too (else on their own,
 // labelled with it); open first, done ones sinking. Ticks go to the page's
@@ -29,7 +29,7 @@ pub fn section(content: &SiteContent, tick: &str, todos: &[Todo]) -> Markup {
             hx-swap="innerHTML" hx-sync="this:queue all"
             // An object literal: htmx wraps anything else in braces.
             hx-vals="js:{todo: event.target.dataset.todo, done: event.target.checked ? 'on' : ''}" {
-            (contents(content, tick, todos, None))
+            (contents(content, tick, todos))
         }
     }
 }
@@ -38,9 +38,7 @@ pub fn section(content: &SiteContent, tick: &str, todos: &[Todo]) -> Markup {
 // sub-tasks that are here too, and theirs, at every level (a sub-task here
 // whose parent isn't stands on its own, labelled with it). Open ones first,
 // done ones sinking, at each level.
-// `focus`: the todo whose checkbox takes the cursor (where a tick took one
-// away, in a view hiding done ones).
-pub fn contents(content: &SiteContent, tick: &str, todos: &[Todo], focus: Option<i64>) -> Markup {
+pub fn contents(content: &SiteContent, tick: &str, todos: &[Todo]) -> Markup {
     let today = crate::dates::today();
     let here: HashSet<i64> = todos.iter().map(|t| t.id).collect();
     let subs = todos::tree(todos);
@@ -56,7 +54,7 @@ pub fn contents(content: &SiteContent, tick: &str, todos: &[Todo], focus: Option
         } @else {
             ul {
                 @for todo in top {
-                    (row(content, tick, todo, &subs, false, focus, today))
+                    (row(content, tick, todo, &subs, false, today))
                 }
             }
         }
@@ -78,7 +76,6 @@ fn row(
     todo: &Todo,
     tree: &todos::Tree<'_>,
     nested: bool,
-    focus: Option<i64>,
     today: Date,
 ) -> Markup {
     let subs = sinking(tree.get(&todo.id).cloned().unwrap_or_default());
@@ -108,7 +105,7 @@ fn row(
             form method="post" action=(tick) {
                 // The checkbox first: Drizzle's checklist shape.
                 input type="checkbox" id=(checkbox) name="done" checked[todo.done]
-                    data-todo=(todo.id) autocomplete="off" autofocus[focus == Some(todo.id)]
+                    data-todo=(todo.id) autocomplete="off"
                     aria-describedby=[described];
                 input type="hidden" name="todo" value=(todo.id);
                 noscript { button aria-label=(format!("Save: {title}")) { "Save" } }
@@ -127,7 +124,7 @@ fn row(
             }
             @if !subs.is_empty() {
                 ul {
-                    @for sub in subs { (row(content, tick, sub, tree, true, focus, today)) }
+                    @for sub in subs { (row(content, tick, sub, tree, true, today)) }
                 }
             }
         }
@@ -157,25 +154,6 @@ pub async fn apply(pool: &Pool, owner: Owner, tick: &Tick) -> Result<(), crate::
         todos::set_done(pool, owner, todo, done).await?;
     }
     Ok(())
-}
-
-// The checklist's page gone (a view deleted elsewhere): for htmx, said in
-// the status line with a way back, the checklist kept; else a page saying
-// so.
-pub fn gone(hx: &Htmx, content: &SiteContent, text: &str, back: (&str, &str)) -> Response {
-    let (href, label) = back;
-    let note = html! { (text) " " a href=(href) { (label) } };
-    if hx.fragment() {
-        (
-            StatusCode::NOT_FOUND,
-            Retarget::new("#here-status", "innerHTML"),
-            Html(note.into_string()),
-        )
-            .into_response()
-    } else {
-        let body = html! { h1 { "Waymark" } p role="alert" { (note) } };
-        (StatusCode::NOT_FOUND, Html(page("Waymark", &body, content))).into_response()
-    }
 }
 
 // A failed tick: for htmx, the message in the status line, the checklist

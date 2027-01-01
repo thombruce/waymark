@@ -93,7 +93,7 @@ pub async fn exec(pool: &Pool, sql: &str) -> Result<(), BoxError> {
     Ok(())
 }
 
-// A count, by a query like "SELECT COUNT(*) FROM tags".
+// A count, by a query like "SELECT COUNT(*) FROM places".
 pub async fn count(pool: &Pool, query: &str) -> Result<i64, BoxError> {
     Ok(sqlx::query_scalar(AssertSqlSafe(query.to_owned()))
         .fetch_one(pool)
@@ -356,53 +356,11 @@ pub fn here_labels(page: &str) -> Vec<String> {
         .collect()
 }
 
-// Days from today, as stored.
-pub fn days_on(days: i32) -> Result<String, BoxError> {
-    let today = crate::dates::today();
-    let julian = today.to_julian_day().checked_add(days).ok_or("date")?;
-    Ok(time::Date::from_julian_day(julian)?.to_string())
-}
-
-// Gloves (1, +ski-trip, in 3 days) with Snacks (6, under it), Chalet (2,
-// +ski-trip, undated), Bills (3, overdue), Bins (4, +ski-trip, in 10
-// days), Poles (5, +ski-trip, today, done).
-pub async fn trip() -> Result<(Router, Pool), BoxError> {
-    let pool = database().await?;
-    let app = app_on(pool.clone()).await?;
-    for (title, due) in [
-        ("Gloves +ski-trip", Some(days_on(3)?)),
-        ("Chalet +ski-trip", None),
-        ("Bills", Some(days_on(-1)?)),
-        ("Bins +ski-trip", Some(days_on(10)?)),
-        ("Poles +ski-trip", Some(days_on(0)?)),
-    ] {
-        // A form's encoding: `+` as %2B first, then spaces as `+`.
-        let title = title.replace('+', "%2B").replace(' ', "+");
-        let form = format!("title={title}&due={}", due.unwrap_or_default());
-        app.clone().oneshot(post("/todos", &form, false)?).await?;
-    }
-    app.clone()
-        .oneshot(post("/todos/5/done", "done=on", false)?)
-        .await?;
-    crate::todos::insert_subtask(&pool, crate::testing::ADA, 1, "Snacks").await?;
-    Ok((app, pool))
-}
-
 // Every row an account owns, in every owned table, as text: to compare
 // before and after something that mustn't touch them.
 pub async fn snapshot(pool: &Pool, user: i64) -> Result<String, BoxError> {
     let mut all = Vec::new();
-    for table in [
-        "todos",
-        "places",
-        "kinds",
-        "tags",
-        "views",
-        "events",
-        "place_kinds",
-        "todo_tags",
-        "view_tags",
-    ] {
+    for table in ["todos", "places", "kinds", "events", "place_kinds"] {
         let rows: Option<String> = sqlx::query_scalar(AssertSqlSafe(format!(
             "SELECT jsonb_agg(to_jsonb(x) ORDER BY to_jsonb(x)::text)::text
              FROM {table} x WHERE user_id = {user}"

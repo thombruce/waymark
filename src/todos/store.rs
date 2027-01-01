@@ -9,7 +9,7 @@
 //
 // Every function takes the account (`Owner`) and touches only its todos:
 // each query filters by `user_id`, and the foreign keys keep a todo's
-// place, kind, parent and tags its own account's.
+// place, kind, and parent its own account's.
 use std::collections::HashSet;
 
 use sqlx::PgConnection;
@@ -35,7 +35,7 @@ macro_rules! select_todos {
                    effective_due AS "effective_due?", effective_place_id AS "effective_place_id?",
                    parent_place AS "parent_place?", parent_kind AS "parent_kind?",
                    repeat_every AS "repeat_every?", repeat_unit AS "repeat_unit?",
-                   repeat_from AS "repeat_from?", series_id AS "series_id?", tags AS "tags?",
+                   repeat_from AS "repeat_from?", series_id AS "series_id?",
                    stage AS "stage!", done_on AS "done_on?", event_id AS "event_id?", event AS "event?",
                    parent_event AS "parent_event?", depth AS "depth!"
                FROM "# + $rest
@@ -87,26 +87,14 @@ pub(super) async fn set_order(
 
 // The list's writes, shared by the web handlers and the terminal.
 
-// Add to the end of the list, due when given.
-#[cfg(test)]
+// Add to the end of the list, due when given. Under the write lock, so two
+// adds can't take the same position (a tie would stop ↑/↓, which compare
+// positions).
 pub async fn insert(
     pool: &Pool,
     owner: Owner,
     title: &str,
     due: Option<Date>,
-) -> Result<i64, Error> {
-    insert_tagged(pool, owner, title, due, &[]).await
-}
-
-// Add to the end of the list with these tags, together. Under the write
-// lock, so two adds can't take the same position (a tie would stop ↑/↓,
-// which compare positions).
-pub async fn insert_tagged(
-    pool: &Pool,
-    owner: Owner,
-    title: &str,
-    due: Option<Date>,
-    tags: &[String],
 ) -> Result<i64, Error> {
     let mut tx = pool.begin().await?;
     db::write_lock(&mut tx, owner).await?;
@@ -120,7 +108,6 @@ pub async fn insert_tagged(
     )
     .fetch_one(&mut *tx)
     .await?;
-    crate::tags::add(&mut tx, owner, id, tags).await?;
     tx.commit().await?;
     Ok(id)
 }
@@ -128,24 +115,11 @@ pub async fn insert_tagged(
 // Add a sub-task to the end of a parent's; None if the parent is gone,
 // another account's, history (or under it), or already at the deepest
 // level (`MAX_DEPTH`).
-#[cfg(test)]
 pub async fn insert_subtask(
     pool: &Pool,
     owner: Owner,
     parent: i64,
     title: &str,
-) -> Result<Option<i64>, Error> {
-    insert_subtask_tagged(pool, owner, parent, title, &[]).await
-}
-
-// A sub-task with these tags, together; None if there's no such todo to
-// add to.
-pub async fn insert_subtask_tagged(
-    pool: &Pool,
-    owner: Owner,
-    parent: i64,
-    title: &str,
-    tags: &[String],
 ) -> Result<Option<i64>, Error> {
     let mut tx = pool.begin().await?;
     db::write_lock(&mut tx, owner).await?;
@@ -160,9 +134,6 @@ pub async fn insert_subtask_tagged(
     )
     .fetch_optional(&mut *tx)
     .await?;
-    if let Some(id) = id {
-        crate::tags::add(&mut tx, owner, id, tags).await?;
-    }
     tx.commit().await?;
     Ok(id)
 }
@@ -185,7 +156,7 @@ pub async fn find(pool: &Pool, owner: Owner, id: i64) -> Result<Option<Todo>, Er
         .await
 }
 
-// A todo's title, due date, place or kind, rule, tags and event; false if
+// A todo's title, due date, place or kind, rule and event; false if
 // it's gone. A place, kind or event of another account's is a foreign key
 // violation, as a gone one is.
 #[allow(clippy::too_many_arguments)]
@@ -197,7 +168,6 @@ pub async fn update(
     due: Option<Date>,
     at: Where,
     repeat: Option<Repeat>,
-    tags: &[String],
     event: Option<i64>,
 ) -> Result<bool, Error> {
     let (place, kind) = match at {
@@ -205,7 +175,6 @@ pub async fn update(
         Where::Place(place) => (Some(place), None),
         Where::Kind(kind) => (None, Some(kind)),
     };
-    // The todo and its tags together.
     let mut tx = pool.begin().await?;
     db::write_lock(&mut tx, owner).await?;
     let saved = sqlx::query!(
@@ -225,12 +194,8 @@ pub async fn update(
     )
     .execute(&mut *tx)
     .await?;
-    if saved.rows_affected() == 0 {
-        return Ok(false);
-    }
-    crate::tags::set(&mut tx, owner, id, tags).await?;
     tx.commit().await?;
-    Ok(true)
+    Ok(saved.rows_affected() > 0)
 }
 
 // Just its due date (the terminal's `w`), so it can't undo a title edited
@@ -381,18 +346,7 @@ async fn roll(conn: &mut PgConnection, owner: Owner, id: i64, today: Date) -> Re
     )
     .fetch_one(&mut *conn)
     .await?;
-    copy_subtasks(conn, owner, id, copy).await?;
-    // Its tags too (its sub-tasks', ponytail: not yet).
-    sqlx::query!(
-        "INSERT INTO todo_tags (user_id, todo_id, tag_id)
-         SELECT user_id, $1, tag_id FROM todo_tags WHERE todo_id = $2 AND user_id = $3",
-        copy,
-        id,
-        owner.id()
-    )
-    .execute(&mut *conn)
-    .await?;
-    Ok(())
+    copy_subtasks(conn, owner, id, copy).await
 }
 
 // `from`'s sub-tasks at every level, again under `to` (a repeating todo's
@@ -599,64 +553,6 @@ pub async fn for_event(pool: &Pool, owner: Owner, event: i64) -> Result<Vec<Todo
          ORDER BY list_path",
         owner.id(),
         event
-    )
-    .fetch_all(pool)
-    .await
-}
-
-// A tag's todos, current, in list order: those with it, and sub-tasks of
-// those (which have their todo's tags too).
-pub async fn tagged(pool: &Pool, owner: Owner, tag: i64) -> Result<Vec<Todo>, Error> {
-    select_todos!(
-        "todo_rows($1) WHERE EXISTS (SELECT 1 FROM todo_tags
-                     WHERE todo_id = ANY(todo_rows.lineage) AND tag_id = $2)
-         AND current
-         ORDER BY list_path",
-        owner.id(),
-        tag
-    )
-    .fetch_all(pool)
-    .await
-}
-
-// A saved view's todos, current, in list order: with any of its tags (or
-// their todo's), or every todo if it has none; due as its filter says (by
-// their own date or their todo's: today or before, by `week_end`, or
-// undated); done ones too unless it hides them (and, by date, only those
-// done today, its progress, not every dated todo ever ticked).
-// Its filters are fixed SQL with the view's settings as arguments, so the
-// one query is checked at compile time like the rest.
-#[allow(clippy::too_many_arguments)]
-pub async fn in_view(
-    pool: &Pool,
-    owner: Owner,
-    view: i64,
-    due: &str,
-    done: &str,
-    today: Date,
-    week_end: Date,
-) -> Result<Vec<Todo>, Error> {
-    // Due on or before this, by the view's dates; None for any date.
-    let by = match due {
-        "soon" => Some(today),
-        "week" => Some(week_end),
-        _ => None,
-    };
-    select_todos!(
-        "todo_rows($6) WHERE (NOT EXISTS (SELECT 1 FROM view_tags WHERE view_id = $1)
-            OR EXISTS (SELECT 1 FROM todo_tags tt JOIN view_tags vt ON vt.tag_id = tt.tag_id
-                       WHERE vt.view_id = $1 AND tt.todo_id = ANY(todo_rows.lineage)))
-         AND ($2::date IS NULL OR (effective_due <= $2 AND (NOT done OR done_on = $3)))
-         AND ($4 <> 'undated' OR effective_due IS NULL)
-         AND ($5 <> 'hide' OR NOT done)
-         AND current
-         ORDER BY list_path",
-        view,
-        by,
-        today,
-        due,
-        done,
-        owner.id()
     )
     .fetch_all(pool)
     .await

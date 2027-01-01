@@ -42,10 +42,6 @@ async fn signed_out_pages_go_to_the_login() -> TestResult {
         "/places/1/edit",
         "/places/1/locate",
         "/kinds/1/edit",
-        "/tags/shop",
-        "/views",
-        "/views/1",
-        "/views/1/edit",
         "/events",
         "/events/1",
         "/events/1/edit",
@@ -126,12 +122,6 @@ async fn signed_out_posts_go_to_the_login() -> TestResult {
         "/places/1/delete",
         "/kinds/1/edit",
         "/kinds/1/delete",
-        "/views",
-        "/views/1/edit",
-        "/views/1/tick",
-        "/views/1/delete",
-        "/tags/shop",
-        "/tags/shop/tick",
         "/events",
         "/events/1/edit",
         "/events/1/delete",
@@ -154,15 +144,15 @@ async fn signed_out_posts_go_to_the_login() -> TestResult {
 }
 
 // ada's: a todo (1), due today at a place (1, located: Kendal) of a kind
-// (1), tagged +shop, with sub-tasks (2, 3: two, so a move has somewhere to
-// go); a view (1) of the tag. And bob, signed in on the same database.
+// (1), with sub-tasks (2, 3: two, so a move has somewhere to go). And bob,
+// signed in on the same database.
 async fn ada_and_bob() -> Result<(Pool, Router, Router), BoxError> {
     let pool = database().await?;
     let ada = app_on(pool.clone()).await?;
     let bob = app_as(pool.clone(), None, "bob").await?;
     let today = crate::dates::today();
     for (uri, form) in [
-        ("/todos", "title=Milk+%2Bshop".to_owned()),
+        ("/todos", "title=Milk".to_owned()),
         ("/todos/1/subtasks", "title=Oat".to_owned()),
         ("/todos/1/subtasks", "title=Rye".to_owned()),
         ("/places", "name=Tesco&address=Kendal".to_owned()),
@@ -172,16 +162,15 @@ async fn ada_and_bob() -> Result<(Pool, Router, Router), BoxError> {
         ),
         (
             "/todos/1/edit",
-            format!("title=Milk&due={today}&place=place%3A1&tags=shop"),
+            format!("title=Milk&due={today}&place=place%3A1"),
         ),
-        ("/views", "name=Shop&tags=shop&due=any&done=sink".to_owned()),
         (
             "/events",
             format!("title=Ski+trip&starts={today}&ends=&repeat_unit=&repeat_every=1&place=1"),
         ),
         (
             "/todos/1/edit",
-            format!("title=Milk&due={today}&place=place%3A1&tags=shop&event=1"),
+            format!("title=Milk&due={today}&place=place%3A1&event=1"),
         ),
     ] {
         let res = ada.clone().oneshot(post(uri, &form, false)?).await?;
@@ -195,7 +184,7 @@ async fn ada_and_bob() -> Result<(Pool, Router, Router), BoxError> {
 }
 
 // What of ada's might show: none of it may, to bob.
-const HERS: [&str; 8] = [
+const HERS: [&str; 7] = [
     "Ski trip",
     "Milk",
     "Oat",
@@ -203,7 +192,6 @@ const HERS: [&str; 8] = [
     "Tesco",
     "Kendal",
     "supermarket",
-    "Shop",
 ];
 
 // Each account's data is its own: nothing of ada's shows to bob, by any
@@ -216,15 +204,12 @@ async fn another_accounts_data_is_out_of_sight() -> TestResult {
         ("/todos", "Milk"),
         ("/board", "Milk"),
         ("/places", "Tesco"),
-        ("/views", "Shop"),
         ("/events", "Ski trip"),
         ("/events/1", "Milk"),
         ("/calendar", "Ski trip"),
         ("/calendar", "Milk"),
         ("/map", "Milk"),
         ("/places/1", "Milk"),
-        ("/tags/shop", "Oat"),
-        ("/views/1", "Oat"),
     ] {
         let hers = body_string(ada.clone().oneshot(get(uri)?).await?).await?;
         assert!(hers.contains(shows), "ada's {uri} lacks {shows}: {hers}");
@@ -240,11 +225,8 @@ async fn another_accounts_data_is_out_of_sight() -> TestResult {
         "/places/1",
         "/places/1/edit",
         "/kinds/1/edit",
-        "/views/1",
-        "/views/1/edit",
         "/events/1",
         "/events/1/edit",
-        "/tags/shop",
     ] {
         let res = bob.clone().oneshot(get(uri)?).await?;
         assert_eq!(res.status(), StatusCode::NOT_FOUND, "{uri}");
@@ -261,7 +243,7 @@ async fn another_accounts_data_is_out_of_reach() -> TestResult {
     let before = snapshot(&pool, 1).await?;
     for (uri, form) in [
         ("/todos/1/done", "done=on"),
-        ("/todos/1/edit", "title=Bob%27s&due=&place=&tags="),
+        ("/todos/1/edit", "title=Bob%27s&due=&place="),
         ("/todos/1/subtasks", "title=Bob%27s"),
         ("/todos/2/up", ""),
         ("/todos/2/down", ""),
@@ -275,16 +257,11 @@ async fn another_accounts_data_is_out_of_reach() -> TestResult {
         ("/places/1/delete", ""),
         ("/kinds/1/edit", "name=bobs"),
         ("/kinds/1/delete", ""),
-        ("/views/1/edit", "name=Bob%27s&tags=&due=any&done=sink"),
-        ("/views/1/tick", "todo=1&done=on"),
-        ("/views/1/delete", ""),
         (
             "/events/1/edit",
             "title=Bob%27s&starts=2027-01-01&repeat_every=1",
         ),
         ("/events/1/delete", ""),
-        ("/tags/shop", "title=Bob%27s"),
-        ("/tags/shop/tick", "todo=1&done=on"),
     ] {
         for htmx in [false, true] {
             let body = body_string(send(post(uri, form, htmx)?).await?).await?;
@@ -303,32 +280,19 @@ async fn another_accounts_data_is_out_of_reach() -> TestResult {
     // His own todo can't point at her place or kind: refused, as gone.
     send(post("/todos", "title=Bread", false)?).await?;
     for at in ["place%3A1", "kind%3A1"] {
-        let form = format!("title=Bread&due=&place={at}&tags=");
+        let form = format!("title=Bread&due=&place={at}");
         let res = send(post("/todos/4/edit", &form, false)?).await?;
         assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{at}");
     }
     let pointed =
         "SELECT COUNT(*) FROM todos WHERE id = 4 AND (place_id IS NOT NULL OR kind_id IS NOT NULL)";
     assert_eq!(count(&pool, pointed).await?, 0);
-    // Nor take her tag into a view.
-    let res = send(post(
-        "/views",
-        "name=Mine&tags=shop&due=any&done=sink",
-        false,
-    )?)
-    .await?;
-    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
-
     // The same names are his to use.
-    for (uri, form) in [
-        ("/places", "name=Tesco&address="),
-        ("/views", "name=Shop&tags=&due=any&done=sink"),
-        ("/todos", "title=Milk+%2Bshop"),
-    ] {
+    for (uri, form) in [("/places", "name=Tesco&address="), ("/todos", "title=Milk")] {
         let res = send(post(uri, form, false)?).await?;
         assert_eq!(res.status(), StatusCode::SEE_OTHER, "{uri}");
     }
-    let page = body_string(send(get("/tags/shop")?).await?).await?;
+    let page = body_string(send(get("/todos")?).await?).await?;
     assert!(page.contains("Milk"), "{page}");
     Ok(())
 }

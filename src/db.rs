@@ -31,7 +31,7 @@ pub async fn connect_with(options: PgConnectOptions) -> Result<Pool, Error> {
 
 // An account's writes go one at a time, as they did on SQLite (`BEGIN
 // IMMEDIATE`): every write to its data is a transaction that takes this
-// lock first, held until it ends. So positions don't tie, moves, tags and
+// lock first, held until it ends. So positions don't tie, moves and
 // cascading deletes can't deadlock, and each statement after it sees every
 // earlier write (a repeating todo's next copy, a parent deleted meanwhile).
 // One lock per account, as writes never cross accounts (the foreign keys),
