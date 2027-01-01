@@ -7,11 +7,16 @@
 -- parent's effective ones (what "Same as" means). Sets are arrays, ids by
 -- id and names by name, empty for none (never null). Each account's links
 -- are aggregated once (`own_places`, `own_kinds`, ids and names) and
--- joined into the walk, names carried down with ids: no query per row
--- (that was 99% of the cost: 47ms against a 0.35ms walk at 1,000 todos);
--- history likewise (`newest`). 105ms became 25ms at 5,000 todos. The
--- planner still overestimates a recursive walk's rows by orders of
--- magnitude, so the pool runs with JIT off (`db::connect_with`).
+-- joined into the walk, names carried down with ids: no query per row,
+-- which had been nearly all of the cost; history likewise (`newest`).
+-- Roughly 4x faster for it (5,038 todos: a full list 130ms to 36ms, one
+-- todo 66ms to 23ms, JIT off). The planner's estimate of a recursive
+-- walk's rows depends on the data and can be off by orders of magnitude,
+-- enough to trip JIT where compiling costs far more than the query, so
+-- the pool runs with JIT off (`db::connect_with`).
+-- ponytail: `newest` reads every account's series rows through
+-- `todos_series` (0.05ms here); a `(user_id, series_id)` index when
+-- there are many accounts.
 -- History, a repeating todo's done copy, takes its whole subtree with it
 -- (`under_history`: any ancestor is history). `depth` is 0 at the top;
 -- `list_path` orders a list depth first, each todo after its parent,
@@ -51,8 +56,10 @@ BEGIN ATOMIC
     ),
     -- Each series' newest copy: a done copy older than it is history,
     -- `is_history`'s rule, here for every row at once (the function's
-    -- `EXISTS` per row was half of what's left; the two are tested to
-    -- agree, `todos::tests::history_is_one_rule`).
+    -- `EXISTS` per row was about half of what was left; the two are
+    -- tested to agree, `todos::tests::history_is_one_rule`). The walk's
+    -- copy of it, for a sub-task, can't matter today (no write puts one in
+    -- a series) but keeps the rule the same at every level.
     newest (series_id, id) AS (
         SELECT n.series_id, max(n.id) FROM todos n
         WHERE n.user_id = todo_rows.owner AND n.series_id IS NOT NULL

@@ -72,7 +72,7 @@ CREATE FUNCTION public.is_history(t public.todos) RETURNS boolean
     BEGIN ATOMIC
  SELECT ((t).done AND ((t).series_id IS NOT NULL) AND (EXISTS ( SELECT 1
             FROM public.todos n
-           WHERE ((n.series_id = (is_history.t).series_id) AND (n.id > (is_history.t).id)))));
+           WHERE ((n.series_id = (is_history.t).series_id) AND (n.user_id = (is_history.t).user_id) AND (n.id > (is_history.t).id)))));
 END;
 
 
