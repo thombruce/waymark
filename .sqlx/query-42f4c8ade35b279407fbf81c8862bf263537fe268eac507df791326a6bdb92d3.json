@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO place_kinds (user_id, place_id, kind_id)\n             SELECT $1, $2, id FROM kinds WHERE user_id = $1 AND name = $3::text::citext\n             ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "42f4c8ade35b279407fbf81c8862bf263537fe268eac507df791326a6bdb92d3"
+}

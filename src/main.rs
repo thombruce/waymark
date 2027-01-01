@@ -5,7 +5,10 @@
 //!   cargo run -- help             # Sherwood's commands: add-user, set-password, migrate
 //!
 //! `$DATABASE_URL` names the Postgres database (see the README), migrated
-//! by Sherwood on start and before a command. Places' addresses are located with `$WAYMARK_GEOCODER_URL` (default OpenStreetMap's Nominatim), naming
+//! by Sherwood on start and before a command. `$WAYMARK_LINK_KEYS`, set to
+//! anything, offers linking SSH keys to accounts (`/keys`); off unless set,
+//! as no live site may offer it until guessing link codes is acted on
+//! (thombruce/sherwood#59), so SSH is anonymous there. Places' addresses are located with `$WAYMARK_GEOCODER_URL` (default OpenStreetMap's Nominatim), naming
 //! `$WAYMARK_CONTACT` (an email or URL) in its User-Agent when set.
 
 use axum::Extension;
@@ -41,20 +44,20 @@ static ASSETS: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets");
 // signed in by a linked key, and the account commands (`add-user`,
 // `set-password`; sign-up is closed). Sherwood runs the migrations (and
 // `waymark migrate`). Without a geocoder, places aren't located
-// (locating skips them). Each feature mounts itself: its routes, its nav
-// entry (the order they're mounted in is the nav's), and its screen and
-// keys over SSH.
+// (locating skips them). Each feature mounts itself: its routes and its nav
+// entry (the order they're mounted in is the nav's); its screen and keys
+// over SSH are its `terminal`, with linked keys only.
 fn site(
     pool: Pool,
     geocoder: Option<places::geocode::Geocoder>,
     sessions: PostgresStore,
+    link_keys: bool,
 ) -> Site<Pool> {
     let db = accounts::Db(pool.clone());
     let site = Site::with_state(&CONTENT, pool.clone())
         .migrations(sqlx::migrate!(), pool)
         .layer(Extension(geocoder))
-        .accounts(Accounts::new(db.clone(), sessions).home("/todos"))
-        .ssh_keys(db);
+        .accounts(Accounts::new(db.clone(), sessions).home("/todos"));
     let site = todos::mount(site);
     let site = calendar::mount(site);
     let site = events::mount(site);
@@ -63,6 +66,16 @@ fn site(
     let site = views::mount(site);
     let site = board::mount(site);
     let site = tags::mount(site);
+    // Over SSH, signed in by a linked key: the list, the calendar and the
+    // map as screens (anonymous, content pages only).
+    let site = if link_keys {
+        let site = site.ssh_keys(db);
+        let site = todos::terminal(site);
+        let site = calendar::terminal(site);
+        map::terminal(site)
+    } else {
+        site
+    };
     site.assets(&ASSETS).stylesheet("waymark.css").htmx()
 }
 
@@ -84,7 +97,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .ok();
     // Swept of expired sessions hourly by Sherwood.
     let sessions = accounts::session_store(&pool).await?;
-    site(pool, geocoder, sessions).serve().await?;
+    let link_keys = std::env::var_os("WAYMARK_LINK_KEYS").is_some();
+    site(pool, geocoder, sessions, link_keys).serve().await?;
     Ok(())
 }
 

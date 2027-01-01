@@ -21,10 +21,9 @@ pub use store::*;
 pub use web::UNAVAILABLE;
 
 // The list's routes (the list, its edit pages, sub-tasks, ticking,
-// moving, ordering), its nav entry, and the list over SSH, a key a write.
+// moving, ordering) and its nav entry.
 pub fn mount(site: sherwood::Site<Pool>) -> sherwood::Site<Pool> {
     use axum::routing::{get, post};
-    use sherwood::Action;
     use sherwood::accounts::signed_in;
     site.route("/todos", signed_in(get(web::show).post(web::add)))
         .route("/todos/order", signed_in(post(web::order)))
@@ -38,7 +37,13 @@ pub fn mount(site: sherwood::Site<Pool>) -> sherwood::Site<Pool> {
         .route("/todos/{id}/up", signed_in(post(web::move_up)))
         .route("/todos/{id}/down", signed_in(post(web::move_down)))
         .nav("/todos", "Todos")
-        .screen("/todos", ssh::text)
+}
+
+// The list over SSH, a key a write: for visitors signed in by a linked key
+// (`WAYMARK_LINK_KEYS`), as every key is signed-in only.
+pub fn terminal(site: sherwood::Site<Pool>) -> sherwood::Site<Pool> {
+    use sherwood::Action;
+    site.screen("/todos", ssh::text)
         .action(
             "/todos",
             Action::new('a', "add", "New todo").signed_in(),

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE(done_on, due) FROM todos\n         WHERE (series_id = $1 OR id = $1) AND user_id = $2 AND done ORDER BY id DESC LIMIT 12",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "coalesce",
+        "type_info": "Date",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "40248a282bc49eb41d225da56b63d799cfb080e8ea1d1bb69660188fe58428ac"
+}

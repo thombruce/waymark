@@ -1,0 +1,107 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT e.id, e.title, e.starts, e.ends, e.repeat_every, e.repeat_unit,\n                  e.place_id, p.name::text AS \"place?\"\n           FROM events e LEFT JOIN places p ON p.id = e.place_id AND p.user_id = e.user_id\n           WHERE e.user_id = $1 ORDER BY e.starts, e.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "title",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "starts",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "starts"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "ends",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "ends"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "repeat_every",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "repeat_every"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "repeat_unit",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "repeat_unit"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "place_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "place_id"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "place?",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "8892f62985e9e8b888494be0f0c398f831b656e5c637f75b3c4c730052a75d84"
+}
