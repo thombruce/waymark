@@ -3,7 +3,6 @@
 use crate::db::Pool;
 
 mod model;
-mod store;
 mod web;
 
 pub mod ssh;

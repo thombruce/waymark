@@ -4,8 +4,8 @@ use sherwood::ScreenContext;
 use sherwood::ratatui::style::{Modifier, Style};
 use sherwood::ratatui::text::{Line, Text};
 
-use super::store::stops;
 use crate::dates;
+use crate::todos::stops;
 
 // The map over SSH: the places on it with all their open todos, by place
 // (a screen holds no state to step through days with; the web does that).

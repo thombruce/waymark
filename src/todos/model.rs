@@ -240,3 +240,19 @@ pub enum Open<'a> {
         message: &'static str,
     },
 }
+
+// An open todo at a located place: the map's (`stops`), one per place it's
+// at.
+pub struct Stop {
+    pub todo_id: i64,
+    // A sub-task's labelled with its todo: "Milk (Pick up groceries)".
+    pub title: String,
+    pub due: Option<Date>,
+    pub place_id: i64,
+    pub place: String,
+    pub lat: f64,
+    pub lon: f64,
+    // The kinds of place it's here as ("supermarket"), when it's here by
+    // kind and not by the place itself.
+    pub via: Vec<String>,
+}

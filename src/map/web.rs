@@ -10,7 +10,7 @@ use sherwood::{SiteContent, page};
 use time::Date;
 
 use super::model::{When, bounds, pins, span};
-use super::store::{Stop, stops};
+use crate::todos::{Stop, stops};
 use crate::{calendar, dates, todos};
 
 #[derive(Default, Deserialize)]

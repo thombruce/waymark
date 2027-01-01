@@ -2,7 +2,7 @@
 // slider's span, the bounds.
 use time::Date;
 
-use super::store::Stop;
+use crate::todos::Stop;
 
 // When a todo shows, as the list and the pins mark it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
