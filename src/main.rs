@@ -5,8 +5,8 @@
 //!   cargo run -- help             # Sherwood's commands: add-user, set-password, migrate
 //!
 //! `$DATABASE_URL` names the Postgres database (see the README), migrated
-//! by Sherwood on start and before a command. `$WAYMARK_LINK_KEYS`, set to
-//! anything, offers linking SSH keys to accounts (`/keys`); off unless set,
+//! by Sherwood on start and before a command. `$WAYMARK_LINK_KEYS=1`
+//! offers linking SSH keys to accounts (`/keys`); off unless set,
 //! as no live site may offer it until guessing link codes is acted on
 //! (thombruce/sherwood#59), so SSH is anonymous there. Places' addresses are located with `$WAYMARK_GEOCODER_URL` (default OpenStreetMap's Nominatim), naming
 //! `$WAYMARK_CONTACT` (an email or URL) in its User-Agent when set.
@@ -40,9 +40,10 @@ static ASSETS: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets");
 
 // Waymark's routes need a signed-in account (`signed_in`); its content
 // pages don't. Accounts are Sherwood's, over Waymark's tables (`Db`):
-// /login, /logout, the sessions, the nav's account line, /keys, and SSH
-// signed in by a linked key, and the account commands (`add-user`,
-// `set-password`; sign-up is closed). Sherwood runs the migrations (and
+// /login, /logout, the sessions, the nav's account line, the account
+// commands (`add-user`,
+// `set-password`; sign-up is closed), and with `link_keys` only, /keys and
+// SSH signed in by a linked key. Sherwood runs the migrations (and
 // `waymark migrate`). Without a geocoder, places aren't located
 // (locating skips them). Each feature mounts itself: its routes and its nav
 // entry (the order they're mounted in is the nav's); its screen and keys
@@ -97,7 +98,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .ok();
     // Swept of expired sessions hourly by Sherwood.
     let sessions = accounts::session_store(&pool).await?;
-    let link_keys = std::env::var_os("WAYMARK_LINK_KEYS").is_some();
+    // Only `1`: `false`, `0` or empty, meant as off, mustn't turn it on.
+    let link_keys = std::env::var("WAYMARK_LINK_KEYS").is_ok_and(|on| on == "1");
     site(pool, geocoder, sessions, link_keys).serve().await?;
     Ok(())
 }

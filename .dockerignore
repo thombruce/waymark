@@ -6,4 +6,5 @@ Dockerfile
 .dockerignore
 fly.toml
 *.db
+.env*
 *.db-*

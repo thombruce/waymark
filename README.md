@@ -20,7 +20,7 @@ The board is at `/board`: the list's todos as cards in To do, In progress and Do
 
 Over SSH (`ssh -p 2222 localhost`), `t` opens the same list, each todo with its number (`#17`): `a` adds, and `d`, `w`, `x`, `k` and `j` tick off (or un-tick), set or clear the date of, delete, or move up and down the todo whose number you type (`w 17 2026-12-30`). Numbers are ids, never reused, so a screen left open never acts on a different todo than the one shown (one that's gone is refused); `r` refreshes it.
 
-`$DATABASE_URL` names the Postgres database, migrated on start: a local install, or a hosted one. `$PORT`, `$SSH_PORT`, `$SSH_HOST_KEY` and `$RUST_LOG` are Sherwood's. Waymark's pages need an account (`add-user`, above; `set-password` changes a password and signs that account out everywhere), and each account's todos, places, tags and views are its own. Over SSH (with `WAYMARK_LINK_KEYS` set to anything; without it there's no keys page, and SSH shows only the content pages), link your key first: signed in on the web, get a code at `/keys` ("SSH keys" in the nav), then `ssh` with the key, press `l` and type the code. That key then opens your own list, calendar and map; without a linked key they ask you to sign in (the content pages still show). Accounts are Sherwood's (`sherwood::accounts`); linking keys isn't for a live site yet (thombruce/sherwood#59).
+`$DATABASE_URL` names the Postgres database, migrated on start: a local install, or a hosted one. `$PORT`, `$SSH_PORT`, `$SSH_HOST_KEY` and `$RUST_LOG` are Sherwood's. Waymark's pages need an account (`add-user`, above; `set-password` changes a password and signs that account out everywhere), and each account's todos, places, tags and views are its own. Over SSH (with `WAYMARK_LINK_KEYS=1`; without it there's no keys page, and SSH shows only the content pages), link your key first: signed in on the web, get a code at `/keys` ("SSH keys" in the nav), then `ssh` with the key, press `l` and type the code. That key then opens your own list, calendar and map; without a linked key they ask you to sign in (the content pages still show). Accounts are Sherwood's (`sherwood::accounts`); linking keys isn't for a live site yet (thombruce/sherwood#59).
 
 ## Deploying
 
@@ -28,11 +28,12 @@ On [Fly](https://fly.io), with its Managed Postgres (`fly.toml`, `Dockerfile`). 
 
 ```sh
 fly apps create waymark
-fly mpg create                     # Developer plan, in lhr, beside the app
+fly version upgrade                # a current flyctl, which knows the Developer plan
+fly mpg create --name waymark-db --region lhr --plan dev-256   # Developer ($4/month; the id Fly's docs give)
 fly mpg attach <cluster-id> -a waymark   # sets the DATABASE_URL secret
 fly secrets set WAYMARK_CONTACT=<an email or URL> -a waymark   # the geocoder's User-Agent
 ```
 
-Then `fly deploy`: it builds the image (compiling from `.sqlx`, the queries' cache, as there's no database in the build), runs `waymark migrate` before traffic moves (a failed migration stops the deploy), and starts the app. Make an account on the machine: `fly ssh console --pty -a waymark`, then `waymark add-user NAME` and type the password (prompted without echo; `--pty` gives it a terminal). `fly mpg connect` is a psql prompt on the database.
+Then `fly deploy`: it builds the image (compiling from `.sqlx`, the queries' cache, as there's no database in the build), runs `waymark migrate` before traffic moves (a failed migration stops the deploy), and starts the app. Make an account on the machine, once it's running (machines stop when idle: open the site, or `fly machine start -a waymark`): `fly ssh console -a waymark`, then `waymark add-user NAME` and type the password (prompted without echo); or in one go, `fly ssh console --pty -a waymark -C "waymark add-user NAME"` (`--pty` gives it a terminal). `fly mpg connect` is a psql prompt on the database.
 
-Managed Postgres connections use TLS (sqlx's `tls-rustls`). A live deploy doesn't set `WAYMARK_LINK_KEYS` (thombruce/sherwood#59), so it serves the web only: `fly.toml` has no SSH service.
+Managed Postgres connections use TLS (sqlx's `tls-rustls`). The Developer plan's database pauses with no client connected and takes 15 to 25 seconds to wake, so the first request after a quiet spell is slow (Waymark waits up to 30 seconds for a connection); it keeps one daily backup for a day, with no point-in-time restore (that's from the Basic plan). Keep `DATABASE_URL` on the direct host on a bigger plan: its PgBouncer pools by transaction, which breaks sqlx's prepared statements and the migrations' lock. A live deploy doesn't set `WAYMARK_LINK_KEYS` (thombruce/sherwood#59), so it serves the web only: `fly.toml` has no SSH service.

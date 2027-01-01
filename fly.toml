@@ -9,7 +9,7 @@ primary_region = 'lhr'
 
 [deploy]
   # Migrations before traffic moves: a bad one stops the deploy. (The app
-  # migrates on start too; sqlx's lock makes running both safe.)
+  # migrates on start too; on Postgres, sqlx's lock makes running both safe.)
   release_command = 'waymark migrate'
 
 [env]
@@ -20,7 +20,7 @@ primary_region = 'lhr'
   # WAYMARK_CONTACT, an email or URL for the geocoder's User-Agent
   # (OpenStreetMap's Nominatim asks for one): a secret, set before
   # deploying (`fly secrets set`), so it isn't in the repository.
-  # Not WAYMARK_LINK_KEYS: no linking keys live until thombruce/sherwood#59,
+  # Not WAYMARK_LINK_KEYS (`1` turns it on): no linking keys live until thombruce/sherwood#59,
   # so no SSH service either (it would only show content pages).
 
 [http_service]
@@ -29,6 +29,16 @@ primary_region = 'lhr'
   auto_stop_machines = 'stop'
   auto_start_machines = true
   min_machines_running = 0
+
+  # A start that fails (say, the database unreachable) shows in `fly
+  # deploy`. The home page is content; the grace covers the database
+  # waking (15-25s) while the app migrates on start.
+  [[http_service.checks]]
+    grace_period = '40s'
+    interval = '30s'
+    timeout = '5s'
+    method = 'GET'
+    path = '/'
 
 [[vm]]
   size = 'shared-cpu-1x'

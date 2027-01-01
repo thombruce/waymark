@@ -11,7 +11,7 @@ COPY migrations ./migrations
 # them against here.
 COPY .sqlx ./.sqlx
 ENV SQLX_OFFLINE=true
-RUN cargo build --release
+RUN cargo build --release --locked
 
 # ---- runtime ----
 FROM debian:bookworm-slim
