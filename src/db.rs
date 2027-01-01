@@ -22,10 +22,12 @@ pub async fn connect(url: &str) -> Result<Pool, Error> {
 // (Fly's Developer plan pauses one with no client, and wakes it in
 // 15-25s), so a deploy's `migrate`, a machine starting, or the first
 // request after a quiet spell waits for it.
-// JIT off: `todo_rows`' recursive walk is overestimated past JIT's cost
-// threshold from about a thousand todos, and compiling then costs more
-// than the query (1.5s against 80ms, measured at 1,000). A connection
-// option, so it needs a direct connection, not a transaction pooler.
+// JIT off: the planner's estimate of `todo_rows`' recursive walk depends
+// on the data's shape and can be off by orders of magnitude (wide trees
+// with a second level worst), tripping JIT where compiling costs far more
+// than the query (785ms against 45ms at 5,000 todos, measured); it never
+// made one faster. A connection option, so it needs a direct connection,
+// not a transaction pooler.
 pub async fn connect_with(options: PgConnectOptions) -> Result<Pool, Error> {
     PgPoolOptions::new()
         .acquire_timeout(Duration::from_secs(30))
