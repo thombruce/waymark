@@ -800,52 +800,6 @@ async fn a_todo_can_be_at_places_and_kinds_at_once() -> TestResult {
         "Home and Co-op: {map}"
     );
 
-    // Why it's here names only the kinds this place is, and nothing when
-    // it's at the place itself: Milk (any supermarket or bakery) at Tesco,
-    // a supermarket; Cake (Co-op, or any bakery) at Co-op.
-    for (title, at) in [("Milk", "kinds=1&kinds=2"), ("Cake", "places=2&kinds=2")] {
-        let id = crate::todos::insert(&pool, crate::testing::ADA, title, None).await?;
-        app.clone()
-            .oneshot(post(
-                &format!("/todos/{id}/edit"),
-                &format!("title={title}&due=&{at}"),
-                false,
-            )?)
-            .await?;
-    }
-    let tesco = body_string(app.clone().oneshot(get("/places/1")?).await?).await?;
-    assert!(
-        tesco.contains("data-via>any supermarket</small>"),
-        "{tesco}"
-    );
-    // Co-op is both: each said.
-    let coop = body_string(app.clone().oneshot(get("/places/2")?).await?).await?;
-    assert!(
-        coop.contains("data-via>any bakery or any supermarket</small>"),
-        "{coop}"
-    );
-    let map = body_string(app.clone().oneshot(get("/map")?).await?).await?;
-    let cake = map.split(">Cake</a>").nth(1).unwrap_or_default();
-    assert!(
-        !cake
-            .split("</li>")
-            .next()
-            .unwrap_or_default()
-            .contains("data-via"),
-        "at Co-op itself: {map}"
-    );
-    let coop = body_string(app.clone().oneshot(get("/places/2")?).await?).await?;
-    let cake = coop.split(">Cake</label>").nth(1).unwrap_or_default();
-    assert!(
-        !cake
-            .split("</li>")
-            .next()
-            .unwrap_or_default()
-            .contains("data-via"),
-        "{coop}"
-    );
-    crate::testing::exec(&pool, "DELETE FROM todos WHERE title IN ('Milk', 'Cake')").await?;
-
     // A sub-task with places of its own (Tesco and Co-op): listed under
     // each on the places page.
     let oat = crate::todos::insert_subtask(&pool, crate::testing::ADA, 1, "Oat")
@@ -892,6 +846,57 @@ async fn a_todo_can_be_at_places_and_kinds_at_once() -> TestResult {
         here_labels(&tesco),
         ["Oat (Bread)"],
         "its sub-task's own: {tesco}"
+    );
+    Ok(())
+}
+
+// Why it's here names only the kinds this place is, as alternatives, and
+// nothing when it's at the place itself: Milk (any supermarket or bakery)
+// at Tesco, a supermarket, and Co-op, both; Cake (Co-op, or any bakery) at
+// Co-op.
+#[tokio::test]
+async fn why_its_here_names_only_this_places_kinds() -> TestResult {
+    let (app, pool) = shops().await?;
+    for (title, at) in [("Milk", "kinds=1&kinds=2"), ("Cake", "places=2&kinds=2")] {
+        let id = crate::todos::insert(&pool, crate::testing::ADA, title, None).await?;
+        app.clone()
+            .oneshot(post(
+                &format!("/todos/{id}/edit"),
+                &format!("title={title}&due=&{at}"),
+                false,
+            )?)
+            .await?;
+    }
+    let tesco = body_string(app.clone().oneshot(get("/places/1")?).await?).await?;
+    assert!(
+        tesco.contains("data-via>any supermarket</small>"),
+        "{tesco}"
+    );
+    // Co-op is both: each said.
+    let coop = body_string(app.clone().oneshot(get("/places/2")?).await?).await?;
+    assert!(
+        coop.contains("data-via>any bakery or any supermarket</small>"),
+        "{coop}"
+    );
+    let map = body_string(app.clone().oneshot(get("/map")?).await?).await?;
+    let cake = map.split(">Cake</a>").nth(1).unwrap_or_default();
+    assert!(
+        !cake
+            .split("</li>")
+            .next()
+            .unwrap_or_default()
+            .contains("data-via"),
+        "at Co-op itself: {map}"
+    );
+    let coop = body_string(app.clone().oneshot(get("/places/2")?).await?).await?;
+    let cake = coop.split(">Cake</label>").nth(1).unwrap_or_default();
+    assert!(
+        !cake
+            .split("</li>")
+            .next()
+            .unwrap_or_default()
+            .contains("data-via"),
+        "{coop}"
     );
     Ok(())
 }
