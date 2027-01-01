@@ -3,6 +3,14 @@ name: CI
 on:
   push:
     branches: [main]
+    # Skip check + deploy for docs-only pushes to main. Listed by name, not
+    # `**.md`: content pages are Markdown embedded in the binary, so a
+    # content change must still deploy. PRs (below) have no filter.
+    paths-ignore:
+      - 'CLAUDE.md'
+      - 'README.md'
+      - 'LICENSE'
+      - '.gitignore'
   pull_request:
 
 jobs:
@@ -48,3 +56,21 @@ jobs:
       # gone stale by a schema change alone; `cargo sqlx prepare --check`
       # would (sqlx-cli in CI) if that ever bites.
       - run: touch src/db.rs && SQLX_OFFLINE=true cargo check --locked --all-targets
+
+  # Merging to main deploys, once switched on: the repository variable
+  # FLY_DEPLOY set to `on` and the FLY_API_TOKEN secret (a deploy token for
+  # the app, `fly tokens create deploy`). fly.toml's release_command runs
+  # `waymark migrate` first, so a failed migration stops the deploy before
+  # traffic moves. One at a time (`concurrency`).
+  deploy:
+    name: Deploy
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.FLY_DEPLOY == 'on'
+    runs-on: ubuntu-latest
+    concurrency: deploy-group
+    steps:
+      - uses: actions/checkout@v5
+      - uses: superfly/flyctl-actions/setup-flyctl@master
+      - run: flyctl deploy --remote-only
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
