@@ -24,16 +24,31 @@ Over SSH (`ssh -p 2222 localhost`), `t` opens the same list, each todo with its 
 
 ## Deploying
 
-On [Fly](https://fly.io), with its Managed Postgres (`fly.toml`, `Dockerfile`). Once:
+On [Fly](https://fly.io), app `waymark-thombruce` (`waymark` was taken), with its Managed Postgres (`fly.toml`, `Dockerfile`), at `https://waymark.thombruce.com`. Once:
 
 ```sh
-fly apps create waymark
 fly version upgrade                # flyctl 0.5.15 or later knows the Developer plan
+fly apps create waymark-thombruce
 fly mpg create --name waymark-db --region lhr --plan dev-256 --pg-major-version 18   # Developer ($4/month); 18, as CI
-fly mpg attach <cluster-id> -a waymark   # sets the DATABASE_URL secret
-fly secrets set WAYMARK_CONTACT=<an email or URL> -a waymark   # the geocoder's User-Agent
+fly mpg attach <cluster-id> -a waymark-thombruce   # sets the DATABASE_URL secret
+fly secrets set WAYMARK_CONTACT=<an email or URL> -a waymark-thombruce   # the geocoder's User-Agent
 ```
 
-Then `fly deploy`: it builds the image (compiling from `.sqlx`, the queries' cache, as there's no database in the build), runs `waymark migrate` before traffic moves (a failed migration stops the deploy), and starts the app. Make an account on the machine, once it's running (machines stop when idle: open the site, or `fly machine list -a waymark` and `fly machine start <id> -a waymark`): `fly ssh console -a waymark`, then `waymark add-user NAME` and type the password (prompted without echo); or in one go, `fly ssh console --pty -a waymark -C "waymark add-user NAME"` (`--pty` gives it a terminal). `fly mpg connect` is a psql prompt on the database.
+Then `fly deploy`, by hand the first time: it builds the image on Fly's builder (compiling from `.sqlx`, the queries' cache, as there's no database in the build), applies the staged secrets, runs `waymark migrate` before traffic moves (a failed migration stops the deploy), and starts the app at `https://waymark-thombruce.fly.dev`.
+
+The subdomain: `fly certs add waymark.thombruce.com -a waymark-thombruce`, then a `CNAME` record for `waymark` pointing at `waymark-thombruce.fly.dev` at the domain's DNS provider, **DNS only, not proxied** in Cloudflare (thombruce.com's; Cloudflare proxies a new record by default, and Fly can't issue the certificate through its proxy). `fly certs add` prints `A`/`AAAA` records instead; the `CNAME` is the simpler of the choices `fly certs setup waymark.thombruce.com -a waymark-thombruce` lists, and needs no ownership `TXT`. Then `fly certs show waymark.thombruce.com -a waymark-thombruce` until it's issued. Another domain later is the same steps.
+
+An account (sign-up is closed), made on the machine once it's running (machines stop when idle: open the site, or `fly machine list -a waymark-thombruce` and `fly machine start <id> -a waymark-thombruce`): `fly ssh console --pty -a waymark-thombruce -C "waymark add-user NAME"`, and type the password (prompted without echo; 8 characters or more). `set-password NAME` the same way. `fly mpg connect` is a psql prompt on the database.
+
+After that, merging to `main` deploys (CI's `deploy` job, after the checks), once switched on: a deploy token for the app as the `FLY_API_TOKEN` secret, and the repository variable `FLY_DEPLOY` set to `on`:
+
+```sh
+fly tokens create deploy -a waymark-thombruce --expiry 8760h   # a year, not the default 20; copy the token
+gh secret set FLY_API_TOKEN -R thombruce/waymark               # paste it when asked
+gh secret list -R thombruce/waymark                            # FLY_API_TOKEN listed
+gh variable set FLY_DEPLOY --body on -R thombruce/waymark
+```
+
+The token can only deploy this app. Docs-only pushes (`README.md`, `CLAUDE.md`, `.gitignore`) skip it; a failed deploy isn't retried by a later docs-only push, so re-run the job or `fly deploy` by hand. `gh variable set FLY_DEPLOY --body off` pauses deploys; a new token before the year's out replaces the secret the same way.
 
 Managed Postgres connections use TLS (sqlx's `tls-rustls`). The Developer plan's database pauses with no client connected and takes 15 to 25 seconds to wake, so the first request after a quiet spell is slow (Waymark waits up to 30 seconds for a connection); it keeps one daily backup for a day, with no point-in-time restore (that's from the Basic plan). Keep `DATABASE_URL` on the direct host on a bigger plan: its PgBouncer pools by transaction, which breaks sqlx's prepared statements, the migrations' lock, and the connection option that turns JIT off. A live deploy doesn't set `WAYMARK_LINK_KEYS` (thombruce/sherwood#59), so it serves the web only: `fly.toml` has no SSH service.

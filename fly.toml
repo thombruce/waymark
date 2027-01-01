@@ -2,7 +2,7 @@
 # (attached: `fly mpg attach` sets the DATABASE_URL secret). See the
 # README's "Deploying".
 
-app = 'waymark'
+app = 'waymark-thombruce'
 primary_region = 'lhr'
 
 [build]
