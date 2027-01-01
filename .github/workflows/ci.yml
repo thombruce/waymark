@@ -9,9 +9,12 @@ on:
     paths-ignore:
       - 'CLAUDE.md'
       - 'README.md'
-      - 'LICENSE'
       - '.gitignore'
   pull_request:
+
+# Reading the repository is all either job needs.
+permissions:
+  contents: read
 
 jobs:
   check:
@@ -70,7 +73,9 @@ jobs:
     concurrency: deploy-group
     steps:
       - uses: actions/checkout@v5
-      - uses: superfly/flyctl-actions/setup-flyctl@master
+      # Pinned to a commit (the 1.5 release): this job holds the deploy
+      # token, so a moving ref would run whatever lands there next.
+      - uses: superfly/flyctl-actions/setup-flyctl@fc53c09e1bc3be6f54706524e3b82c4f462f77be # 1.5
       - run: flyctl deploy --remote-only
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
