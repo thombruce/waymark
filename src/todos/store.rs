@@ -672,12 +672,16 @@ pub async fn at_located_places(pool: &Pool, owner: Owner) -> Result<Vec<TodoAtPl
     // index lookup of its kinds' places), not by pairing every todo with
     // every place (an `OR` join no index serves) or by hashing
     // `todo_rows`' output (its row estimate, orders of magnitude high,
-    // spilled the hash to disk). Places are ranked by name once: sorting
-    // every row by a citext name is a function call a comparison. ~4x the
-    // old query at 1,000 todos and 20 places.
+    // spilled the hash to disk). Places are ranked by name once
+    // (`MATERIALIZED`: referenced once, the CTE would be inlined and re-
+    // ranked for every todo): sorting every row by a citext name is a
+    // function call a comparison. Measured against the old query, JIT off:
+    // about 2x at 1,000 todos and 20 places, 8x at 200 places (1,000 or
+    // 5,000 todos); the final sort of a heavy account (5,000 todos, 200
+    // places, ~39,000 rows) spills to disk at the default `work_mem`.
     sqlx::query_as!(
         TodoAtPlace,
-        r#"WITH located AS (
+        r#"WITH located AS MATERIALIZED (
                SELECT id, name, lat, lon, row_number() OVER (ORDER BY name, id) AS rank
                FROM places WHERE user_id = $1 AND lat IS NOT NULL AND lon IS NOT NULL
            )
