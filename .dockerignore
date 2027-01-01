@@ -1,0 +1,10 @@
+target
+.git
+.gitignore
+.cargo
+Dockerfile
+.dockerignore
+fly.toml
+*.db
+.env*
+*.db-*

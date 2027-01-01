@@ -16,7 +16,7 @@ sherwood = { version = "0.13", features = ["accounts", "sqlx"] }
 # Postgres through sqlx: SQL as written, checked against the database's
 # schema at compile time (`query!`). Migrations embedded
 # (`sqlx::migrate!`), run by Sherwood (its `sqlx` feature).
-sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "migrate", "macros", "time"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "migrate", "macros", "time", "tls-rustls"] }
 # Accounts are Sherwood's (`accounts` above); their sessions live in
 # Postgres.
 tower-sessions-sqlx-store = { version = "0.16", default-features = false, features = ["postgres"] }

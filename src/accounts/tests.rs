@@ -485,3 +485,26 @@ async fn the_terminals_keys_run_their_actions() -> TestResult {
     }
     Ok(())
 }
+
+// Without `WAYMARK_LINK_KEYS` (a live site, until thombruce/sherwood#59),
+// no keys page: the signed-in nav doesn't offer it and `/keys` is gone.
+#[tokio::test]
+async fn linking_keys_is_off_unless_asked_for() -> TestResult {
+    let pool = database().await?;
+    let sessions = crate::accounts::session_store(&pool).await?;
+    let site = crate::site(pool.clone(), None, sessions, false);
+    let app = site.router(&site.load()?);
+    let cookie = sign_in(&app, &pool, "ada").await?;
+    let with = |uri: &str| -> Result<_, BoxError> {
+        let mut req = get(uri)?;
+        req.headers_mut()
+            .insert(axum::http::header::COOKIE, cookie.clone());
+        Ok(req)
+    };
+    let page = body_string(app.clone().oneshot(with("/todos")?).await?).await?;
+    assert!(page.contains("Signed in as <strong>ada</strong>"), "{page}");
+    assert!(!page.contains(r#"href="/keys""#), "{page}");
+    let res = app.oneshot(with("/keys")?).await?;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    Ok(())
+}

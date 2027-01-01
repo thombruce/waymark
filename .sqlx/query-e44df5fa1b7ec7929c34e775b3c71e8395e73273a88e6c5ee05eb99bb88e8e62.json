@@ -1,0 +1,87 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT t.id AS \"todo_id!\",\n                  CASE WHEN t.parent IS NULL THEN t.title ELSE t.title || ' (' || t.parent || ')' END\n                      AS \"title!\",\n                  t.effective_due AS \"due?\", p.id AS \"place_id!\", p.name::text AS \"place!\",\n                  p.lat AS \"lat!\", p.lon AS \"lon!\", k.name::text AS \"via?\"\n           FROM todo_rows($1) t\n               LEFT JOIN kinds k ON k.id = t.effective_kind_id\n               JOIN places p ON p.id = t.effective_place_id\n                   OR p.id IN (SELECT place_id FROM place_kinds WHERE kind_id = k.id)\n           WHERE t.user_id = $1 AND NOT t.done AND p.lat IS NOT NULL AND p.lon IS NOT NULL\n               -- Not a sub-task left open under a repeating todo's history.\n               AND NOT t.under_history\n           ORDER BY p.name, p.id, t.effective_due IS NULL, t.effective_due,\n               t.list_path",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "todo_id!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "title!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "due?",
+        "type_info": "Date",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "place_id!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "places",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "place!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "lat!",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "places",
+            "name": "lat"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "lon!",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "places",
+            "name": "lon"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "via?",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      false,
+      null,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "e44df5fa1b7ec7929c34e775b3c71e8395e73273a88e6c5ee05eb99bb88e8e62"
+}

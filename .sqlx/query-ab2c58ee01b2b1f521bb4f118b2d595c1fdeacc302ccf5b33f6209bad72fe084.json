@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT n.id FROM todos t JOIN todos n ON n.series_id = t.series_id AND n.user_id = t.user_id\n         WHERE t.id = $1 AND t.user_id = $2 AND NOT n.done ORDER BY n.id DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "todos",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ab2c58ee01b2b1f521bb4f118b2d595c1fdeacc302ccf5b33f6209bad72fe084"
+}

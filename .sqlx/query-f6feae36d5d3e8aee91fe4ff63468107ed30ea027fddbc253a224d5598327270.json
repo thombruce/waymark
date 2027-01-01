@@ -1,0 +1,192 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id AS \"id!\", title AS \"title!\", done AS \"done!\", due AS \"due?\",\n                   place_id AS \"place_id?\", place AS \"place?\", kind_id AS \"kind_id?\",\n                   kind AS \"kind?\", parent_id AS \"parent_id?\", parent AS \"parent?\",\n                   effective_due AS \"effective_due?\", effective_place_id AS \"effective_place_id?\",\n                   parent_place AS \"parent_place?\", parent_kind AS \"parent_kind?\",\n                   repeat_every AS \"repeat_every?\", repeat_unit AS \"repeat_unit?\",\n                   repeat_from AS \"repeat_from?\", series_id AS \"series_id?\", tags AS \"tags?\",\n                   stage AS \"stage!\", done_on AS \"done_on?\", event_id AS \"event_id?\", event AS \"event?\",\n                   parent_event AS \"parent_event?\", depth AS \"depth!\"\n               FROM todo_rows($1) WHERE effective_event_id = $2 AND current\n         ORDER BY list_path",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "title!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "done!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "due?",
+        "type_info": "Date",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "place_id?",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "place?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "kind_id?",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "kind?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "parent_id?",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "parent?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "effective_due?",
+        "type_info": "Date",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "effective_place_id?",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
+        "name": "parent_place?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 13,
+        "name": "parent_kind?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 14,
+        "name": "repeat_every?",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 15,
+        "name": "repeat_unit?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 16,
+        "name": "repeat_from?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 17,
+        "name": "series_id?",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 18,
+        "name": "tags?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 19,
+        "name": "stage!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 20,
+        "name": "done_on?",
+        "type_info": "Date",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 21,
+        "name": "event_id?",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 22,
+        "name": "event?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 23,
+        "name": "parent_event?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 24,
+        "name": "depth!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "f6feae36d5d3e8aee91fe4ff63468107ed30ea027fddbc253a224d5598327270"
+}

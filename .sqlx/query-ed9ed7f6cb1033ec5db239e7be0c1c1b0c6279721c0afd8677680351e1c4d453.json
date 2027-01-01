@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO tags (user_id, name) VALUES ($1, $2::text) ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ed9ed7f6cb1033ec5db239e7be0c1c1b0c6279721c0afd8677680351e1c4d453"
+}

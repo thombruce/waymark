@@ -1,0 +1,48 @@
+# Waymark on Fly: the app, and its database in Fly's Managed Postgres
+# (attached: `fly mpg attach` sets the DATABASE_URL secret). See the
+# README's "Deploying".
+
+app = 'waymark'
+primary_region = 'lhr'
+
+[build]
+
+[deploy]
+  # Migrations before traffic moves: a bad one stops the deploy. (The app
+  # migrates on start too; on Postgres, sqlx's lock makes running both safe.)
+  release_command = 'waymark migrate'
+
+[env]
+  PORT = '3000'
+  # Fly's proxy puts the client's address here; Sherwood's rate limits and
+  # request logs need it, or every visitor looks like the proxy.
+  TRUSTED_PROXY_HEADER = 'Fly-Client-IP'
+  # WAYMARK_CONTACT, an email or URL for the geocoder's User-Agent
+  # (OpenStreetMap's Nominatim asks for one): a secret, set before
+  # deploying (`fly secrets set`), so it isn't in the repository.
+  # Not WAYMARK_LINK_KEYS (`1` turns it on): no linking keys live until
+  # thombruce/sherwood#59, so no SSH service either (it would only show
+  # content pages).
+
+[http_service]
+  internal_port = 3000
+  force_https = true
+  auto_stop_machines = 'stop'
+  auto_start_machines = true
+  min_machines_running = 0
+
+  # A start that fails (say, the database unreachable) shows in `fly
+  # deploy`. The home page is content. Short, as the proxy waits for a
+  # passing check before sending a woken machine its first request (a
+  # deploy's release step has woken the database already). Time a cold
+  # request on the first deploy.
+  [[http_service.checks]]
+    grace_period = '10s'
+    interval = '15s'
+    timeout = '5s'
+    method = 'GET'
+    path = '/'
+
+[[vm]]
+  size = 'shared-cpu-1x'
+  memory = '256mb'

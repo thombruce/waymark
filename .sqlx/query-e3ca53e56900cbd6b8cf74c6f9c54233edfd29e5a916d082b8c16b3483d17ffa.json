@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO place_kinds (user_id, place_id, kind_id)\n         SELECT $1, $2, id FROM kinds WHERE user_id = $1 AND id = ANY($3) ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e3ca53e56900cbd6b8cf74c6f9c54233edfd29e5a916d082b8c16b3483d17ffa"
+}

@@ -137,7 +137,7 @@ pub async fn app_as(
 // The app on `pool`, signed out.
 pub async fn signed_out(pool: Pool, geocoder: Option<Geocoder>) -> Result<Router, BoxError> {
     let sessions = crate::accounts::session_store(&pool).await?;
-    let site = site(pool, geocoder, sessions);
+    let site = site(pool, geocoder, sessions, true);
     Ok(site.router(&site.load()?))
 }
 
@@ -186,7 +186,7 @@ pub async fn ssh_for<A: sherwood::accounts::Account>(
 // `testing::screen` and `act`, which run what it registered).
 pub async fn loaded(pool: &Pool) -> Result<sherwood::Site<Pool>, BoxError> {
     let sessions = crate::accounts::session_store(pool).await?;
-    Ok(site(pool.clone(), None, sessions))
+    Ok(site(pool.clone(), None, sessions, true))
 }
 
 // A test account `name`, with the test password: its owner.

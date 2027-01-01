@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE places SET lat = $1, lon = $2 WHERE id = $3 AND user_id = $4 AND address = $5",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Float8",
+        "Float8",
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c74ec0a778a1b92ed93185ff21afab1f3866de287b7466d9adc46a5c963c4dd4"
+}

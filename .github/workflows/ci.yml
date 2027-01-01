@@ -41,3 +41,10 @@ jobs:
       # override's path sources) fails here instead of re-resolving quietly.
       - run: cargo clippy --all-targets --locked
       - run: cargo test --locked
+      # The Docker build has no database: it compiles from .sqlx, the
+      # queries' cache (`cargo sqlx prepare -- --all-targets`). A query with
+      # no entry fails here (touched, so the queries are checked again, not
+      # reused from the builds above). ponytail: it can't see a cached type
+      # gone stale by a schema change alone; `cargo sqlx prepare --check`
+      # would (sqlx-cli in CI) if that ever bites.
+      - run: touch src/db.rs && SQLX_OFFLINE=true cargo check --locked --all-targets

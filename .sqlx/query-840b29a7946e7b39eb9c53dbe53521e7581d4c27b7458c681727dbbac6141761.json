@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO todos (user_id, title, due, position)\n         VALUES ($1, $2, $3, (SELECT COALESCE(MAX(position), 0) + 1 FROM todos WHERE user_id = $1))\n         RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "todos",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Date"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "840b29a7946e7b39eb9c53dbe53521e7581d4c27b7458c681727dbbac6141761"
+}

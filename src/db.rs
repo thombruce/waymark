@@ -17,11 +17,14 @@ pub async fn connect(url: &str) -> Result<Pool, Error> {
 }
 
 // Likewise from options (the tests' own database and schema). A request
-// waits at most a few seconds for a connection, then fails rather than
-// hangs.
+// waits at most 30s for a connection (sqlx's default, kept explicit),
+// then fails rather than hangs: long
+// enough for a paused database to wake (Fly's Developer plan pauses one
+// with no client, and wakes it in 15-25s), so a deploy's `migrate`, a
+// machine starting, or the first request after a quiet spell waits for it.
 pub async fn connect_with(options: PgConnectOptions) -> Result<Pool, Error> {
     PgPoolOptions::new()
-        .acquire_timeout(Duration::from_secs(5))
+        .acquire_timeout(Duration::from_secs(30))
         .connect_with(options)
         .await
 }

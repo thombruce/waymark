@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE todos AS t SET done = NOT done, done_on = CASE WHEN done THEN NULL ELSE $1::date END\n         WHERE t.id = $2 AND t.user_id = $3 AND NOT is_history(t) RETURNING done",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "done",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "todos",
+            "name": "done"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Date",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "58d37c6506074a767908d70264c704df601c51d2b4a1fd6910c866708fa479e5"
+}

@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO todos (user_id, title, parent_id, position)\n         SELECT $1, $2, r.id, (SELECT COALESCE(MAX(position), 0) + 1 FROM todos WHERE user_id = $1)\n         FROM todo_rows($1) r WHERE r.id = $3 AND r.current AND r.depth < $4 - 1 RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "todos",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int8",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "14f4bb3e2e3fd89eda3503cd907481c844c35734fed8947cf92a5ad3c0ef874d"
+}

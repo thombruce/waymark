@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT k.name::text AS \"name!\" FROM kinds k JOIN place_kinds pk ON pk.kind_id = k.id\n           WHERE pk.place_id = $1 AND pk.user_id = $2 ORDER BY k.name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "42ce2d53a5e7d46a97c0fa1da7ee4516a55425bf83a0504e7f77b343aad9f1f1"
+}
