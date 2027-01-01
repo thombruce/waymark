@@ -6,7 +6,7 @@ Todos that know where and when, built on [Sherwood](https://github.com/thombruce
 export DATABASE_URL=postgres://…/waymark    # any Postgres 15 or later you can reach
 cargo install sqlx-cli --no-default-features --features postgres,rustls
 sqlx migrate run        # before the first build, and after adding a migration
-printf '%s' "$pw" | cargo run -- add-user ada   # an account: sign-up is closed
+cargo run -- add-user ada   # an account (sign-up is closed): the password prompted for, or piped in
 cargo run               # http://localhost:3000, ssh -p 2222 localhost
 cargo test              # on the same server, in a waymark_test database
 ```

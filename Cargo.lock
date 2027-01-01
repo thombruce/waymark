@@ -3182,6 +3182,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rpassword"
+version = "7.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fa2c5d9304b618df61ff17f3d3485c6e1854a3d94902a49abbb8d43dfbe0464"
+dependencies = [
+ "libc",
+ "rtoolbox",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "rsa"
 version = "0.10.0-rc.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3198,6 +3209,16 @@ dependencies = [
  "signature",
  "spki",
  "zeroize",
+]
+
+[[package]]
+name = "rtoolbox"
+version = "0.0.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6fb768b4677f3225ac2d5817e9402bcac0e377ddb2c709013ff1e9728aa46c03"
+dependencies = [
+ "libc",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -3630,9 +3651,9 @@ dependencies = [
 
 [[package]]
 name = "sherwood"
-version = "0.12.0"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47cfa70dd1e9676679d56efde06811e83fe800b409f09683a106a72bbc49da64"
+checksum = "193a95f50fdd75f03523f577d8c86a899664a5589bd505dadbe03307d8cc39ae"
 dependencies = [
  "async-trait",
  "axum",
@@ -3646,9 +3667,11 @@ dependencies = [
  "pulldown-cmark",
  "rand 0.10.5",
  "ratatui",
+ "rpassword",
  "russh",
  "serde",
  "sha2 0.10.9",
+ "sqlx",
  "tokio",
  "tower",
  "tower-http 0.7.1",
