@@ -56,6 +56,15 @@ async fn adding_redirects_or_answers_with_the_list() -> TestResult {
     assert!(body.contains("autofocus"), "ready for the next: {body}");
 
     assert_eq!(titles(&app).await?, ["Milk", "Paint ceiling"]);
+
+    // A `+word` is part of the title (no tags).
+    app.clone()
+        .oneshot(post("/todos", "title=Bread+%2Bshop", false)?)
+        .await?;
+    assert_eq!(
+        titles(&app).await?,
+        ["Milk", "Paint ceiling", "Bread +shop"]
+    );
     Ok(())
 }
 
@@ -1332,8 +1341,7 @@ async fn one_accounts_writes_dont_wait_on_anothers() -> TestResult {
 }
 
 // Writes at once go one at a time (the write lock): adds take distinct
-// positions, and moves from either
-// side of a todo keep positions distinct...
+// positions, and moves from either side of a todo keep positions distinct...
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn writes_at_once_go_one_at_a_time() -> TestResult {
     use crate::todos::{Direction, insert, insert_subtask, swap_with_neighbour};
@@ -1562,14 +1570,14 @@ async fn a_repeating_todos_whole_subtree_comes_again() -> TestResult {
         &pool,
         &format!(
             "SELECT COUNT(*) FROM todo_rows(1)
-             WHERE lineage[1] = {copy} AND NOT done AND current"
+             WHERE list_path[2] = {copy} AND NOT done AND current"
         ),
     )
     .await?;
     assert_eq!(copied, 5, "the copy and its whole subtree");
     let history = count(
         &pool,
-        "SELECT COUNT(*) FROM todo_rows(1) WHERE lineage[1] = 1 AND NOT current",
+        "SELECT COUNT(*) FROM todo_rows(1) WHERE list_path[2] = 1 AND NOT current",
     )
     .await?;
     assert_eq!(history, 5, "history takes its subtree with it");
@@ -1578,7 +1586,7 @@ async fn a_repeating_todos_whole_subtree_comes_again() -> TestResult {
         &pool,
         &format!(
             "SELECT COUNT(*) FROM todo_rows(1) c JOIN todo_rows(1) p ON p.id = c.parent_id
-             WHERE c.lineage[1] = {copy} AND c.depth = p.depth + 1
+             WHERE c.list_path[2] = {copy} AND c.depth = p.depth + 1
                AND (c.title, p.title) IN (('Mid', 'Top'), ('Low', 'Mid'), ('Lower', 'Low'), ('Bread', 'Top'))"
         ),
     )
@@ -1673,7 +1681,8 @@ async fn deep_sub_tasks_on_the_list_and_checklists() -> TestResult {
         "open before done, five levels down: {page}"
     );
 
-    for title in ["Flour", "%2Bonly"] {
+    // A title it would refuse too: the depth is checked first.
+    for title in ["Flour", ""] {
         let res = app
             .clone()
             .oneshot(post(

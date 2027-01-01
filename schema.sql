@@ -130,13 +130,12 @@ CREATE TABLE public.places (
 -- Name: todo_rows(bigint); Type: FUNCTION; Schema: public; Owner: -
 --
 
-CREATE FUNCTION public.todo_rows(owner bigint) RETURNS TABLE(id bigint, title text, done boolean, done_on date, due date, "position" bigint, place_id bigint, place text, kind_id bigint, kind text, parent_id bigint, parent text, effective_due date, effective_place_id bigint, effective_kind_id bigint, parent_place text, parent_kind text, repeat_every bigint, repeat_unit text, repeat_from text, series_id bigint, under_history boolean, current boolean, list_path bigint[], user_id bigint, stage text, event_id bigint, effective_event_id bigint, event text, parent_event text, depth integer, lineage bigint[])
+CREATE FUNCTION public.todo_rows(owner bigint) RETURNS TABLE(id bigint, title text, done boolean, done_on date, due date, "position" bigint, place_id bigint, place text, kind_id bigint, kind text, parent_id bigint, parent text, effective_due date, effective_place_id bigint, effective_kind_id bigint, parent_place text, parent_kind text, repeat_every bigint, repeat_unit text, repeat_from text, series_id bigint, under_history boolean, current boolean, list_path bigint[], user_id bigint, stage text, event_id bigint, effective_event_id bigint, event text, parent_event text, depth integer)
     LANGUAGE sql STABLE
     BEGIN ATOMIC
- WITH RECURSIVE tree(id, depth, lineage, list_path, due, place_id, kind_id, event_id, history, under_history) AS (
+ WITH RECURSIVE tree(id, depth, list_path, due, place_id, kind_id, event_id, history, under_history) AS (
           SELECT t_1.id,
              0 AS "?column?",
-             ARRAY[t_1.id] AS "array",
              ARRAY[t_1."position", t_1.id] AS "array",
              t_1.due,
              t_1.place_id,
@@ -149,7 +148,6 @@ CREATE FUNCTION public.todo_rows(owner bigint) RETURNS TABLE(id bigint, title te
          UNION ALL
           SELECT c.id,
              (tr_1.depth + 1),
-             (tr_1.lineage || c.id),
              (tr_1.list_path || ARRAY[c."position", c.id]),
              COALESCE(c.due, tr_1.due) AS "coalesce",
                  CASE
@@ -197,8 +195,7 @@ CREATE FUNCTION public.todo_rows(owner bigint) RETURNS TABLE(id bigint, title te
      tr.event_id,
      e.title,
      pe.title,
-     tr.depth,
-     tr.lineage
+     tr.depth
     FROM (((((((((tree tr
       JOIN public.todos t ON ((t.id = tr.id)))
       LEFT JOIN public.places p ON (((p.id = t.place_id) AND (p.user_id = t.user_id))))

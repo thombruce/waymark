@@ -4,12 +4,12 @@
 // trees, which joins a todo's place, kind and parent and says what's
 // shared: its effective date, place, kind and event (the nearest
 // ancestor's), whether it's history (`is_history`, one definition, its
-// own or an ancestor's) or `current`, its `lineage` and its `list_path`.
+// own or an ancestor's) or `current`, and its `list_path`.
 // `select_todos!` reads `Todo`s from it.
 //
 // Every function takes the account (`Owner`) and touches only its todos:
 // each query filters by `user_id`, and the foreign keys keep a todo's
-// place, kind, and parent its own account's.
+// place, kind and parent its own account's.
 use std::collections::HashSet;
 
 use sqlx::PgConnection;
