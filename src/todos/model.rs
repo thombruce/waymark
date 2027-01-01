@@ -241,9 +241,9 @@ pub enum Open<'a> {
     },
 }
 
-// An open todo at a located place: the map's (`stops`), one per place it's
-// at.
-pub struct Stop {
+// An open todo at a located place, once for each it can be done at
+// (`at_located_places`: the map's stops).
+pub struct TodoAtPlace {
     pub todo_id: i64,
     // A sub-task's labelled with its todo: "Milk (Pick up groceries)".
     pub title: String,

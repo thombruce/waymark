@@ -8,8 +8,8 @@
 // `current`, and its `list_path`.
 // `select_todos!` reads `Todo`s from it. It's read only here, where its
 // rows' shape is: other modules ask for todos through these functions
-// (the calendar, a place's page, the map's `stops`), so this file is the
-// map of it.
+// (the calendar, a place's page, the map's `at_located_places`), so this
+// file is the one place its shape is known.
 //
 // Every function takes the account (`Owner`) and touches only its todos:
 // each query filters by `user_id`, and the foreign keys keep a todo's
@@ -19,7 +19,7 @@ use std::collections::HashSet;
 use sqlx::PgConnection;
 use time::Date;
 
-use super::model::{Direction, Stop, Todo, Where};
+use super::model::{Direction, Todo, TodoAtPlace, Where};
 use crate::accounts::Owner;
 use crate::dates;
 use crate::db::{self, Error, Pool};
@@ -664,12 +664,12 @@ pub async fn is_current(pool: &Pool, owner: Owner, id: i64) -> Result<bool, Erro
 // ponytail: every open, placed todo, read whole into the page. Past a few
 // hundred places, fetch by viewport and time instead (a JSON route; the
 // plan's "Map at scale").
-pub async fn stops(pool: &Pool, owner: Owner) -> Result<Vec<Stop>, Error> {
+pub async fn at_located_places(pool: &Pool, owner: Owner) -> Result<Vec<TodoAtPlace>, Error> {
     // A sub-task at its own places and kinds and date, else its parent's.
     // At each of its places and every place of each of its kinds, once a
     // place (one row each).
     sqlx::query_as!(
-        Stop,
+        TodoAtPlace,
         r#"SELECT t.id AS "todo_id!",
                   CASE WHEN t.parent IS NULL THEN t.title ELSE t.title || ' (' || t.parent || ')' END
                       AS "title!",

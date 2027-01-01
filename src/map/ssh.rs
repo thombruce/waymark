@@ -5,7 +5,6 @@ use sherwood::ratatui::style::{Modifier, Style};
 use sherwood::ratatui::text::{Line, Text};
 
 use crate::dates;
-use crate::todos::stops;
 
 // The map over SSH: the places on it with all their open todos, by place
 // (a screen holds no state to step through days with; the web does that).
@@ -15,7 +14,7 @@ pub async fn text(ctx: ScreenContext<Pool>) -> Result<Text<'static>, crate::db::
         return Ok(Text::from(crate::accounts::SSH_SIGN_IN));
     };
     let today = dates::today();
-    let stops = stops(&pool, owner).await?;
+    let stops = crate::todos::at_located_places(&pool, owner).await?;
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let mut lines = vec![
         Line::styled("Map", bold),
