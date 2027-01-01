@@ -263,7 +263,7 @@ CREATE FUNCTION public.todo_rows(owner bigint) RETURNS TABLE(id bigint, title te
      pe.title,
      tr.depth
     FROM (((((tree tr
-      JOIN public.todos t ON ((t.id = tr.id)))
+      JOIN public.todos t ON (((t.id = tr.id) AND (t.user_id = todo_rows.owner))))
       LEFT JOIN public.todos pt ON (((pt.id = t.parent_id) AND (pt.user_id = t.user_id))))
       LEFT JOIN tree ptr ON ((ptr.id = t.parent_id)))
       LEFT JOIN public.events e ON (((e.id = tr.event_id) AND (e.user_id = t.user_id))))

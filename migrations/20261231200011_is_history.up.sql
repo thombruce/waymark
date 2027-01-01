@@ -1,8 +1,10 @@
 -- History, defined once: a repeating todo's done copy with a newer one in
 -- its series. Its body is bound at creation (`BEGIN ATOMIC`) to this
--- schema's `todos`. Postgres (18.7, not 18.4) won't alter `todos` while
--- this uses its row type: a migration altering `todos` drops this (and
--- `todo_rows`) first and makes them again after.
+-- schema's `todos`. Postgres (18.7, CI's; not 18.4) won't alter `todos`
+-- while this uses its row type, and neither version drops or retypes a
+-- column either function reads: a migration altering `todos` drops this
+-- and `todo_rows` first and makes them again after (the safe course, as
+-- CI's server is stricter than a local one may be).
 -- For one row (the writes' checks). `todo_rows` applies the same rule to
 -- every row at once with a join (a call per row was about half its cost);
 -- a test keeps the two in step (`todos::tests::history_is_one_rule`).

@@ -15,8 +15,10 @@
 -- enough to trip JIT where compiling costs far more than the query, so
 -- the pool runs with JIT off (`db::connect_with`).
 -- ponytail: `newest` reads every account's series rows through
--- `todos_series` (0.05ms here); a `(user_id, series_id)` index when
--- there are many accounts.
+-- `todos_series` (0.05ms here), and `own_places`/`own_kinds` every
+-- account's links (no `user_id` index on either; a few ms at 40
+-- accounts): a `(user_id, series_id)` index on `todos` and `user_id`
+-- indexes on the link tables when there are many accounts.
 -- History, a repeating todo's done copy, takes its whole subtree with it
 -- (`under_history`: any ancestor is history). `depth` is 0 at the top;
 -- `list_path` orders a list depth first, each todo after its parent,
@@ -107,7 +109,7 @@ BEGIN ATOMIC
         t.event_id, tr.event_id, e.title, pe.title,
         tr.depth
     FROM tree tr
-        JOIN todos t ON t.id = tr.id
+        JOIN todos t ON t.id = tr.id AND t.user_id = todo_rows.owner
         LEFT JOIN todos pt ON pt.id = t.parent_id AND pt.user_id = t.user_id
         LEFT JOIN tree ptr ON ptr.id = t.parent_id
         LEFT JOIN events e ON e.id = tr.event_id AND e.user_id = t.user_id
