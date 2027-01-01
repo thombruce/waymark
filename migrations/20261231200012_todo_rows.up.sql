@@ -5,7 +5,13 @@
 -- places and kinds it can be done at (`todo_places`, `todo_kinds`), from
 -- the nearest with any, the whole set; its parent's columns are the
 -- parent's effective ones (what "Same as" means). Sets are arrays, ids by
--- id and names by name, empty for none (never null).
+-- id and names by name, empty for none (never null). Each account's links
+-- are aggregated once (`own_places`, `own_kinds`, ids and names) and
+-- joined into the walk, names carried down with ids: no query per row
+-- (that was 99% of the cost: 47ms against a 0.35ms walk at 1,000 todos);
+-- history likewise (`newest`). 105ms became 25ms at 5,000 todos. The
+-- planner still overestimates a recursive walk's rows by orders of
+-- magnitude, so the pool runs with JIT off (`db::connect_with`).
 -- History, a repeating todo's done copy, takes its whole subtree with it
 -- (`under_history`: any ancestor is history). `depth` is 0 at the top;
 -- `list_path` orders a list depth first, each todo after its parent,
@@ -28,47 +34,67 @@ CREATE FUNCTION todo_rows(owner BIGINT) RETURNS TABLE (
 )
 LANGUAGE sql STABLE
 BEGIN ATOMIC
-    WITH RECURSIVE tree (id, depth, list_path, due, own_places, own_kinds, place_ids, kind_ids,
-                         event_id, history, under_history) AS (
-        SELECT t.id, 0, ARRAY[t."position", t.id], t.due, o.places, o.kinds, o.places, o.kinds,
-            t.event_id, is_history(t), false
+    WITH RECURSIVE
+    own_places (todo_id, ids, names) AS (
+        SELECT tp.todo_id, array_agg(tp.place_id ORDER BY tp.place_id),
+            array_agg(p.name::text ORDER BY p.name)
+        FROM todo_places tp JOIN places p ON p.id = tp.place_id AND p.user_id = tp.user_id
+        WHERE tp.user_id = todo_rows.owner
+        GROUP BY tp.todo_id
+    ),
+    own_kinds (todo_id, ids, names) AS (
+        SELECT tk.todo_id, array_agg(tk.kind_id ORDER BY tk.kind_id),
+            array_agg(k.name::text ORDER BY k.name)
+        FROM todo_kinds tk JOIN kinds k ON k.id = tk.kind_id AND k.user_id = tk.user_id
+        WHERE tk.user_id = todo_rows.owner
+        GROUP BY tk.todo_id
+    ),
+    -- Each series' newest copy: a done copy older than it is history,
+    -- `is_history`'s rule, here for every row at once (the function's
+    -- `EXISTS` per row was half of what's left; the two are tested to
+    -- agree, `todos::tests::history_is_one_rule`).
+    newest (series_id, id) AS (
+        SELECT n.series_id, max(n.id) FROM todos n
+        WHERE n.user_id = todo_rows.owner AND n.series_id IS NOT NULL
+        GROUP BY n.series_id
+    ),
+    -- Its own set (ids and names), then its effective one: its own, else
+    -- (none of either) its parent's.
+    tree (id, depth, list_path, due, own_place_ids, own_place_names, own_kind_ids, own_kind_names,
+          place_ids, place_names, kind_ids, kind_names, event_id, history, under_history) AS (
+        SELECT t.id, 0, ARRAY[t."position", t.id], t.due,
+            COALESCE(op.ids, '{}'), COALESCE(op.names, '{}'),
+            COALESCE(ok.ids, '{}'), COALESCE(ok.names, '{}'),
+            COALESCE(op.ids, '{}'), COALESCE(op.names, '{}'),
+            COALESCE(ok.ids, '{}'), COALESCE(ok.names, '{}'),
+            t.event_id, COALESCE(t.done AND nw.id > t.id, false), false
         FROM todos t
-            CROSS JOIN LATERAL (SELECT
-                ARRAY(SELECT tp.place_id FROM todo_places tp
-                      WHERE tp.todo_id = t.id AND tp.user_id = t.user_id ORDER BY tp.place_id) AS places,
-                ARRAY(SELECT tk.kind_id FROM todo_kinds tk
-                      WHERE tk.todo_id = t.id AND tk.user_id = t.user_id ORDER BY tk.kind_id) AS kinds) o
+            LEFT JOIN newest nw ON nw.series_id = t.series_id
+            LEFT JOIN own_places op ON op.todo_id = t.id
+            LEFT JOIN own_kinds ok ON ok.todo_id = t.id
         WHERE t.user_id = todo_rows.owner AND t.parent_id IS NULL
         UNION ALL
         SELECT c.id, tr.depth + 1, tr.list_path || ARRAY[c."position", c.id],
-            COALESCE(c.due, tr.due), o.places, o.kinds,
-            CASE WHEN cardinality(o.places) = 0 AND cardinality(o.kinds) = 0 THEN tr.place_ids ELSE o.places END,
-            CASE WHEN cardinality(o.places) = 0 AND cardinality(o.kinds) = 0 THEN tr.kind_ids ELSE o.kinds END,
+            COALESCE(c.due, tr.due),
+            COALESCE(op.ids, '{}'), COALESCE(op.names, '{}'),
+            COALESCE(ok.ids, '{}'), COALESCE(ok.names, '{}'),
+            CASE WHEN op.ids IS NULL AND ok.ids IS NULL THEN tr.place_ids ELSE COALESCE(op.ids, '{}') END,
+            CASE WHEN op.ids IS NULL AND ok.ids IS NULL THEN tr.place_names ELSE COALESCE(op.names, '{}') END,
+            CASE WHEN op.ids IS NULL AND ok.ids IS NULL THEN tr.kind_ids ELSE COALESCE(ok.ids, '{}') END,
+            CASE WHEN op.ids IS NULL AND ok.ids IS NULL THEN tr.kind_names ELSE COALESCE(ok.names, '{}') END,
             COALESCE(c.event_id, tr.event_id),
-            is_history(c), tr.under_history OR tr.history
+            COALESCE(c.done AND nw.id > c.id, false), tr.under_history OR tr.history
         FROM todos c JOIN tree tr ON c.parent_id = tr.id
-            CROSS JOIN LATERAL (SELECT
-                ARRAY(SELECT tp.place_id FROM todo_places tp
-                      WHERE tp.todo_id = c.id AND tp.user_id = c.user_id ORDER BY tp.place_id) AS places,
-                ARRAY(SELECT tk.kind_id FROM todo_kinds tk
-                      WHERE tk.todo_id = c.id AND tk.user_id = c.user_id ORDER BY tk.kind_id) AS kinds) o
+            LEFT JOIN newest nw ON nw.series_id = c.series_id
+            LEFT JOIN own_places op ON op.todo_id = c.id
+            LEFT JOIN own_kinds ok ON ok.todo_id = c.id
         WHERE c.user_id = todo_rows.owner
     )
     SELECT t.id, t.title, t.done, t.done_on, t.due, t."position",
-        tr.own_places,
-        ARRAY(SELECT p.name::text FROM places p
-              WHERE p.id = ANY(tr.own_places) AND p.user_id = t.user_id ORDER BY p.name),
-        tr.own_kinds,
-        ARRAY(SELECT k.name::text FROM kinds k
-              WHERE k.id = ANY(tr.own_kinds) AND k.user_id = t.user_id ORDER BY k.name),
+        tr.own_place_ids, tr.own_place_names, tr.own_kind_ids, tr.own_kind_names,
         t.parent_id, pt.title,
-        tr.due, tr.place_ids, tr.kind_ids,
-        ARRAY(SELECT k.name::text FROM kinds k
-              WHERE k.id = ANY(tr.kind_ids) AND k.user_id = t.user_id ORDER BY k.name),
-        ARRAY(SELECT p.name::text FROM places p
-              WHERE p.id = ANY(ptr.place_ids) AND p.user_id = t.user_id ORDER BY p.name),
-        ARRAY(SELECT k.name::text FROM kinds k
-              WHERE k.id = ANY(ptr.kind_ids) AND k.user_id = t.user_id ORDER BY k.name),
+        tr.due, tr.place_ids, tr.kind_ids, tr.kind_names,
+        COALESCE(ptr.place_names, '{}'), COALESCE(ptr.kind_names, '{}'),
         t.repeat_every, t.repeat_unit, t.repeat_from, t.series_id,
         tr.under_history, NOT tr.history AND NOT tr.under_history, tr.list_path, t.user_id, t.stage,
         t.event_id, tr.event_id, e.title, pe.title,

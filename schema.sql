@@ -152,56 +152,82 @@ CREATE TABLE public.todo_places (
 CREATE FUNCTION public.todo_rows(owner bigint) RETURNS TABLE(id bigint, title text, done boolean, done_on date, due date, "position" bigint, place_ids bigint[], places text[], kind_ids bigint[], kinds text[], parent_id bigint, parent text, effective_due date, effective_place_ids bigint[], effective_kind_ids bigint[], effective_kinds text[], parent_places text[], parent_kinds text[], repeat_every bigint, repeat_unit text, repeat_from text, series_id bigint, under_history boolean, current boolean, list_path bigint[], user_id bigint, stage text, event_id bigint, effective_event_id bigint, event text, parent_event text, depth integer)
     LANGUAGE sql STABLE
     BEGIN ATOMIC
- WITH RECURSIVE tree(id, depth, list_path, due, own_places, own_kinds, place_ids, kind_ids, event_id, history, under_history) AS (
+ WITH RECURSIVE own_places(todo_id, ids, names) AS (
+          SELECT tp.todo_id,
+             array_agg(tp.place_id ORDER BY tp.place_id) AS array_agg,
+             array_agg((p.name)::text ORDER BY p.name) AS array_agg
+            FROM (public.todo_places tp
+              JOIN public.places p ON (((p.id = tp.place_id) AND (p.user_id = tp.user_id))))
+           WHERE (tp.user_id = todo_rows.owner)
+           GROUP BY tp.todo_id
+         ), own_kinds(todo_id, ids, names) AS (
+          SELECT tk.todo_id,
+             array_agg(tk.kind_id ORDER BY tk.kind_id) AS array_agg,
+             array_agg((k.name)::text ORDER BY k.name) AS array_agg
+            FROM (public.todo_kinds tk
+              JOIN public.kinds k ON (((k.id = tk.kind_id) AND (k.user_id = tk.user_id))))
+           WHERE (tk.user_id = todo_rows.owner)
+           GROUP BY tk.todo_id
+         ), newest(series_id, id) AS (
+          SELECT n.series_id,
+             max(n.id) AS max
+            FROM public.todos n
+           WHERE ((n.user_id = todo_rows.owner) AND (n.series_id IS NOT NULL))
+           GROUP BY n.series_id
+         ), tree(id, depth, list_path, due, own_place_ids, own_place_names, own_kind_ids, own_kind_names, place_ids, place_names, kind_ids, kind_names, event_id, history, under_history) AS (
           SELECT t_1.id,
              0 AS "?column?",
              ARRAY[t_1."position", t_1.id] AS "array",
              t_1.due,
-             o.places,
-             o.kinds,
-             o.places,
-             o.kinds,
+             COALESCE(op.ids, '{}'::bigint[]) AS "coalesce",
+             COALESCE(op.names, '{}'::text[]) AS "coalesce",
+             COALESCE(ok.ids, '{}'::bigint[]) AS "coalesce",
+             COALESCE(ok.names, '{}'::text[]) AS "coalesce",
+             COALESCE(op.ids, '{}'::bigint[]) AS "coalesce",
+             COALESCE(op.names, '{}'::text[]) AS "coalesce",
+             COALESCE(ok.ids, '{}'::bigint[]) AS "coalesce",
+             COALESCE(ok.names, '{}'::text[]) AS "coalesce",
              t_1.event_id,
-             public.is_history(t_1.*) AS is_history,
+             COALESCE((t_1.done AND (nw.id > t_1.id)), false) AS "coalesce",
              false AS "?column?"
-            FROM (public.todos t_1
-              CROSS JOIN LATERAL ( SELECT ARRAY( SELECT tp.place_id
-                            FROM public.todo_places tp
-                           WHERE ((tp.todo_id = t_1.id) AND (tp.user_id = t_1.user_id))
-                           ORDER BY tp.place_id) AS places,
-                     ARRAY( SELECT tk.kind_id
-                            FROM public.todo_kinds tk
-                           WHERE ((tk.todo_id = t_1.id) AND (tk.user_id = t_1.user_id))
-                           ORDER BY tk.kind_id) AS kinds) o)
+            FROM (((public.todos t_1
+              LEFT JOIN newest nw ON ((nw.series_id = t_1.series_id)))
+              LEFT JOIN own_places op ON ((op.todo_id = t_1.id)))
+              LEFT JOIN own_kinds ok ON ((ok.todo_id = t_1.id)))
            WHERE ((t_1.user_id = todo_rows.owner) AND (t_1.parent_id IS NULL))
          UNION ALL
           SELECT c.id,
              (tr_1.depth + 1),
              (tr_1.list_path || ARRAY[c."position", c.id]),
              COALESCE(c.due, tr_1.due) AS "coalesce",
-             o.places,
-             o.kinds,
+             COALESCE(op.ids, '{}'::bigint[]) AS "coalesce",
+             COALESCE(op.names, '{}'::text[]) AS "coalesce",
+             COALESCE(ok.ids, '{}'::bigint[]) AS "coalesce",
+             COALESCE(ok.names, '{}'::text[]) AS "coalesce",
                  CASE
-                     WHEN ((cardinality(o.places) = 0) AND (cardinality(o.kinds) = 0)) THEN tr_1.place_ids
-                     ELSE o.places
-                 END AS places,
+                     WHEN ((op.ids IS NULL) AND (ok.ids IS NULL)) THEN tr_1.place_ids
+                     ELSE COALESCE(op.ids, '{}'::bigint[])
+                 END AS "coalesce",
                  CASE
-                     WHEN ((cardinality(o.places) = 0) AND (cardinality(o.kinds) = 0)) THEN tr_1.kind_ids
-                     ELSE o.kinds
-                 END AS kinds,
+                     WHEN ((op.ids IS NULL) AND (ok.ids IS NULL)) THEN tr_1.place_names
+                     ELSE COALESCE(op.names, '{}'::text[])
+                 END AS "coalesce",
+                 CASE
+                     WHEN ((op.ids IS NULL) AND (ok.ids IS NULL)) THEN tr_1.kind_ids
+                     ELSE COALESCE(ok.ids, '{}'::bigint[])
+                 END AS "coalesce",
+                 CASE
+                     WHEN ((op.ids IS NULL) AND (ok.ids IS NULL)) THEN tr_1.kind_names
+                     ELSE COALESCE(ok.names, '{}'::text[])
+                 END AS "coalesce",
              COALESCE(c.event_id, tr_1.event_id) AS "coalesce",
-             public.is_history(c.*) AS is_history,
+             COALESCE((c.done AND (nw.id > c.id)), false) AS "coalesce",
              (tr_1.under_history OR tr_1.history)
-            FROM ((public.todos c
+            FROM ((((public.todos c
               JOIN tree tr_1 ON ((c.parent_id = tr_1.id)))
-              CROSS JOIN LATERAL ( SELECT ARRAY( SELECT tp.place_id
-                            FROM public.todo_places tp
-                           WHERE ((tp.todo_id = c.id) AND (tp.user_id = c.user_id))
-                           ORDER BY tp.place_id) AS places,
-                     ARRAY( SELECT tk.kind_id
-                            FROM public.todo_kinds tk
-                           WHERE ((tk.todo_id = c.id) AND (tk.user_id = c.user_id))
-                           ORDER BY tk.kind_id) AS kinds) o)
+              LEFT JOIN newest nw ON ((nw.series_id = c.series_id)))
+              LEFT JOIN own_places op ON ((op.todo_id = c.id)))
+              LEFT JOIN own_kinds ok ON ((ok.todo_id = c.id)))
            WHERE (c.user_id = todo_rows.owner)
          )
   SELECT t.id,
@@ -210,33 +236,18 @@ CREATE FUNCTION public.todo_rows(owner bigint) RETURNS TABLE(id bigint, title te
      t.done_on,
      t.due,
      t."position",
-     tr.own_places,
-     ARRAY( SELECT (p.name)::text AS name
-            FROM public.places p
-           WHERE ((p.id = ANY (tr.own_places)) AND (p.user_id = t.user_id))
-           ORDER BY p.name) AS "array",
-     tr.own_kinds,
-     ARRAY( SELECT (k.name)::text AS name
-            FROM public.kinds k
-           WHERE ((k.id = ANY (tr.own_kinds)) AND (k.user_id = t.user_id))
-           ORDER BY k.name) AS "array",
+     tr.own_place_ids,
+     tr.own_place_names,
+     tr.own_kind_ids,
+     tr.own_kind_names,
      t.parent_id,
      pt.title,
      tr.due,
      tr.place_ids,
      tr.kind_ids,
-     ARRAY( SELECT (k.name)::text AS name
-            FROM public.kinds k
-           WHERE ((k.id = ANY (tr.kind_ids)) AND (k.user_id = t.user_id))
-           ORDER BY k.name) AS "array",
-     ARRAY( SELECT (p.name)::text AS name
-            FROM public.places p
-           WHERE ((p.id = ANY (ptr.place_ids)) AND (p.user_id = t.user_id))
-           ORDER BY p.name) AS "array",
-     ARRAY( SELECT (k.name)::text AS name
-            FROM public.kinds k
-           WHERE ((k.id = ANY (ptr.kind_ids)) AND (k.user_id = t.user_id))
-           ORDER BY k.name) AS "array",
+     tr.kind_names,
+     COALESCE(ptr.place_names, '{}'::text[]) AS "coalesce",
+     COALESCE(ptr.kind_names, '{}'::text[]) AS "coalesce",
      t.repeat_every,
      t.repeat_unit,
      t.repeat_from,

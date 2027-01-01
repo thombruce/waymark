@@ -3,9 +3,9 @@
 -- schema's `todos`. Postgres (18.7, not 18.4) won't alter `todos` while
 -- this uses its row type: a migration altering `todos` drops this (and
 -- `todo_rows`) first and makes them again after.
--- ponytail: not inlined (its EXISTS keeps the planner from it), so it's a
--- call per row: ~15ms for 5,000 todos, against ~3ms inlined. If that ever
--- shows, compute it in `todo_rows` with a LATERAL join instead.
+-- For one row (the writes' checks). `todo_rows` applies the same rule to
+-- every row at once with a join (a call per row was ~25ms at 5,000 todos);
+-- a test keeps the two in step (`todos::tests::history_is_one_rule`).
 CREATE FUNCTION is_history(t todos) RETURNS boolean
 LANGUAGE sql STABLE
 BEGIN ATOMIC

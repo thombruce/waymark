@@ -1744,3 +1744,39 @@ async fn the_pool_runs_without_jit() -> TestResult {
     assert_eq!(jit, "off");
     Ok(())
 }
+
+// History is one rule: `todo_rows` applies `is_history`'s to every row at
+// once (a join, not a call per row), and the two agree on every todo,
+// history and not (a series ticked twice: two done copies, one open).
+#[tokio::test]
+async fn history_is_one_rule() -> TestResult {
+    let pool = nested().await?;
+    let ada = crate::testing::ADA;
+    super::set_done(&pool, ada, 1, true).await?;
+    let copy = super::next_copy(&pool, ada, 1).await?.ok_or("copy")?;
+    super::set_done(&pool, ada, copy, true).await?;
+    let history = count(&pool, "SELECT COUNT(*) FROM todos t WHERE is_history(t)").await?;
+    assert_eq!(history, 2, "both done copies");
+    let disagree = count(
+        &pool,
+        "SELECT COUNT(*) FROM todo_rows(1) r JOIN todos t ON t.id = r.id
+         WHERE r.current <> (NOT is_history(t) AND NOT r.under_history)",
+    )
+    .await?;
+    assert_eq!(disagree, 0);
+    // And on rows no write makes: an old copy open again, the newest done.
+    crate::testing::exec(
+        &pool,
+        "UPDATE todos SET done = NOT done
+         WHERE id = 1 OR id = (SELECT MAX(id) FROM todos WHERE series_id = 1)",
+    )
+    .await?;
+    let disagree = count(
+        &pool,
+        "SELECT COUNT(*) FROM todo_rows(1) r JOIN todos t ON t.id = r.id
+         WHERE r.current <> (NOT is_history(t) AND NOT r.under_history)",
+    )
+    .await?;
+    assert_eq!(disagree, 0, "on any row");
+    Ok(())
+}
