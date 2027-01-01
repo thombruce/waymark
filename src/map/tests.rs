@@ -140,6 +140,11 @@ async fn a_kinds_todos_are_at_every_place_of_it_on_the_map() -> TestResult {
         "{page}"
     );
     assert!(!page.contains("<strong>Home</strong>"), "{page}");
+    // Places by name: Co-op (2) before Tesco (1).
+    assert!(
+        page.find("<strong>Co-op</strong>") < page.find("<strong>Tesco</strong>"),
+        "{page}"
+    );
     let text = crate::map::ssh::text(crate::testing::ssh(&pool, Some("ada")).await?).await?;
     let lines: Vec<String> = text.lines.iter().map(ToString::to_string).collect();
     assert_eq!(

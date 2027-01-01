@@ -1,0 +1,87 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH located AS (\n               SELECT id, name, lat, lon, row_number() OVER (ORDER BY name, id) AS rank\n               FROM places WHERE user_id = $1 AND lat IS NOT NULL AND lon IS NOT NULL\n           )\n           SELECT t.id AS \"todo_id!\",\n                  CASE WHEN t.parent IS NULL THEN t.title ELSE t.title || ' (' || t.parent || ')' END\n                      AS \"title!\",\n                  t.effective_due AS \"due?\", p.id AS \"place_id!\", p.name::text AS \"place!\",\n                  p.lat AS \"lat!\", p.lon AS \"lon!\", pr.via AS \"via!\"\n           FROM todo_rows($1) t\n               CROSS JOIN LATERAL (\n                   SELECT at.place_id,\n                       CASE WHEN bool_or(at.kind IS NULL) THEN '{}'::text[]\n                            ELSE array_agg(at.kind::text ORDER BY at.kind) END AS via\n                   FROM (\n                       SELECT pid AS place_id, NULL::citext AS kind\n                       FROM unnest(t.effective_place_ids) pid\n                       UNION ALL\n                       SELECT pk.place_id, k.name\n                       FROM place_kinds pk JOIN kinds k ON k.id = pk.kind_id\n                       WHERE pk.kind_id = ANY(t.effective_kind_ids)\n                           AND pk.user_id = $1 AND k.user_id = $1\n                   ) at\n                   GROUP BY at.place_id\n               ) pr\n               JOIN located p ON p.id = pr.place_id\n           -- Not a sub-task left open under a repeating todo's history.\n           WHERE NOT t.done AND NOT t.under_history\n           ORDER BY p.rank, t.effective_due IS NULL, t.effective_due, t.list_path",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "todo_id!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "title!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "due?",
+        "type_info": "Date",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "place_id!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "places",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "place!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "lat!",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "places",
+            "name": "lat"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "lon!",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "places",
+            "name": "lon"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "via!",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      false,
+      null,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "c1193e339edca06e6d8a9ff8972c684618a816d5363eec651073a8ca35bab2ff"
+}

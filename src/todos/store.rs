@@ -667,28 +667,45 @@ pub async fn is_current(pool: &Pool, owner: Owner, id: i64) -> Result<bool, Erro
 pub async fn at_located_places(pool: &Pool, owner: Owner) -> Result<Vec<TodoAtPlace>, Error> {
     // A sub-task at its own places and kinds and date, else its parent's.
     // At each of its places and every place of each of its kinds, once a
-    // place (one row each).
+    // place (one row each), saying why when it's there by kind alone.
+    // Each todo's places are found beside it (`LATERAL`: an unnest and an
+    // index lookup of its kinds' places), not by pairing every todo with
+    // every place (an `OR` join no index serves) or by hashing
+    // `todo_rows`' output (its row estimate, orders of magnitude high,
+    // spilled the hash to disk). Places are ranked by name once: sorting
+    // every row by a citext name is a function call a comparison. ~4x the
+    // old query at 1,000 todos and 20 places.
     sqlx::query_as!(
         TodoAtPlace,
-        r#"SELECT t.id AS "todo_id!",
+        r#"WITH located AS (
+               SELECT id, name, lat, lon, row_number() OVER (ORDER BY name, id) AS rank
+               FROM places WHERE user_id = $1 AND lat IS NOT NULL AND lon IS NOT NULL
+           )
+           SELECT t.id AS "todo_id!",
                   CASE WHEN t.parent IS NULL THEN t.title ELSE t.title || ' (' || t.parent || ')' END
                       AS "title!",
                   t.effective_due AS "due?", p.id AS "place_id!", p.name::text AS "place!",
-                  p.lat AS "lat!", p.lon AS "lon!",
-                  CASE WHEN p.id = ANY(t.effective_place_ids) THEN '{}'::text[] ELSE
-                      ARRAY(SELECT k.name::text
-                            FROM kinds k JOIN place_kinds pk ON pk.kind_id = k.id
-                            WHERE pk.place_id = p.id AND k.id = ANY(t.effective_kind_ids)
-                            ORDER BY k.name)
-                  END AS "via!"
+                  p.lat AS "lat!", p.lon AS "lon!", pr.via AS "via!"
            FROM todo_rows($1) t
-               JOIN places p ON p.user_id = t.user_id AND (p.id = ANY(t.effective_place_ids)
-                   OR p.id IN (SELECT place_id FROM place_kinds WHERE kind_id = ANY(t.effective_kind_ids)))
-           WHERE t.user_id = $1 AND NOT t.done AND p.lat IS NOT NULL AND p.lon IS NOT NULL
-               -- Not a sub-task left open under a repeating todo's history.
-               AND NOT t.under_history
-           ORDER BY p.name, p.id, t.effective_due IS NULL, t.effective_due,
-               t.list_path"#,
+               CROSS JOIN LATERAL (
+                   SELECT at.place_id,
+                       CASE WHEN bool_or(at.kind IS NULL) THEN '{}'::text[]
+                            ELSE array_agg(at.kind::text ORDER BY at.kind) END AS via
+                   FROM (
+                       SELECT pid AS place_id, NULL::citext AS kind
+                       FROM unnest(t.effective_place_ids) pid
+                       UNION ALL
+                       SELECT pk.place_id, k.name
+                       FROM place_kinds pk JOIN kinds k ON k.id = pk.kind_id
+                       WHERE pk.kind_id = ANY(t.effective_kind_ids)
+                           AND pk.user_id = $1 AND k.user_id = $1
+                   ) at
+                   GROUP BY at.place_id
+               ) pr
+               JOIN located p ON p.id = pr.place_id
+           -- Not a sub-task left open under a repeating todo's history.
+           WHERE NOT t.done AND NOT t.under_history
+           ORDER BY p.rank, t.effective_due IS NULL, t.effective_due, t.list_path"#,
         owner.id()
     )
     .fetch_all(pool)
