@@ -1,6 +1,6 @@
-// The database: Postgres through sqlx (a pool, the site's state), its
-// migrations (embedded, run on start), the writes' lock, and what a
-// failed write says.
+// The database: Postgres through sqlx (a pool, the site's state), the
+// writes' lock, and what a failed write says. Its migrations are
+// Sherwood's to run (`Site::migrations`, in `main`).
 use std::time::Duration;
 
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -11,7 +11,7 @@ use crate::accounts::Owner;
 pub type Pool = PgPool;
 pub type Error = sqlx::Error;
 
-// A pool for `url`, its database brought up to date first.
+// A pool for `url`.
 pub async fn connect(url: &str) -> Result<Pool, Error> {
     connect_with(url.parse()?).await
 }
@@ -20,12 +20,10 @@ pub async fn connect(url: &str) -> Result<Pool, Error> {
 // waits at most a few seconds for a connection, then fails rather than
 // hangs.
 pub async fn connect_with(options: PgConnectOptions) -> Result<Pool, Error> {
-    let pool = PgPoolOptions::new()
+    PgPoolOptions::new()
         .acquire_timeout(Duration::from_secs(5))
         .connect_with(options)
-        .await?;
-    sqlx::migrate!().run(&pool).await?;
-    Ok(pool)
+        .await
 }
 
 // An account's writes go one at a time, as they did on SQLite (`BEGIN

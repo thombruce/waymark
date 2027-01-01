@@ -12,7 +12,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["json", "q
 serde = { version = "1.0.230", features = ["derive"] }
 # The engine, developed in its own repo. For local co-development, a
 # gitignored .cargo/config.toml patches this to ../sherwood.
-sherwood = { version = "0.12", features = ["accounts"] }
+sherwood = { version = "0.13", features = ["accounts", "sqlx"] }
 # Postgres through sqlx: SQL as written, checked against the database's
 # schema at compile time (`query!`). Migrations embedded and run on start.
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "migrate", "macros", "time"] }
@@ -26,7 +26,7 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 # Requests as a browser sends them (`sherwood::testing`).
-sherwood = { version = "0.12", features = ["accounts", "testing"] }
+sherwood = { version = "0.13", features = ["accounts", "sqlx", "testing"] }
 # The test accounts' password, hashed once.
 password-auth = "2"
 tower = { version = "0.5.3", features = ["util"] }

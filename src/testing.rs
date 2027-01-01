@@ -78,6 +78,7 @@ pub async fn database() -> Result<Pool, BoxError> {
         .clone()
         .options([("search_path", format!("{schema},public"))]);
     let pool = db::connect_with(options).await?;
+    sqlx::migrate!().run(&pool).await?;
     // Every test database has ada (`ADA`, id 1), whose data tests make.
     add_account(&pool, "ada").await?;
     Ok(pool)

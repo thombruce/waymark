@@ -1,16 +1,17 @@
 //! Waymark: todos that know where and when, on Sherwood.
 //!
 //!   cargo run    # serve on :3000 (and SSH on :2222)
-//!   cargo run -- add-user NAME    # an account (the password on stdin)
+//!   cargo run -- add-user NAME    # an account (its password prompted for, or on stdin)
+//!   cargo run -- help             # Sherwood's commands: add-user, set-password, migrate
 //!
 //! `$DATABASE_URL` names the Postgres database (see the README), migrated
-//! on start. Places' addresses are located with `$WAYMARK_GEOCODER_URL` (default OpenStreetMap's Nominatim), naming
+//! by Sherwood on start and before a command. Places' addresses are located with `$WAYMARK_GEOCODER_URL` (default OpenStreetMap's Nominatim), naming
 //! `$WAYMARK_CONTACT` (an email or URL) in its User-Agent when set.
 
 use axum::Extension;
 use include_dir::{Dir, include_dir};
 use sherwood::Site;
-use sherwood::accounts::{Accounts, cli};
+use sherwood::accounts::Accounts;
 use tower_sessions_sqlx_store::PostgresStore;
 
 use crate::db::Pool;
@@ -37,7 +38,9 @@ static ASSETS: Dir = include_dir!("$CARGO_MANIFEST_DIR/assets");
 // Waymark's routes need a signed-in account (`signed_in`); its content
 // pages don't. Accounts are Sherwood's, over Waymark's tables (`Db`):
 // /login, /logout, the sessions, the nav's account line, /keys, and SSH
-// signed in by a linked key. Without a geocoder, places aren't located
+// signed in by a linked key, and the account commands (`add-user`,
+// `set-password`; sign-up is closed). Sherwood runs the migrations (and
+// `waymark migrate`). Without a geocoder, places aren't located
 // (locating skips them). Each feature mounts itself: its routes, its nav
 // entry (the order they're mounted in is the nav's), and its screen and
 // keys over SSH.
@@ -47,7 +50,8 @@ fn site(
     sessions: PostgresStore,
 ) -> Site<Pool> {
     let db = accounts::Db(pool.clone());
-    let site = Site::with_state(&CONTENT, pool)
+    let site = Site::with_state(&CONTENT, pool.clone())
+        .migrations(sqlx::migrate!(), pool)
         .layer(Extension(geocoder))
         .accounts(Accounts::new(db.clone(), sessions).home("/todos"))
         .ssh_keys(db);
@@ -62,29 +66,11 @@ fn site(
     site.assets(&ASSETS).stylesheet("waymark.css").htmx()
 }
 
-// Sherwood's commands, under Waymark's name.
-const USAGE: &str = "usage: waymark [add-user NAME | set-password NAME] (the password on stdin)";
-
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let url = std::env::var("DATABASE_URL")
         .map_err(|_| "set DATABASE_URL to a Postgres database (see the README)")?;
-    // `waymark add-user NAME` / `set-password NAME`: sign-up is closed.
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let command = match args.as_slice() {
-        [] => None,
-        [command, name] if cli::COMMANDS.contains(&command.as_str()) => Some((command, name)),
-        _ => return Err(USAGE.into()),
-    };
     let pool = db::connect(&url).await?;
-    if let Some((command, name)) = command {
-        let mut password = String::new();
-        std::io::stdin().read_line(&mut password)?;
-        let password = password.trim_end_matches(['\n', '\r']);
-        let said = cli::run(&accounts::Db(pool), command, name, password).await?;
-        println!("{said}");
-        return Ok(());
-    }
     // A geocoder that can't be built (say, no CA certificates in a slim
     // container) turns locating places off rather than stopping the app.
     // (Printed: the tracing subscriber starts in `serve`.)
