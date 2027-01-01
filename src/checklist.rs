@@ -2,7 +2,7 @@
 // row a checkbox, the title, why it's here (a kind) and when, an edit link;
 // a todo's sub-tasks under it when they're here too (else on their own,
 // labelled with it); open first, done ones sinking. Ticks go to the page's
-// tick route (`tick`): without JS each row's form posts it; with htmx the
+// tick route (`Here::tick`): without JS each row's form posts it; with htmx the
 // section does, one at a time in order (`queue all`), each answer swapping
 // its contents, so the last answer to land is the newest, however slow
 // the connection.
@@ -19,8 +19,35 @@ use time::Date;
 
 use crate::todos::{self, Todo};
 
-// The status line and the checklist, posting ticks to `tick`.
-pub fn section(content: &SiteContent, tick: &str, todos: &[Todo]) -> Markup {
+// The place a checklist is for: its id (ticks post to its `tick`) and its
+// kinds' names (why a todo is here, when by a kind).
+pub struct Here<'a> {
+    pub place: i64,
+    pub kinds: &'a [String],
+}
+
+impl Here<'_> {
+    fn tick(&self) -> String {
+        format!("/places/{}/tick", self.place)
+    }
+
+    // Why it's here, when not at the place itself: the kinds of place it's
+    // at that this place is ("any pharmacy or any supermarket").
+    fn via(&self, todo: &Todo) -> Option<String> {
+        if todo.effective_place_ids.contains(&self.place) {
+            return None;
+        }
+        let kinds: Vec<String> = (todo.effective_kinds.iter())
+            .filter(|kind| self.kinds.contains(kind))
+            .cloned()
+            .collect();
+        todos::where_label(&[], &kinds)
+    }
+}
+
+// The status line and the checklist, posting ticks to the place's.
+pub fn section(content: &SiteContent, here: &Here, todos: &[Todo]) -> Markup {
+    let tick = here.tick();
     html! {
         // Where a failed tick's message goes, outside the checklist.
         div id="here-status" role="alert" {}
@@ -29,7 +56,7 @@ pub fn section(content: &SiteContent, tick: &str, todos: &[Todo]) -> Markup {
             hx-swap="innerHTML" hx-sync="this:queue all"
             // An object literal: htmx wraps anything else in braces.
             hx-vals="js:{todo: event.target.dataset.todo, done: event.target.checked ? 'on' : ''}" {
-            (contents(content, tick, todos))
+            (contents(content, here, todos))
         }
     }
 }
@@ -38,14 +65,14 @@ pub fn section(content: &SiteContent, tick: &str, todos: &[Todo]) -> Markup {
 // sub-tasks that are here too, and theirs, at every level (a sub-task here
 // whose parent isn't stands on its own, labelled with it). Open ones first,
 // done ones sinking, at each level.
-pub fn contents(content: &SiteContent, tick: &str, todos: &[Todo]) -> Markup {
+pub fn contents(content: &SiteContent, here: &Here, todos: &[Todo]) -> Markup {
     let today = crate::dates::today();
-    let here: HashSet<i64> = todos.iter().map(|t| t.id).collect();
+    let shown: HashSet<i64> = todos.iter().map(|t| t.id).collect();
     let subs = todos::tree(todos);
     let top = sinking(
         todos
             .iter()
-            .filter(|t| t.parent_id.is_none_or(|parent| !here.contains(&parent)))
+            .filter(|t| t.parent_id.is_none_or(|parent| !shown.contains(&parent)))
             .collect(),
     );
     html! {
@@ -54,7 +81,7 @@ pub fn contents(content: &SiteContent, tick: &str, todos: &[Todo]) -> Markup {
         } @else {
             ul {
                 @for todo in top {
-                    (row(content, tick, todo, &subs, false, today))
+                    (row(content, here, todo, &subs, false, today))
                 }
             }
         }
@@ -72,7 +99,7 @@ fn sinking(mut todos: Vec<&Todo>) -> Vec<&Todo> {
 // link; its sub-tasks here (in `tree`) under it, and theirs.
 fn row(
     content: &SiteContent,
-    tick: &str,
+    here: &Here,
     todo: &Todo,
     tree: &todos::Tree<'_>,
     nested: bool,
@@ -80,10 +107,13 @@ fn row(
 ) -> Markup {
     let subs = sinking(tree.get(&todo.id).cloned().unwrap_or_default());
     let checkbox = format!("here-done-{}", todo.id);
-    // Its kind and date describe the checkbox, as on the list.
-    let via = format!("here-via-{}", todo.id);
+    // Why it's here (its kinds) and its date describe the checkbox, as on
+    // the list.
+    let via_id = format!("here-via-{}", todo.id);
+    let via = here.via(todo);
+    let tick = here.tick();
     let described: Vec<String> = [
-        todo.effective_kind().map(|_| via.clone()),
+        via.as_ref().map(|_| via_id.clone()),
         todo.effective_due
             .as_ref()
             .map(|_| format!("due-{}", todo.id)),
@@ -113,8 +143,8 @@ fn row(
             label for=(checkbox) {
                 @if todo.done { s { (title) } } @else { (title) }
             }
-            @if let Some(kind) = todo.effective_kind() {
-                " " small id=(via) data-via { "any " (kind) }
+            @if let Some(kinds) = &via {
+                " " small id=(via_id) data-via { (kinds) }
             }
             @if let Some(due) = &todo.effective_due {
                 " " (todos::due_date(todo.id, *due, todo.done, today))
@@ -124,7 +154,7 @@ fn row(
             }
             @if !subs.is_empty() {
                 ul {
-                    @for sub in subs { (row(content, tick, sub, tree, true, today)) }
+                    @for sub in subs { (row(content, here, sub, tree, true, today)) }
                 }
             }
         }

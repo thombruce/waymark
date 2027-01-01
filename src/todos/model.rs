@@ -19,24 +19,27 @@ pub struct Todo {
     pub title: String,
     pub done: bool,
     pub due: Option<Date>,
-    // Where: a place's id and name, or a kind of place's (any supermarket),
-    // or neither (never both).
-    pub place_id: Option<i64>,
-    pub place: Option<String>,
-    pub kind_id: Option<i64>,
-    pub kind: Option<String>,
+    // Where, its own: the places it can be done at and the kinds of place
+    // (any pharmacy), ids and names, as many as it has (none: its
+    // parent's, or nowhere).
+    pub place_ids: Vec<i64>,
+    pub places: Vec<String>,
+    pub kind_ids: Vec<i64>,
+    pub kinds: Vec<String>,
     // A sub-task's parent: its id and title.
     pub parent_id: Option<i64>,
     pub parent: Option<String>,
     // When it's due counting its parent's (a sub-task without a date of its
     // own has its parent's): what the calendar goes by.
     pub effective_due: Option<Date>,
-    // Where, likewise: its own place if it has a place or kind, else its
-    // parent's (what the places page goes by); and the parent's place's or
-    // kind's name (what "Same as" means on a sub-task's edit page).
-    pub effective_place_id: Option<i64>,
-    pub parent_place: Option<String>,
-    pub parent_kind: Option<String>,
+    // Where, likewise: its own set if it has one, else its parent's (what
+    // the places page and checklists go by: its places' ids, its kinds'
+    // names); and the parent's set, by name (what "Same as" means on a
+    // sub-task's edit page).
+    pub effective_place_ids: Vec<i64>,
+    pub effective_kinds: Vec<String>,
+    pub parent_places: Vec<String>,
+    pub parent_kinds: Vec<String>,
     // Repeating: the rule's columns (`Todo::repeat`) and the series its
     // copies share.
     pub repeat_every: Option<i64>,
@@ -56,12 +59,24 @@ pub struct Todo {
     pub depth: i32,
 }
 
-// Where a todo is: a place, a kind of place (any place of it), or neither.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Where {
-    Nowhere,
-    Place(i64),
-    Kind(i64),
+// Where a todo is: places and kinds of place (any place of each), as many
+// as it has; none of either is nowhere (a sub-task: its parent's).
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct Where {
+    pub places: Vec<i64>,
+    pub kinds: Vec<i64>,
+}
+
+// A "where" said: "Boots, Tesco or any pharmacy"; None for nowhere.
+pub fn where_label(places: &[String], kinds: &[String]) -> Option<String> {
+    let mut items: Vec<String> = places.to_vec();
+    items.extend(kinds.iter().map(|kind| format!("any {kind}")));
+    let last = items.pop()?;
+    Some(if items.is_empty() {
+        last
+    } else {
+        format!("{} or {last}", items.join(", "))
+    })
 }
 
 impl Todo {
@@ -84,21 +99,10 @@ impl Todo {
         )
     }
 
-    // The kind of place it's at, its own or (having no place or kind of its
-    // own) its parent's.
-    pub fn effective_kind(&self) -> Option<&str> {
-        match (self.place_id, &self.kind) {
-            (None, None) => self.parent_kind.as_deref(),
-            (_, kind) => kind.as_deref(),
-        }
-    }
-
-    // Where it says it is ("at Tesco", "at any supermarket"), its own.
+    // Where it says it is ("at Tesco", "at Boots or any pharmacy"), its
+    // own.
     pub fn at(&self) -> Option<String> {
-        self.place
-            .as_ref()
-            .map(|place| format!("at {place}"))
-            .or_else(|| self.kind.as_ref().map(|kind| format!("at any {kind}")))
+        where_label(&self.places, &self.kinds).map(|label| format!("at {label}"))
     }
 
     // Its own event, id and title, if it has one.
@@ -124,9 +128,13 @@ impl Todo {
 pub struct Draft {
     pub title: String,
     pub due: String,
-    // The edit page's place, a place's id or empty for none (the add form
-    // doesn't send it).
-    pub place: String,
+    // The edit page's "where": the places and kinds ticked (the add form
+    // sends none). Read from the form's pairs, as `places` and `kinds`
+    // repeat (as on a place's edit page).
+    #[serde(skip)]
+    pub places: Vec<i64>,
+    #[serde(skip)]
+    pub kinds: Vec<i64>,
     // The edit page's repeat rule: from (`due`, `done`, or empty for
     // none), every, unit.
     pub repeat_from: String,
@@ -134,6 +142,28 @@ pub struct Draft {
     pub repeat_unit: String,
     // The edit page's event, an event's id or empty for none.
     pub event: String,
+}
+
+impl Draft {
+    // The edit page's form, from its pairs. A place or kind that isn't a
+    // number is dropped, as on a place's edit page (no form sends one).
+    pub fn from_pairs(pairs: Vec<(String, String)>) -> Self {
+        let mut draft = Self::default();
+        for (key, value) in pairs {
+            match key.as_str() {
+                "title" => draft.title = value,
+                "due" => draft.due = value,
+                "repeat_from" => draft.repeat_from = value,
+                "repeat_every" => draft.repeat_every = value,
+                "repeat_unit" => draft.repeat_unit = value,
+                "event" => draft.event = value,
+                "places" => draft.places.extend(value.trim().parse::<i64>().ok()),
+                "kinds" => draft.kinds.extend(value.trim().parse::<i64>().ok()),
+                _ => {}
+            }
+        }
+        draft
+    }
 }
 
 // A refused add or edit: which field, and why (Sherwood's).

@@ -115,7 +115,7 @@ pub(super) fn edit_page(
         form method="post" action=(action("delete")) {
             button aria-describedby="delete-note" { "Delete this place" }
             " "
-            span id="delete-note" { "Its todos stay, without a place." }
+            span id="delete-note" { "Its todos stay, without it." }
         }
     };
     let title = match draft.name.trim() {

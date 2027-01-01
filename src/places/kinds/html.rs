@@ -62,7 +62,7 @@ pub(super) fn edit_page(
         form method="post" action=(action("delete")) {
             button aria-describedby="delete-note" { "Delete this kind" }
             " "
-            span id="delete-note" { "Places stop being it; its todos stay, without a kind." }
+            span id="delete-note" { "Places stop being it; its todos stay, without it." }
         }
     };
     let title = match name.trim() {

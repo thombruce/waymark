@@ -119,7 +119,7 @@ pub(super) async fn update(
     Ok(Some(saved.lat.is_some()))
 }
 
-// Its todos stay, placeless (ON DELETE SET NULL (place_id)).
+// Its todos stay, without it (`todo_places` cascades).
 pub(super) async fn remove(pool: &Pool, owner: Owner, id: i64) -> Result<(), Error> {
     let mut tx = pool.begin().await?;
     db::write_lock(&mut tx, owner).await?;

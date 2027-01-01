@@ -1,15 +1,16 @@
 // Todos in the database: every query and write (none in handlers), in SQL
 // checked against the schema at compile time (`query!`). Reads go through
 // `todo_rows(user_id)` (the migration), a function walking the account's
-// trees, which joins a todo's place, kind and parent and says what's
-// shared: its effective date, place, kind and event (the nearest
-// ancestor's), whether it's history (`is_history`, one definition, its
-// own or an ancestor's) or `current`, and its `list_path`.
+// trees, which reads a todo's places, kinds and parent and says what's
+// shared: its effective date, event and "where" (the nearest ancestor's
+// with one; a where is the whole set of places and kinds), whether it's
+// history (`is_history`, one definition, its own or an ancestor's) or
+// `current`, and its `list_path`.
 // `select_todos!` reads `Todo`s from it.
 //
 // Every function takes the account (`Owner`) and touches only its todos:
 // each query filters by `user_id`, and the foreign keys keep a todo's
-// place, kind and parent its own account's.
+// places, kinds and parent its own account's.
 use std::collections::HashSet;
 
 use sqlx::PgConnection;
@@ -30,10 +31,11 @@ macro_rules! select_todos {
         sqlx::query_as!(
             Todo,
             r#"SELECT id AS "id!", title AS "title!", done AS "done!", due AS "due?",
-                   place_id AS "place_id?", place AS "place?", kind_id AS "kind_id?",
-                   kind AS "kind?", parent_id AS "parent_id?", parent AS "parent?",
-                   effective_due AS "effective_due?", effective_place_id AS "effective_place_id?",
-                   parent_place AS "parent_place?", parent_kind AS "parent_kind?",
+                   place_ids AS "place_ids!", places AS "places!", kind_ids AS "kind_ids!",
+                   kinds AS "kinds!", parent_id AS "parent_id?", parent AS "parent?",
+                   effective_due AS "effective_due?", effective_place_ids AS "effective_place_ids!",
+                   effective_kinds AS "effective_kinds!",
+                   parent_places AS "parent_places!", parent_kinds AS "parent_kinds!",
                    repeat_every AS "repeat_every?", repeat_unit AS "repeat_unit?",
                    repeat_from AS "repeat_from?", series_id AS "series_id?",
                    stage AS "stage!", done_on AS "done_on?", event_id AS "event_id?", event AS "event?",
@@ -156,8 +158,9 @@ pub async fn find(pool: &Pool, owner: Owner, id: i64) -> Result<Option<Todo>, Er
         .await
 }
 
-// A todo's title, due date, place or kind, rule and event; false if
-// it's gone. A place, kind or event of another account's is a foreign key
+// A todo's title, due date, places and kinds, rule and event; false if
+// it's gone. Its "where" replaces the one it had (an id given twice,
+// once). A place, kind or event of another account's is a foreign key
 // violation, as a gone one is.
 #[allow(clippy::too_many_arguments)]
 pub async fn update(
@@ -170,21 +173,14 @@ pub async fn update(
     repeat: Option<Repeat>,
     event: Option<i64>,
 ) -> Result<bool, Error> {
-    let (place, kind) = match at {
-        Where::Nowhere => (None, None),
-        Where::Place(place) => (Some(place), None),
-        Where::Kind(kind) => (None, Some(kind)),
-    };
     let mut tx = pool.begin().await?;
     db::write_lock(&mut tx, owner).await?;
     let saved = sqlx::query!(
-        "UPDATE todos SET title = $1, due = $2, place_id = $3, kind_id = $4,
-             repeat_every = $5, repeat_unit = $6, repeat_from = $7, event_id = $10
-         WHERE id = $8 AND user_id = $9",
+        "UPDATE todos SET title = $1, due = $2,
+             repeat_every = $3, repeat_unit = $4, repeat_from = $5, event_id = $8
+         WHERE id = $6 AND user_id = $7",
         title,
         due,
-        place,
-        kind,
         repeat.map(|r| r.every),
         repeat.map(|r| r.unit.column()),
         repeat.map(|r| r.from.column()),
@@ -194,8 +190,43 @@ pub async fn update(
     )
     .execute(&mut *tx)
     .await?;
+    if saved.rows_affected() == 0 {
+        return Ok(false);
+    }
+    sqlx::query!(
+        "DELETE FROM todo_places WHERE todo_id = $1 AND user_id = $2",
+        id,
+        owner.id()
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query!(
+        "DELETE FROM todo_kinds WHERE todo_id = $1 AND user_id = $2",
+        id,
+        owner.id()
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query!(
+        "INSERT INTO todo_places (user_id, todo_id, place_id) SELECT $1, $2, unnest($3::bigint[])
+         ON CONFLICT DO NOTHING",
+        owner.id(),
+        id,
+        &at.places
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query!(
+        "INSERT INTO todo_kinds (user_id, todo_id, kind_id) SELECT $1, $2, unnest($3::bigint[])
+         ON CONFLICT DO NOTHING",
+        owner.id(),
+        id,
+        &at.kinds
+    )
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
-    Ok(saved.rows_affected() > 0)
+    Ok(true)
 }
 
 // Just its due date (the terminal's `w`), so it can't undo a title edited
@@ -270,13 +301,13 @@ pub async fn toggle_done(pool: &Pool, owner: Owner, id: i64) -> Result<bool, Err
 }
 
 // A repeating todo just ticked (its account's, checked by the caller): its
-// next copy (same title, place or kind, rule and series, at the next
+// next copy (same title, places and kinds, rule and series, at the next
 // date, for the same event), with its whole subtree of sub-tasks again,
 // unticked. Not for a sub-task, nor if the
 // series already has an open copy (a second tick of the same one).
 async fn roll(conn: &mut PgConnection, owner: Owner, id: i64, today: Date) -> Result<(), Error> {
     let ticked = sqlx::query!(
-        "SELECT title, due, place_id, kind_id, parent_id, position,
+        "SELECT title, due, parent_id, position,
                 repeat_every, repeat_unit, repeat_from, series_id, event_id
          FROM todos WHERE id = $1 AND user_id = $2",
         id,
@@ -329,14 +360,12 @@ async fn roll(conn: &mut PgConnection, owner: Owner, id: i64, today: Date) -> Re
     .execute(&mut *conn)
     .await?;
     let copy = sqlx::query_scalar!(
-        "INSERT INTO todos (user_id, title, due, place_id, kind_id, position,
+        "INSERT INTO todos (user_id, title, due, position,
                             repeat_every, repeat_unit, repeat_from, series_id, event_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
         owner.id(),
         ticked.title,
         next,
-        ticked.place_id,
-        ticked.kind_id,
         ticked.position,
         rule.every,
         rule.unit.column(),
@@ -346,7 +375,36 @@ async fn roll(conn: &mut PgConnection, owner: Owner, id: i64, today: Date) -> Re
     )
     .fetch_one(&mut *conn)
     .await?;
+    copy_where(conn, owner, id, copy).await?;
     copy_subtasks(conn, owner, id, copy).await
+}
+
+// `from`'s places and kinds, `to`'s too (a copy's).
+async fn copy_where(
+    conn: &mut PgConnection,
+    owner: Owner,
+    from: i64,
+    to: i64,
+) -> Result<(), Error> {
+    sqlx::query!(
+        "INSERT INTO todo_places (user_id, todo_id, place_id)
+         SELECT user_id, $1, place_id FROM todo_places WHERE todo_id = $2 AND user_id = $3",
+        to,
+        from,
+        owner.id()
+    )
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query!(
+        "INSERT INTO todo_kinds (user_id, todo_id, kind_id)
+         SELECT user_id, $1, kind_id FROM todo_kinds WHERE todo_id = $2 AND user_id = $3",
+        to,
+        from,
+        owner.id()
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 // `from`'s sub-tasks at every level, again under `to` (a repeating todo's
@@ -361,7 +419,7 @@ async fn copy_subtasks(
     let mut copying = vec![(from, to)];
     while let Some((old, new)) = copying.pop() {
         let subs = sqlx::query!(
-            "SELECT id, title, place_id, kind_id, position, event_id FROM todos
+            "SELECT id, title, position, event_id FROM todos
              WHERE parent_id = $1 AND user_id = $2 ORDER BY position, id",
             old,
             owner.id()
@@ -370,18 +428,17 @@ async fn copy_subtasks(
         .await?;
         for sub in subs {
             let copied = sqlx::query_scalar!(
-                "INSERT INTO todos (user_id, title, place_id, kind_id, parent_id, position, event_id)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+                "INSERT INTO todos (user_id, title, parent_id, position, event_id)
+                 VALUES ($1, $2, $3, $4, $5) RETURNING id",
                 owner.id(),
                 sub.title,
-                sub.place_id,
-                sub.kind_id,
                 new,
                 sub.position,
                 sub.event_id
             )
             .fetch_one(&mut *conn)
             .await?;
+            copy_where(conn, owner, sub.id, copied).await?;
             copying.push((sub.id, copied));
         }
     }
@@ -529,13 +586,13 @@ pub async fn suggestions(pool: &Pool, owner: Owner) -> Result<Vec<String>, Error
     .await
 }
 
-// Everything that can be done at a place, in list order: todos at it, at a
-// kind it is, and sub-tasks taking either from their todo (done ones too;
+// Everything that can be done at a place, in list order: todos at it, at
+// any kind it is, and sub-tasks taking their todo's set (done ones too;
 // the place's page sinks them).
 pub async fn at_place(pool: &Pool, owner: Owner, place: i64) -> Result<Vec<Todo>, Error> {
     select_todos!(
-        "todo_rows($1) WHERE (effective_place_id = $2
-            OR effective_kind_id IN (SELECT kind_id FROM place_kinds WHERE place_id = $2))
+        "todo_rows($1) WHERE ($2 = ANY(effective_place_ids)
+            OR effective_kind_ids && ARRAY(SELECT kind_id FROM place_kinds WHERE place_id = $2))
          AND current
          ORDER BY list_path",
         owner.id(),

@@ -307,7 +307,7 @@ fn subtask_list(
     }
 }
 
-// What describes a todo's checkbox beside its title: its place, event and date,
+// What describes a todo's checkbox beside its title: its where, event and date,
 // when it has them, so a screen reader hears them with it.
 fn described_by(todo: &Todo) -> Option<String> {
     let ids: Vec<String> = [

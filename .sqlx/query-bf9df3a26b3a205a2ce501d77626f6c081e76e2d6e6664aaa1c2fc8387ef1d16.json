@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO todo_kinds (user_id, todo_id, kind_id)\n         SELECT user_id, $1, kind_id FROM todo_kinds WHERE todo_id = $2 AND user_id = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bf9df3a26b3a205a2ce501d77626f6c081e76e2d6e6664aaa1c2fc8387ef1d16"
+}

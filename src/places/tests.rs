@@ -45,18 +45,18 @@ async fn todos_can_be_at_named_places() -> TestResult {
         .await?;
     let form = body_string(app.clone().oneshot(get("/todos/1/edit")?).await?).await?;
     assert!(
-        form.contains(r#"<option value="">No place</option>"#),
+        form.contains("<legend>Where (optional)</legend>") && !form.contains("None ticked"),
         "{form}"
     );
     assert!(
-        form.contains(r#"<optgroup label="Places"><option value="place:2">Home</option><option value="place:1">Tesco Kendal</option></optgroup>"#),
+        form.contains(r#"<div><input type="checkbox" id="at-place-2" name="places" value="2"><label for="at-place-2">Home</label></div><div><input type="checkbox" id="at-place-1" name="places" value="1"><label for="at-place-1">Tesco Kendal</label></div>"#),
         "{form}"
     );
     let res = app
         .clone()
         .oneshot(post(
             "/todos/1/edit",
-            "title=Milk&due=2099-10-01&place=place%3A1",
+            "title=Milk&due=2099-10-01&places=1",
             false,
         )?)
         .await?;
@@ -72,24 +72,23 @@ async fn todos_can_be_at_named_places() -> TestResult {
     );
     let form = body_string(app.clone().oneshot(get("/todos/1/edit")?).await?).await?;
     assert!(
-        form.contains(r#"<option value="place:1" selected>Tesco Kendal</option>"#),
+        form.contains(r#"name="places" value="1" checked>"#),
         "{form}"
     );
 
     // A place that isn't in the list is refused.
     let res = app
         .clone()
-        .oneshot(post(
-            "/todos/1/edit",
-            "title=Milk&due=&place=place%3A99",
-            false,
-        )?)
+        .oneshot(post("/todos/1/edit", "title=Milk&due=&places=99", false)?)
         .await?;
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let form = body_string(res).await?;
-    assert!(form.contains("Pick a place from the list."), "{form}");
+    assert!(form.contains("Pick places from the list."), "{form}");
     assert!(
-        form.contains(r#"<select id="place" name="place" autofocus aria-invalid="true""#),
+        form.contains(r#"<fieldset id="place" aria-describedby="place-error">"#)
+            && form.contains(
+                r#"id="at-place-2" name="places" value="2" autofocus aria-invalid="true" aria-describedby="place-error">"#
+            ),
         "{form}"
     );
 
@@ -382,15 +381,11 @@ async fn todos_can_be_at_a_kind_of_place() -> TestResult {
         .await?;
     // The picker offers places and kinds.
     let form = body_string(app.clone().oneshot(get("/todos/1/edit")?).await?).await?;
-    assert!(form.contains(r#"<optgroup label="Kinds of place"><option value="kind:1">any supermarket</option></optgroup>"#), "{form}");
+    assert!(form.contains(r#"<input type="checkbox" id="at-kind-1" name="kinds" value="1"><label for="at-kind-1">any supermarket</label>"#), "{form}");
     // At a kind: the row says so, and its checkbox is described by it.
     let res = app
         .clone()
-        .oneshot(post(
-            "/todos/1/edit",
-            "title=Milk&due=&place=kind%3A1",
-            false,
-        )?)
+        .oneshot(post("/todos/1/edit", "title=Milk&due=&kinds=1", false)?)
         .await?;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
@@ -401,25 +396,34 @@ async fn todos_can_be_at_a_kind_of_place() -> TestResult {
     assert!(list.contains(r#"aria-describedby="place-1""#), "{list}");
     let form = body_string(app.clone().oneshot(get("/todos/1/edit")?).await?).await?;
     assert!(
-        form.contains(r#"<option value="kind:1" selected>any supermarket</option>"#),
+        form.contains(r#"name="kinds" value="1" checked>"#),
         "{form}"
     );
-    // A kind or place not in the lists, or nonsense, is refused.
-    for at in ["kind%3A99", "kind%3Ax", "shop%3A1", "1"] {
-        let form = format!("title=Milk&due=&place={at}");
+    // A kind or place not in the lists is refused.
+    for at in ["kinds=99", "places=99"] {
+        let form = format!("title=Milk&due=&{at}");
         let res = app
             .clone()
             .oneshot(post("/todos/1/edit", &form, false)?)
             .await?;
         assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{at}");
     }
-    // A place instead: the kind goes (one or the other, never both).
+    // Both a place and a kind: either will do.
     app.clone()
         .oneshot(post(
             "/todos/1/edit",
-            "title=Milk&due=&place=place%3A2",
+            "title=Milk&due=&places=2&kinds=1",
             false,
         )?)
+        .await?;
+    let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+    assert!(
+        list.contains(">at Co-op or any supermarket</small>"),
+        "{list}"
+    );
+    // A place instead: the saved set is replaced, the kind goes.
+    app.clone()
+        .oneshot(post("/todos/1/edit", "title=Milk&due=&places=2", false)?)
         .await?;
     let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
     assert!(list.contains(">at Co-op</small>"), "{list}");
@@ -427,7 +431,7 @@ async fn todos_can_be_at_a_kind_of_place() -> TestResult {
     app.clone()
         .oneshot(post(
             "/todos/1/edit",
-            "title=Groceries&due=&place=kind%3A1",
+            "title=Groceries&due=&kinds=1",
             false,
         )?)
         .await?;
@@ -456,7 +460,7 @@ async fn sub_tasks_take_their_parents_kind() -> TestResult {
     app.clone()
         .oneshot(post(
             "/todos/1/edit",
-            "title=Groceries&due=&place=kind%3A1",
+            "title=Groceries&due=&kinds=1",
             false,
         )?)
         .await?;
@@ -465,15 +469,11 @@ async fn sub_tasks_take_their_parents_kind() -> TestResult {
         .await?;
     let form = body_string(app.clone().oneshot(get("/todos/2/edit")?).await?).await?;
     assert!(
-        form.contains(r#"<option value="">Same as Groceries (any supermarket)</option>"#),
+        form.contains("None ticked: same as Groceries (any supermarket)."),
         "{form}"
     );
     app.clone()
-        .oneshot(post(
-            "/todos/2/edit",
-            "title=Bread&due=&place=place%3A2",
-            false,
-        )?)
+        .oneshot(post("/todos/2/edit", "title=Bread&due=&places=2", false)?)
         .await?;
     let page = body_string(app.clone().oneshot(get("/places")?).await?).await?;
     assert!(page.contains(">Bread (Groceries)</a>"), "{page}");
@@ -482,16 +482,12 @@ async fn sub_tasks_take_their_parents_kind() -> TestResult {
     app.clone()
         .oneshot(post(
             "/todos/1/edit",
-            "title=Groceries&due=&place=place%3A1",
+            "title=Groceries&due=&places=1",
             false,
         )?)
         .await?;
     app.clone()
-        .oneshot(post(
-            "/todos/2/edit",
-            "title=Bread&due=&place=kind%3A1",
-            false,
-        )?)
+        .oneshot(post("/todos/2/edit", "title=Bread&due=&kinds=1", false)?)
         .await?;
     let page = body_string(app.clone().oneshot(get("/places")?).await?).await?;
     assert!(
@@ -501,7 +497,7 @@ async fn sub_tasks_take_their_parents_kind() -> TestResult {
     app.clone()
         .oneshot(post(
             "/todos/1/edit",
-            "title=Groceries&due=&place=kind%3A1",
+            "title=Groceries&due=&kinds=1",
             false,
         )?)
         .await?;
@@ -541,14 +537,7 @@ async fn kinds_hold_through_a_refusal_and_never_join_a_place() -> TestResult {
     );
     assert!(form.contains(r#"name="new_kind" value="bakery""#), "{form}");
 
-    // The database refuses a todo at both a place and a kind.
     crate::todos::insert(&pool, crate::testing::ADA, "Milk", None).await?;
-    let both = crate::testing::exec(
-        &pool,
-        "UPDATE todos SET place_id = 1, kind_id = 1 WHERE id = 1",
-    )
-    .await;
-    assert!(both.is_err(), "{both:?}");
 
     // On the map, a sub-task with a kind of its own isn't pinned at its
     // parent's place.
@@ -559,7 +548,8 @@ async fn kinds_hold_through_a_refusal_and_never_join_a_place() -> TestResult {
     .await?;
     crate::testing::exec(
         &pool,
-        "UPDATE todos SET title = 'Groceries', place_id = 1 WHERE id = 1",
+        "UPDATE todos SET title = 'Groceries' WHERE id = 1;
+         INSERT INTO todo_places (user_id, todo_id, place_id) VALUES (1, 1, 1)",
     )
     .await?;
     crate::todos::insert_subtask(&pool, crate::testing::ADA, 1, "Bread").await?;
@@ -570,7 +560,11 @@ async fn kinds_hold_through_a_refusal_and_never_join_a_place() -> TestResult {
         "INSERT INTO kinds (user_id, name) VALUES (1, 'bakery')",
     )
     .await?;
-    crate::testing::exec(&pool, "UPDATE todos SET kind_id = 2 WHERE id = 3").await?;
+    crate::testing::exec(
+        &pool,
+        "INSERT INTO todo_kinds (user_id, todo_id, kind_id) VALUES (1, 3, 2)",
+    )
+    .await?;
     let page = body_string(app.oneshot(get("/map")?).await?).await?;
     assert!(page.contains(">Bread (Groceries)</a>"), "{page}");
     assert!(!page.contains("Cake"), "{page}");
@@ -692,7 +686,12 @@ async fn ticking_at_a_place_sinks_what_is_done() -> TestResult {
 async fn a_places_checklist_shows_a_repeating_todos_next_not_its_history() -> TestResult {
     let (app, pool) = shops().await?;
     crate::todos::insert(&pool, crate::testing::ADA, "Stamps", None).await?;
-    crate::testing::exec(&pool, "UPDATE todos SET place_id = 1, repeat_every = 1, repeat_unit = 'month', repeat_from = 'done'").await?;
+    crate::testing::exec(
+        &pool,
+        "UPDATE todos SET repeat_every = 1, repeat_unit = 'month', repeat_from = 'done';
+         INSERT INTO todo_places (user_id, todo_id, place_id) VALUES (1, 1, 1)",
+    )
+    .await?;
     app.clone()
         .oneshot(post("/places/1/tick", "todo=1&done=on", true)?)
         .await?;
@@ -758,5 +757,155 @@ async fn a_stale_pick_leaves_a_place_alone() -> TestResult {
     let page = body_string(app.oneshot(get("/places")?).await?).await?;
     assert!(page.contains("mlat=54.33&amp;mlon=-2.75"), "{page}");
     assert!(!page.contains("mlat=54.32"), "{page}");
+    Ok(())
+}
+
+// A todo at a place and a kind (Home, or any bakery): on each place's
+// checklist (by kind, saying so), at each on the map; its sub-task takes
+// the whole set; its next copy keeps it.
+#[tokio::test]
+async fn a_todo_can_be_at_places_and_kinds_at_once() -> TestResult {
+    let (app, pool) = shops().await?;
+    crate::todos::insert(&pool, crate::testing::ADA, "Bread", None).await?;
+    let res = app
+        .clone()
+        .oneshot(post(
+            "/todos/1/edit",
+            "title=Bread&due=&places=3&places=3&kinds=2&kinds=2&repeat_from=done&repeat_every=1&repeat_unit=week",
+            false,
+        )?)
+        .await?;
+    assert_eq!(
+        res.status(),
+        StatusCode::SEE_OTHER,
+        "an id given twice, once"
+    );
+    crate::todos::insert_subtask(&pool, crate::testing::ADA, 1, "Rye").await?;
+    let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+    assert!(list.contains(">at Home or any bakery</small>"), "{list}");
+
+    let home = body_string(app.clone().oneshot(get("/places/3")?).await?).await?;
+    assert_eq!(here_labels(&home), ["Bread", "Rye"], "{home}");
+    assert!(!home.contains("data-via"), "at Home itself: {home}");
+    let coop = body_string(app.clone().oneshot(get("/places/2")?).await?).await?;
+    assert_eq!(here_labels(&coop), ["Bread", "Rye"], "{coop}");
+    assert!(coop.contains("data-via>any bakery</small>"), "{coop}");
+    let tesco = body_string(app.clone().oneshot(get("/places/1")?).await?).await?;
+    assert!(here_labels(&tesco).is_empty(), "not a bakery: {tesco}");
+
+    let map = body_string(app.clone().oneshot(get("/map")?).await?).await?;
+    assert_eq!(
+        map.matches(">Bread</a>").count(),
+        2,
+        "Home and Co-op: {map}"
+    );
+
+    // A sub-task with places of its own (Tesco and Co-op): listed under
+    // each on the places page.
+    let oat = crate::todos::insert_subtask(&pool, crate::testing::ADA, 1, "Oat")
+        .await?
+        .ok_or("Oat")?;
+    app.clone()
+        .oneshot(post(
+            &format!("/todos/{oat}/edit"),
+            "title=Oat&due=&places=1&places=2",
+            false,
+        )?)
+        .await?;
+    let places = body_string(app.clone().oneshot(get("/places")?).await?).await?;
+    assert_eq!(places.matches(">Oat (Bread)</a>").count(), 2, "{places}");
+    let rye = body_string(app.clone().oneshot(get("/todos/2/edit")?).await?).await?;
+    assert!(
+        rye.contains(r#"<fieldset id="place" aria-describedby="place-same">"#)
+            && rye.contains(
+                r#"<small id="place-same">None ticked: same as Bread (Home or any bakery).</small>"#
+            ),
+        "{rye}"
+    );
+
+    // Ticked, its next copy is at both again, and so is its sub-task's.
+    app.clone()
+        .oneshot(post("/todos/1/done", "done=on", false)?)
+        .await?;
+    let links = count(
+        &pool,
+        "WITH c AS (SELECT MAX(id) AS id FROM todos WHERE title = 'Bread')
+         SELECT (SELECT COUNT(*) FROM todo_places, c WHERE todo_id = c.id AND place_id = 3)
+              + (SELECT COUNT(*) FROM todo_kinds, c WHERE todo_id = c.id AND kind_id = 2)",
+    )
+    .await?;
+    assert_eq!(links, 2, "the copy's where");
+    let coop = body_string(app.clone().oneshot(get("/places/2")?).await?).await?;
+    assert_eq!(
+        here_labels(&coop),
+        ["Bread", "Rye", "Oat"],
+        "the copy's: {coop}"
+    );
+    let tesco = body_string(app.oneshot(get("/places/1")?).await?).await?;
+    assert_eq!(
+        here_labels(&tesco),
+        ["Oat (Bread)"],
+        "its sub-task's own: {tesco}"
+    );
+    Ok(())
+}
+
+// Why it's here names only the kinds this place is, as alternatives, and
+// nothing when it's at the place itself: Milk (any supermarket or bakery)
+// at Tesco, a supermarket, and Co-op, both; Cake (Co-op, or any bakery) at
+// Co-op.
+#[tokio::test]
+async fn why_its_here_names_only_this_places_kinds() -> TestResult {
+    let (app, pool) = shops().await?;
+    for (title, at) in [("Milk", "kinds=1&kinds=2"), ("Cake", "places=2&kinds=2")] {
+        let id = crate::todos::insert(&pool, crate::testing::ADA, title, None).await?;
+        app.clone()
+            .oneshot(post(
+                &format!("/todos/{id}/edit"),
+                &format!("title={title}&due=&{at}"),
+                false,
+            )?)
+            .await?;
+    }
+    let tesco = body_string(app.clone().oneshot(get("/places/1")?).await?).await?;
+    assert!(
+        tesco.contains("data-via>any supermarket</small>"),
+        "{tesco}"
+    );
+    // Co-op is both: each said.
+    let coop = body_string(app.clone().oneshot(get("/places/2")?).await?).await?;
+    assert!(
+        coop.contains("data-via>any bakery or any supermarket</small>"),
+        "{coop}"
+    );
+    // And on the map, web and SSH: Milk at Co-op as both.
+    let map = body_string(app.clone().oneshot(get("/map")?).await?).await?;
+    assert!(
+        map.contains("data-via>any bakery or any supermarket</small>"),
+        "{map}"
+    );
+    let ssh = crate::map::ssh::text(crate::testing::ssh(&pool, Some("ada")).await?).await?;
+    let ssh: Vec<String> = ssh.lines.iter().map(ToString::to_string).collect();
+    let ssh = ssh.join("\n");
+    assert!(ssh.contains("· any bakery or any supermarket"), "{ssh}");
+    let cake = map.split(">Cake</a>").nth(1).unwrap_or_default();
+    assert!(
+        !cake
+            .split("</li>")
+            .next()
+            .unwrap_or_default()
+            .contains("data-via"),
+        "at Co-op itself: {map}"
+    );
+    let coop = body_string(app.clone().oneshot(get("/places/2")?).await?).await?;
+    let cake = coop.split(">Cake</label>").nth(1).unwrap_or_default();
+    assert!(
+        !cake
+            .split("</li>")
+            .next()
+            .unwrap_or_default()
+            .contains("data-via"),
+        "{coop}"
+    );
     Ok(())
 }

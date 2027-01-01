@@ -38,8 +38,9 @@ async fn the_map_shows_a_days_todos_by_place() -> TestResult {
         exec(
             &pool,
             &format!(
-                "INSERT INTO todos (user_id, title, due, place_id, done, position)
-                 VALUES (1, '{title}', {due}, {place}, {done}, 0)"
+                "WITH t AS (INSERT INTO todos (user_id, title, due, done, position)
+                     VALUES (1, '{title}', {due}, {done}, 0) RETURNING id)
+                 INSERT INTO todo_places (user_id, todo_id, place_id) SELECT 1, id, {place} FROM t"
             ),
         )
         .await?;
@@ -126,7 +127,11 @@ async fn the_map_shows_a_days_todos_by_place() -> TestResult {
 async fn a_kinds_todos_are_at_every_place_of_it_on_the_map() -> TestResult {
     let (app, pool) = shops().await?;
     crate::todos::insert(&pool, crate::testing::ADA, "Milk", None).await?;
-    crate::testing::exec(&pool, "UPDATE todos SET kind_id = 1").await?;
+    crate::testing::exec(
+        &pool,
+        "INSERT INTO todo_kinds (user_id, todo_id, kind_id) VALUES (1, 1, 1)",
+    )
+    .await?;
     let page = body_string(app.oneshot(get("/map")?).await?).await?;
     // At both supermarkets, saying why; not at home.
     assert_eq!(page.matches(r#">Milk</a> <small data-when="any">any time</small> <small data-via>any supermarket</small>"#).count(), 2, "{page}");

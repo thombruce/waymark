@@ -40,10 +40,8 @@ pub async fn text(ctx: ScreenContext<Pool>) -> Result<Text<'static>, crate::db::
             Some(due) => dates::label(due, today),
             None => "any time".to_owned(),
         };
-        let via = stop
-            .via
-            .as_ref()
-            .map_or_else(String::new, |kind| format!(" · any {kind}"));
+        let via = crate::todos::where_label(&[], &stop.via)
+            .map_or_else(String::new, |kinds| format!(" · {kinds}"));
         lines.push(Line::from(format!(
             "  #{} ☐ {} · {when}{via}",
             stop.todo_id, stop.title
@@ -66,7 +64,7 @@ mod tests {
         crate::todos::insert(&pool, crate::testing::ADA, "Lost", None).await?;
         crate::testing::exec(
             &pool,
-            "UPDATE todos SET place_id = CASE id WHEN 3 THEN 2 ELSE 1 END",
+            "INSERT INTO todo_places (user_id, todo_id, place_id) VALUES (1, 1, 1), (1, 2, 1), (1, 3, 2)",
         )
         .await?;
         crate::testing::exec(&pool, "UPDATE todos SET done = true WHERE id = 2").await?;

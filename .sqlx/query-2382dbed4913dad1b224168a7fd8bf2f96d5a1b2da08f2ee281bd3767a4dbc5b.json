@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id AS \"id!\", title AS \"title!\", done AS \"done!\", due AS \"due?\",\n                   place_id AS \"place_id?\", place AS \"place?\", kind_id AS \"kind_id?\",\n                   kind AS \"kind?\", parent_id AS \"parent_id?\", parent AS \"parent?\",\n                   effective_due AS \"effective_due?\", effective_place_id AS \"effective_place_id?\",\n                   parent_place AS \"parent_place?\", parent_kind AS \"parent_kind?\",\n                   repeat_every AS \"repeat_every?\", repeat_unit AS \"repeat_unit?\",\n                   repeat_from AS \"repeat_from?\", series_id AS \"series_id?\",\n                   stage AS \"stage!\", done_on AS \"done_on?\", event_id AS \"event_id?\", event AS \"event?\",\n                   parent_event AS \"parent_event?\", depth AS \"depth!\"\n               FROM todo_rows($1) WHERE parent_id = $2 ORDER BY position, id",
+  "query": "SELECT id AS \"id!\", title AS \"title!\", done AS \"done!\", due AS \"due?\",\n                   place_ids AS \"place_ids!\", places AS \"places!\", kind_ids AS \"kind_ids!\",\n                   kinds AS \"kinds!\", parent_id AS \"parent_id?\", parent AS \"parent?\",\n                   effective_due AS \"effective_due?\", effective_place_ids AS \"effective_place_ids!\",\n                   effective_kinds AS \"effective_kinds!\",\n                   parent_places AS \"parent_places!\", parent_kinds AS \"parent_kinds!\",\n                   repeat_every AS \"repeat_every?\", repeat_unit AS \"repeat_unit?\",\n                   repeat_from AS \"repeat_from?\", series_id AS \"series_id?\",\n                   stage AS \"stage!\", done_on AS \"done_on?\", event_id AS \"event_id?\", event AS \"event?\",\n                   parent_event AS \"parent_event?\", depth AS \"depth!\"\n               FROM todo_rows($1) WHERE parent_id = $2 ORDER BY position, id",
   "describe": {
     "columns": [
       {
@@ -29,26 +29,26 @@
       },
       {
         "ordinal": 4,
-        "name": "place_id?",
-        "type_info": "Int8",
+        "name": "place_ids!",
+        "type_info": "Int8Array",
         "origin": "Expression"
       },
       {
         "ordinal": 5,
-        "name": "place?",
-        "type_info": "Text",
+        "name": "places!",
+        "type_info": "TextArray",
         "origin": "Expression"
       },
       {
         "ordinal": 6,
-        "name": "kind_id?",
-        "type_info": "Int8",
+        "name": "kind_ids!",
+        "type_info": "Int8Array",
         "origin": "Expression"
       },
       {
         "ordinal": 7,
-        "name": "kind?",
-        "type_info": "Text",
+        "name": "kinds!",
+        "type_info": "TextArray",
         "origin": "Expression"
       },
       {
@@ -71,78 +71,84 @@
       },
       {
         "ordinal": 11,
-        "name": "effective_place_id?",
-        "type_info": "Int8",
+        "name": "effective_place_ids!",
+        "type_info": "Int8Array",
         "origin": "Expression"
       },
       {
         "ordinal": 12,
-        "name": "parent_place?",
-        "type_info": "Text",
+        "name": "effective_kinds!",
+        "type_info": "TextArray",
         "origin": "Expression"
       },
       {
         "ordinal": 13,
-        "name": "parent_kind?",
-        "type_info": "Text",
+        "name": "parent_places!",
+        "type_info": "TextArray",
         "origin": "Expression"
       },
       {
         "ordinal": 14,
+        "name": "parent_kinds!",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 15,
         "name": "repeat_every?",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "repeat_unit?",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
         "name": "repeat_from?",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 17,
+        "ordinal": 18,
         "name": "series_id?",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 18,
+        "ordinal": 19,
         "name": "stage!",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 19,
+        "ordinal": 20,
         "name": "done_on?",
         "type_info": "Date",
         "origin": "Expression"
       },
       {
-        "ordinal": 20,
+        "ordinal": 21,
         "name": "event_id?",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 21,
+        "ordinal": 22,
         "name": "event?",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 22,
+        "ordinal": 23,
         "name": "parent_event?",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 23,
+        "ordinal": 24,
         "name": "depth!",
         "type_info": "Int4",
         "origin": "Expression"
@@ -178,8 +184,9 @@
       null,
       null,
       null,
+      null,
       null
     ]
   },
-  "hash": "b0cc431a184ac169dd5d68f2d13571a675a7c78d1a2cb0a17834cc5580cc5eef"
+  "hash": "2382dbed4913dad1b224168a7fd8bf2f96d5a1b2da08f2ee281bd3767a4dbc5b"
 }

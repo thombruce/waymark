@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, title, place_id, kind_id, position, event_id FROM todos\n             WHERE parent_id = $1 AND user_id = $2 ORDER BY position, id",
+  "query": "SELECT id, title, position, event_id FROM todos\n             WHERE parent_id = $1 AND user_id = $2 ORDER BY position, id",
   "describe": {
     "columns": [
       {
@@ -27,28 +27,6 @@
       },
       {
         "ordinal": 2,
-        "name": "place_id",
-        "type_info": "Int8",
-        "origin": {
-          "Table": {
-            "table": "todos",
-            "name": "place_id"
-          }
-        }
-      },
-      {
-        "ordinal": 3,
-        "name": "kind_id",
-        "type_info": "Int8",
-        "origin": {
-          "Table": {
-            "table": "todos",
-            "name": "kind_id"
-          }
-        }
-      },
-      {
-        "ordinal": 4,
         "name": "position",
         "type_info": "Int8",
         "origin": {
@@ -59,7 +37,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 3,
         "name": "event_id",
         "type_info": "Int8",
         "origin": {
@@ -79,11 +57,9 @@
     "nullable": [
       false,
       false,
-      true,
-      true,
       false,
       true
     ]
   },
-  "hash": "781b33a42e2b5810c06612d895983eb192187a7db632d04f29b116ecaa0e466b"
+  "hash": "031100d72862cfacb390392c9bf44dfe613715689db9cb6bfae544603cb82477"
 }

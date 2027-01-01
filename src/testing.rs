@@ -337,10 +337,8 @@ pub async fn stocked() -> Result<(Router, Pool), BoxError> {
     crate::todos::insert_subtask(&pool, crate::testing::ADA, 4, "Eggs").await?; // 7: any supermarket
     exec(
         &pool,
-        "UPDATE todos SET kind_id = 1 WHERE id IN (1, 7);
-         UPDATE todos SET place_id = 1 WHERE id IN (2, 3);
-         UPDATE todos SET place_id = 3 WHERE id = 4;
-         UPDATE todos SET kind_id = 2 WHERE id = 6;",
+        "INSERT INTO todo_kinds (user_id, todo_id, kind_id) VALUES (1, 1, 1), (1, 7, 1), (1, 6, 2);
+         INSERT INTO todo_places (user_id, todo_id, place_id) VALUES (1, 2, 1), (1, 3, 1), (1, 4, 3);",
     )
     .await?;
     Ok((app, pool))
