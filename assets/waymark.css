@@ -24,7 +24,7 @@ main > form {
   margin-bottom: var(--gutter-md);
 }
 
-/* A todo, on the list or a checklist (a place's, a tag's, a view's):
+/* A todo, on the list or a checklist (a place's):
    checkbox, title, then its details and actions, on one line; its
    sub-tasks, when it has them, wrap onto the lines below. Done, its title
    is <s> (Drizzle's: struck through, quiet). */
@@ -92,7 +92,7 @@ main > form {
    first keeps the checkbox, title and controls; the open sub-tasks follow
    (order 2). Indented to the title. */
 @media (width < 36rem) {
-  #todos li:has(> details, > [data-subcount], > [data-stage], > [data-place], > [data-event], > [data-due], > [data-repeat], > [data-tags])::before {
+  #todos li:has(> details, > [data-subcount], > [data-stage], > [data-place], > [data-event], > [data-due], > [data-repeat])::before {
     content: "";
     order: 1;
     flex-basis: 100%;
@@ -104,8 +104,7 @@ main > form {
   #todos li > [data-place],
   #todos li > [data-event],
   #todos li > [data-due],
-  #todos li > [data-repeat],
-  #todos li > [data-tags] {
+  #todos li > [data-repeat] {
     order: 1;
   }
 
@@ -115,9 +114,8 @@ main > form {
   #todos li > label + [data-event],
   #todos li > label + [data-due],
   #todos li > label + [data-repeat],
-  #todos li > label + [data-tags],
-  #todos li:not(:has(> [data-stage], > [data-place], > [data-event], > [data-due], > [data-repeat], > [data-tags])) > details > summary,
-  #todos li:not(:has(> [data-stage], > [data-place], > [data-event], > [data-due], > [data-repeat], > [data-tags])) > [data-subcount] {
+  #todos li:not(:has(> [data-stage], > [data-place], > [data-event], > [data-due], > [data-repeat])) > details > summary,
+  #todos li:not(:has(> [data-stage], > [data-place], > [data-event], > [data-due], > [data-repeat])) > [data-subcount] {
     margin-left: var(--gutter-lg);
   }
 
@@ -159,12 +157,11 @@ main > form {
   color: var(--color-link-hover);
 }
 
-/* Where it is, what for, how it repeats, its tags, when: each a <small>
+/* Where it is, what for, how it repeats, when: each a <small>
    (Drizzle's: small and quiet) beside the title, kept whole in the row. */
 #todos li > [data-place],
 #todos li > [data-event],
-#todos li > [data-repeat],
-#todos li > [data-tags] {
+#todos li > [data-repeat] {
   white-space: nowrap;
 }
 

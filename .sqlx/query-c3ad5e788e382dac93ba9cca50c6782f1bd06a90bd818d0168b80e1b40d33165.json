@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id AS \"id!\", title AS \"title!\", done AS \"done!\", due AS \"due?\",\n                   place_id AS \"place_id?\", place AS \"place?\", kind_id AS \"kind_id?\",\n                   kind AS \"kind?\", parent_id AS \"parent_id?\", parent AS \"parent?\",\n                   effective_due AS \"effective_due?\", effective_place_id AS \"effective_place_id?\",\n                   parent_place AS \"parent_place?\", parent_kind AS \"parent_kind?\",\n                   repeat_every AS \"repeat_every?\", repeat_unit AS \"repeat_unit?\",\n                   repeat_from AS \"repeat_from?\", series_id AS \"series_id?\", tags AS \"tags?\",\n                   stage AS \"stage!\", done_on AS \"done_on?\", event_id AS \"event_id?\", event AS \"event?\",\n                   parent_event AS \"parent_event?\", depth AS \"depth!\"\n               FROM todo_rows($1) WHERE EXISTS (SELECT 1 FROM todo_tags\n                     WHERE todo_id = ANY(todo_rows.lineage) AND tag_id = $2)\n         AND current\n         ORDER BY list_path",
+  "query": "SELECT id AS \"id!\", title AS \"title!\", done AS \"done!\", due AS \"due?\",\n                   place_id AS \"place_id?\", place AS \"place?\", kind_id AS \"kind_id?\",\n                   kind AS \"kind?\", parent_id AS \"parent_id?\", parent AS \"parent?\",\n                   effective_due AS \"effective_due?\", effective_place_id AS \"effective_place_id?\",\n                   parent_place AS \"parent_place?\", parent_kind AS \"parent_kind?\",\n                   repeat_every AS \"repeat_every?\", repeat_unit AS \"repeat_unit?\",\n                   repeat_from AS \"repeat_from?\", series_id AS \"series_id?\",\n                   stage AS \"stage!\", done_on AS \"done_on?\", event_id AS \"event_id?\", event AS \"event?\",\n                   parent_event AS \"parent_event?\", depth AS \"depth!\"\n               FROM todo_rows($1) WHERE (effective_place_id = $2\n            OR effective_kind_id IN (SELECT kind_id FROM place_kinds WHERE place_id = $2))\n         AND current\n         ORDER BY list_path",
   "describe": {
     "columns": [
       {
@@ -113,42 +113,36 @@
       },
       {
         "ordinal": 18,
-        "name": "tags?",
-        "type_info": "Text",
-        "origin": "Expression"
-      },
-      {
-        "ordinal": 19,
         "name": "stage!",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 20,
+        "ordinal": 19,
         "name": "done_on?",
         "type_info": "Date",
         "origin": "Expression"
       },
       {
-        "ordinal": 21,
+        "ordinal": 20,
         "name": "event_id?",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 22,
+        "ordinal": 21,
         "name": "event?",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 23,
+        "ordinal": 22,
         "name": "parent_event?",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 24,
+        "ordinal": 23,
         "name": "depth!",
         "type_info": "Int4",
         "origin": "Expression"
@@ -184,9 +178,8 @@
       null,
       null,
       null,
-      null,
       null
     ]
   },
-  "hash": "33771435c34b3a9fbbf4ceeb33b7d3198c5eceb40cd03ed56134e6ae75e1117a"
+  "hash": "c3ad5e788e382dac93ba9cca50c6782f1bd06a90bd818d0168b80e1b40d33165"
 }

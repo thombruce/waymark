@@ -200,15 +200,6 @@ pub(super) fn item(
             @if let Some(rule) = todo.repeat() {
                 small id=(format!("repeat-{}", todo.id)) data-repeat { "↻ " (rule.label()) }
             }
-            @let tags = todo.tags();
-            @if !tags.is_empty() {
-                small data-tags {
-                    @for (n, tag) in tags.iter().enumerate() {
-                        @if n > 0 { " " }
-                        a href=(format!("/tags/{tag}")) { "+" (tag) }
-                    }
-                }
-            }
             a href=(format!("/todos/{}/edit", todo.id))
                 aria-label=(format!("Edit: {}", todo.title)) {
                 (icon(content, "pencil"))

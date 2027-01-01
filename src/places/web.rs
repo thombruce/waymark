@@ -289,7 +289,7 @@ pub async fn tick(
     match todos::at_place(&pool, owner, id).await {
         Ok(todos) => {
             let tick = format!("/places/{id}/tick");
-            Html(checklist::contents(&content, &tick, &todos, None).into_string()).into_response()
+            Html(checklist::contents(&content, &tick, &todos).into_string()).into_response()
         }
         Err(err) => checklist::failed(&hx, &content, &err),
     }

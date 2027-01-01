@@ -127,39 +127,15 @@ CREATE TABLE public.places (
 
 
 --
--- Name: tags; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.tags (
-    id bigint NOT NULL,
-    name public.citext NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    user_id bigint NOT NULL
-);
-
-
---
--- Name: todo_tags; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.todo_tags (
-    todo_id bigint NOT NULL,
-    tag_id bigint NOT NULL,
-    user_id bigint NOT NULL
-);
-
-
---
 -- Name: todo_rows(bigint); Type: FUNCTION; Schema: public; Owner: -
 --
 
-CREATE FUNCTION public.todo_rows(owner bigint) RETURNS TABLE(id bigint, title text, done boolean, done_on date, due date, "position" bigint, place_id bigint, place text, kind_id bigint, kind text, parent_id bigint, parent text, effective_due date, effective_place_id bigint, effective_kind_id bigint, parent_place text, parent_kind text, repeat_every bigint, repeat_unit text, repeat_from text, series_id bigint, tags text, under_history boolean, current boolean, list_path bigint[], user_id bigint, stage text, event_id bigint, effective_event_id bigint, event text, parent_event text, depth integer, lineage bigint[])
+CREATE FUNCTION public.todo_rows(owner bigint) RETURNS TABLE(id bigint, title text, done boolean, done_on date, due date, "position" bigint, place_id bigint, place text, kind_id bigint, kind text, parent_id bigint, parent text, effective_due date, effective_place_id bigint, effective_kind_id bigint, parent_place text, parent_kind text, repeat_every bigint, repeat_unit text, repeat_from text, series_id bigint, under_history boolean, current boolean, list_path bigint[], user_id bigint, stage text, event_id bigint, effective_event_id bigint, event text, parent_event text, depth integer)
     LANGUAGE sql STABLE
     BEGIN ATOMIC
- WITH RECURSIVE tree(id, depth, lineage, list_path, due, place_id, kind_id, event_id, history, under_history) AS (
+ WITH RECURSIVE tree(id, depth, list_path, due, place_id, kind_id, event_id, history, under_history) AS (
           SELECT t_1.id,
              0 AS "?column?",
-             ARRAY[t_1.id] AS "array",
              ARRAY[t_1."position", t_1.id] AS "array",
              t_1.due,
              t_1.place_id,
@@ -172,7 +148,6 @@ CREATE FUNCTION public.todo_rows(owner bigint) RETURNS TABLE(id bigint, title te
          UNION ALL
           SELECT c.id,
              (tr_1.depth + 1),
-             (tr_1.lineage || c.id),
              (tr_1.list_path || ARRAY[c."position", c.id]),
              COALESCE(c.due, tr_1.due) AS "coalesce",
                  CASE
@@ -211,10 +186,6 @@ CREATE FUNCTION public.todo_rows(owner bigint) RETURNS TABLE(id bigint, title te
      t.repeat_unit,
      t.repeat_from,
      t.series_id,
-     ( SELECT string_agg((g.name)::text, ' '::text ORDER BY tt.tag_id) AS string_agg
-            FROM (public.todo_tags tt
-              JOIN public.tags g ON ((g.id = tt.tag_id)))
-           WHERE (tt.todo_id = t.id)) AS string_agg,
      tr.under_history,
      ((NOT tr.history) AND (NOT tr.under_history)),
      tr.list_path,
@@ -224,8 +195,7 @@ CREATE FUNCTION public.todo_rows(owner bigint) RETURNS TABLE(id bigint, title te
      tr.event_id,
      e.title,
      pe.title,
-     tr.depth,
-     tr.lineage
+     tr.depth
     FROM (((((((((tree tr
       JOIN public.todos t ON ((t.id = tr.id)))
       LEFT JOIN public.places p ON (((p.id = t.place_id) AND (p.user_id = t.user_id))))
@@ -331,20 +301,6 @@ ALTER TABLE public.ssh_keys ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
 
 
 --
--- Name: tags_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-ALTER TABLE public.tags ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
-    SEQUENCE NAME public.tags_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1
-);
-
-
---
 -- Name: todos_id_seq; Type: SEQUENCE; Schema: public; Owner: -
 --
 
@@ -376,47 +332,6 @@ CREATE TABLE public.users (
 
 ALTER TABLE public.users ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
     SEQUENCE NAME public.users_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1
-);
-
-
---
--- Name: view_tags; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.view_tags (
-    view_id bigint NOT NULL,
-    tag_id bigint NOT NULL,
-    user_id bigint NOT NULL
-);
-
-
---
--- Name: views; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.views (
-    id bigint NOT NULL,
-    name public.citext NOT NULL,
-    due text DEFAULT 'any'::text NOT NULL,
-    done text DEFAULT 'sink'::text NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    user_id bigint NOT NULL,
-    CONSTRAINT views_done_check CHECK ((done = ANY (ARRAY['sink'::text, 'hide'::text]))),
-    CONSTRAINT views_due_check CHECK ((due = ANY (ARRAY['any'::text, 'soon'::text, 'week'::text, 'undated'::text])))
-);
-
-
---
--- Name: views_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-ALTER TABLE public.views ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
-    SEQUENCE NAME public.views_id_seq
     START WITH 1
     INCREMENT BY 1
     NO MINVALUE
@@ -506,30 +421,6 @@ ALTER TABLE ONLY public.ssh_keys
 
 
 --
--- Name: tags tags_owned; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.tags
-    ADD CONSTRAINT tags_owned UNIQUE (id, user_id);
-
-
---
--- Name: tags tags_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.tags
-    ADD CONSTRAINT tags_pkey PRIMARY KEY (id);
-
-
---
--- Name: todo_tags todo_tags_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.todo_tags
-    ADD CONSTRAINT todo_tags_pkey PRIMARY KEY (todo_id, tag_id);
-
-
---
 -- Name: todos todos_owned; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -551,30 +442,6 @@ ALTER TABLE ONLY public.todos
 
 ALTER TABLE ONLY public.users
     ADD CONSTRAINT users_pkey PRIMARY KEY (id);
-
-
---
--- Name: view_tags view_tags_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.view_tags
-    ADD CONSTRAINT view_tags_pkey PRIMARY KEY (view_id, tag_id);
-
-
---
--- Name: views views_owned; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.views
-    ADD CONSTRAINT views_owned UNIQUE (id, user_id);
-
-
---
--- Name: views views_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.views
-    ADD CONSTRAINT views_pkey PRIMARY KEY (id);
 
 
 --
@@ -620,20 +487,6 @@ CREATE INDEX ssh_keys_user ON public.ssh_keys USING btree (user_id);
 
 
 --
--- Name: tags_name; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX tags_name ON public.tags USING btree (user_id, name);
-
-
---
--- Name: todo_tags_tag; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX todo_tags_tag ON public.todo_tags USING btree (tag_id);
-
-
---
 -- Name: todos_event; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -666,13 +519,6 @@ CREATE INDEX todos_user ON public.todos USING btree (user_id);
 --
 
 CREATE UNIQUE INDEX users_username ON public.users USING btree (username);
-
-
---
--- Name: views_name; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX views_name ON public.views USING btree (user_id, name);
 
 
 --
@@ -732,30 +578,6 @@ ALTER TABLE ONLY public.ssh_keys
 
 
 --
--- Name: tags tags_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.tags
-    ADD CONSTRAINT tags_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
-
-
---
--- Name: todo_tags todo_tags_tag_id_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.todo_tags
-    ADD CONSTRAINT todo_tags_tag_id_user_id_fkey FOREIGN KEY (tag_id, user_id) REFERENCES public.tags(id, user_id) ON DELETE CASCADE;
-
-
---
--- Name: todo_tags todo_tags_todo_id_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.todo_tags
-    ADD CONSTRAINT todo_tags_todo_id_user_id_fkey FOREIGN KEY (todo_id, user_id) REFERENCES public.todos(id, user_id) ON DELETE CASCADE;
-
-
---
 -- Name: todos todos_event_id_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -793,30 +615,6 @@ ALTER TABLE ONLY public.todos
 
 ALTER TABLE ONLY public.todos
     ADD CONSTRAINT todos_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
-
-
---
--- Name: view_tags view_tags_tag_id_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.view_tags
-    ADD CONSTRAINT view_tags_tag_id_user_id_fkey FOREIGN KEY (tag_id, user_id) REFERENCES public.tags(id, user_id) ON DELETE CASCADE;
-
-
---
--- Name: view_tags view_tags_view_id_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.view_tags
-    ADD CONSTRAINT view_tags_view_id_user_id_fkey FOREIGN KEY (view_id, user_id) REFERENCES public.views(id, user_id) ON DELETE CASCADE;
-
-
---
--- Name: views views_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.views
-    ADD CONSTRAINT views_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 
 --

@@ -29,9 +29,7 @@ mod events;
 mod map;
 mod pages;
 mod places;
-mod tags;
 mod todos;
-mod views;
 
 static CONTENT: Dir = include_dir!("$CARGO_MANIFEST_DIR/content");
 // Served under /assets/: the stylesheet, the icon sprite, the drag-to-reorder
@@ -64,9 +62,7 @@ fn site(
     let site = events::mount(site);
     let site = places::mount(site);
     let site = map::mount(site);
-    let site = views::mount(site);
     let site = board::mount(site);
-    let site = tags::mount(site);
     // Over SSH, signed in by a linked key: the list, the calendar and the
     // map as screens (anonymous, content pages only).
     let site = if link_keys {

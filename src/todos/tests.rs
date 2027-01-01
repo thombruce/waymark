@@ -56,6 +56,15 @@ async fn adding_redirects_or_answers_with_the_list() -> TestResult {
     assert!(body.contains("autofocus"), "ready for the next: {body}");
 
     assert_eq!(titles(&app).await?, ["Milk", "Paint ceiling"]);
+
+    // A `+word` is part of the title (no tags).
+    app.clone()
+        .oneshot(post("/todos", "title=Bread+%2Bshop", false)?)
+        .await?;
+    assert_eq!(
+        titles(&app).await?,
+        ["Milk", "Paint ceiling", "Bread +shop"]
+    );
     Ok(())
 }
 
@@ -1283,7 +1292,6 @@ async fn a_missing_place_is_a_foreign_key_violation() -> crate::testing::TestRes
         None,
         super::Where::Place(99),
         None,
-        &[],
         None,
     )
     .await
@@ -1333,11 +1341,10 @@ async fn one_accounts_writes_dont_wait_on_anothers() -> TestResult {
 }
 
 // Writes at once go one at a time (the write lock): adds take distinct
-// positions, tags in either order don't deadlock, and moves from either
-// side of a todo keep positions distinct...
+// positions, and moves from either side of a todo keep positions distinct...
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn writes_at_once_go_one_at_a_time() -> TestResult {
-    use crate::todos::{Direction, insert, insert_subtask, insert_tagged, swap_with_neighbour};
+    use crate::todos::{Direction, insert, insert_subtask, swap_with_neighbour};
     let pool = crate::testing::database().await?;
     let mut adds = tokio::task::JoinSet::new();
     for n in 0..20 {
@@ -1352,19 +1359,6 @@ async fn writes_at_once_go_one_at_a_time() -> TestResult {
     let positions =
         crate::testing::count(&pool, "SELECT COUNT(DISTINCT position) FROM todos").await?;
     assert_eq!(positions, 20);
-
-    let (forwards, backwards) = (
-        ["a".to_owned(), "b".to_owned()],
-        ["b".to_owned(), "a".to_owned()],
-    );
-    for _ in 0..30 {
-        let (ab, ba) = tokio::join!(
-            insert_tagged(&pool, crate::testing::ADA, "AB", None, &forwards),
-            insert_tagged(&pool, crate::testing::ADA, "BA", None, &backwards),
-        );
-        ab?;
-        ba?;
-    }
 
     // Three sub-tasks: the top one down and the bottom one up at once both
     // swap with the middle one, which, from stale positions, ties two.
@@ -1483,9 +1477,9 @@ async fn writes_at_once_go_one_at_a_time_through_rolls_and_deletes() -> TestResu
     Ok(())
 }
 
-// Four levels, inserted directly (past adding's cap): a repeating, tagged
-// top todo with a date, place and event; Mid; Low with its own date;
-// Lower; then Next, a top-level todo; a view of the tag.
+// Four levels, inserted directly (past adding's cap): a repeating top todo
+// with a date, place and event; Mid; Low with its own date; Lower; then
+// Next, a top-level todo.
 async fn nested() -> Result<crate::db::Pool, BoxError> {
     let pool = crate::testing::database().await?;
     let today = crate::dates::today();
@@ -1494,7 +1488,6 @@ async fn nested() -> Result<crate::db::Pool, BoxError> {
         &format!(
             "INSERT INTO places (user_id, name) VALUES (1, 'Tesco');
              INSERT INTO events (user_id, title, starts) VALUES (1, 'Trip', '{today}');
-             INSERT INTO tags (user_id, name) VALUES (1, 'shop');
              INSERT INTO todos (user_id, title, position, due, place_id, event_id,
                                 repeat_every, repeat_unit, repeat_from)
                  VALUES (1, 'Top', 1, '{today}', 1, 1, 1, 'week', 'due');
@@ -1502,10 +1495,7 @@ async fn nested() -> Result<crate::db::Pool, BoxError> {
              INSERT INTO todos (user_id, title, position, parent_id, due)
                  VALUES (1, 'Low', 4, 2, '2099-01-01');
              INSERT INTO todos (user_id, title, position, parent_id) VALUES (1, 'Lower', 5, 3);
-             INSERT INTO todos (user_id, title, position) VALUES (1, 'Next', 2);
-             INSERT INTO todo_tags (user_id, todo_id, tag_id) VALUES (1, 1, 1);
-             INSERT INTO views (user_id, name) VALUES (1, 'Shop');
-             INSERT INTO view_tags (user_id, view_id, tag_id) VALUES (1, 1, 1);"
+             INSERT INTO todos (user_id, title, position) VALUES (1, 'Next', 2);"
         ),
     )
     .await?;
@@ -1513,14 +1503,12 @@ async fn nested() -> Result<crate::db::Pool, BoxError> {
 }
 
 // Sub-tasks at any depth (the schema's; adding stops at `MAX_DEPTH`): each
-// takes its date, place and event from its nearest ancestor with one and
-// its tags from every ancestor (a tag's page, a view); lists go depth
-// first.
+// takes its date, place and event from its nearest ancestor with one (so
+// all are on its place's page); lists go depth first.
 #[tokio::test]
 async fn sub_tasks_nest_to_any_depth() -> TestResult {
     let pool = nested().await?;
     let ada = crate::testing::ADA;
-    let today = crate::dates::today();
     let lower = super::find(&pool, ada, 4).await?.ok_or("Lower")?;
     assert_eq!(
         lower.effective_due,
@@ -1537,18 +1525,12 @@ async fn sub_tasks_nest_to_any_depth() -> TestResult {
     assert_eq!(lower.parent.as_deref(), Some("Low"));
     let titles = |todos: Vec<super::Todo>| todos.into_iter().map(|t| t.title).collect::<Vec<_>>();
     assert_eq!(
-        titles(super::tagged(&pool, ada, 1).await?),
+        titles(super::at_place(&pool, ada, 1).await?),
         ["Top", "Mid", "Low", "Lower"]
     );
     assert_eq!(
         titles(super::todos(&pool, ada).await?),
         ["Top", "Mid", "Low", "Lower", "Next"]
-    );
-    let viewed = super::in_view(&pool, ada, 1, "any", "sink", today, today).await?;
-    assert_eq!(
-        titles(viewed),
-        ["Top", "Mid", "Low", "Lower"],
-        "a view's tags reach every level"
     );
     // Adding stops at the cap: under Lower (a fifth level), not under that.
     let lowest = super::insert_subtask(&pool, ada, 4, "Lowest")
@@ -1588,14 +1570,14 @@ async fn a_repeating_todos_whole_subtree_comes_again() -> TestResult {
         &pool,
         &format!(
             "SELECT COUNT(*) FROM todo_rows(1)
-             WHERE lineage[1] = {copy} AND NOT done AND current"
+             WHERE list_path[2] = {copy} AND NOT done AND current"
         ),
     )
     .await?;
     assert_eq!(copied, 5, "the copy and its whole subtree");
     let history = count(
         &pool,
-        "SELECT COUNT(*) FROM todo_rows(1) WHERE lineage[1] = 1 AND NOT current",
+        "SELECT COUNT(*) FROM todo_rows(1) WHERE list_path[2] = 1 AND NOT current",
     )
     .await?;
     assert_eq!(history, 5, "history takes its subtree with it");
@@ -1604,7 +1586,7 @@ async fn a_repeating_todos_whole_subtree_comes_again() -> TestResult {
         &pool,
         &format!(
             "SELECT COUNT(*) FROM todo_rows(1) c JOIN todo_rows(1) p ON p.id = c.parent_id
-             WHERE c.lineage[1] = {copy} AND c.depth = p.depth + 1
+             WHERE c.list_path[2] = {copy} AND c.depth = p.depth + 1
                AND (c.title, p.title) IN (('Mid', 'Top'), ('Low', 'Mid'), ('Lower', 'Low'), ('Bread', 'Top'))"
         ),
     )
@@ -1627,7 +1609,7 @@ async fn a_repeating_todos_whole_subtree_comes_again() -> TestResult {
     Ok(())
 }
 
-// A checklist (a tag's page) nests every level under its parent; the
+// A checklist (a place's page) nests every level under its parent; the
 // deepest level's edit page says it can't have sub-tasks, and lists none.
 #[tokio::test]
 async fn checklists_nest_every_level() -> TestResult {
@@ -1636,7 +1618,7 @@ async fn checklists_nest_every_level() -> TestResult {
         .await?
         .ok_or("Lowest")?;
     let app = app_on(pool).await?;
-    let page = body_string(app.clone().oneshot(get("/tags/shop")?).await?).await?;
+    let page = body_string(app.clone().oneshot(get("/places/1")?).await?).await?;
     let here = page
         .split(r#"<section id="here""#)
         .nth(1)
@@ -1689,7 +1671,7 @@ async fn deep_sub_tasks_on_the_list_and_checklists() -> TestResult {
         "{item}"
     );
 
-    let page = body_string(app.clone().oneshot(get("/tags/shop")?).await?).await?;
+    let page = body_string(app.clone().oneshot(get("/places/1")?).await?).await?;
     let (later, lowest_at) = (
         page.find(">Later</label>"),
         page.find("><s>Lowest</s></label>"),
@@ -1699,7 +1681,8 @@ async fn deep_sub_tasks_on_the_list_and_checklists() -> TestResult {
         "open before done, five levels down: {page}"
     );
 
-    for title in ["Flour", "%2Bonly"] {
+    // A title it would refuse too: the depth is checked first.
+    for title in ["Flour", ""] {
         let res = app
             .clone()
             .oneshot(post(

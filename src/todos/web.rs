@@ -13,10 +13,10 @@ use serde::Deserialize;
 use sherwood::{Htmx, Retarget, SiteContent, page};
 
 use super::html::{Focus, item, list, suggestions_list, tree};
-use super::model::{Direction, Draft, Open, Refusal, Todo, check};
+use super::model::{Direction, Draft, Open, Refusal, Todo, check, validate};
 use super::store::{
-    find, insert_subtask_tagged, insert_tagged, next_copy, remove, set_done, set_order,
-    suggestions, swap_with_neighbour, todos,
+    find, insert, insert_subtask, next_copy, remove, set_done, set_order, suggestions,
+    swap_with_neighbour, todos,
 };
 use crate::dates;
 
@@ -59,22 +59,7 @@ pub async fn add(
     content: SiteContent,
     Form(draft): Form<Draft>,
 ) -> Response {
-    // `+tag` words are its tags; the rest is the title.
-    let checked = crate::tags::title_and_tags(&draft.title)
-        .map_err(|message| Refusal {
-            field: "title",
-            message,
-        })
-        .and_then(|(title, tags)| {
-            let stripped = Draft {
-                title,
-                due: draft.due.clone(),
-                ..Draft::default()
-            };
-            let (title, due) = check(&stripped)?;
-            Ok((title, due, tags))
-        });
-    let (title, due, tags) = match checked {
+    let (title, due) = match check(&draft) {
         Ok(checked) => checked,
         Err(refusal) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
@@ -95,7 +80,7 @@ pub async fn add(
             };
         }
     };
-    if let Err(err) = insert_tagged(&pool, owner, &title, due, &tags).await {
+    if let Err(err) = insert(&pool, owner, &title, due).await {
         return unavailable(&hx, &content, "adding a todo", &err);
     }
     if hx.fragment() {
@@ -386,7 +371,7 @@ pub async fn add_subtask(
     if matches!(find(&pool, owner, id).await, Ok(Some(ref todo)) if !todo.takes_subtasks()) {
         return nothing_to_add(&pool, owner, &hx, &content, &draft.back, id).await;
     }
-    let (title, tags) = match crate::tags::title_and_tags(&draft.title) {
+    let title = match validate(&draft.title) {
         Ok(checked) => checked,
         Err(message) if hx.fragment() => {
             let open = Open::Refused {
@@ -419,7 +404,7 @@ pub async fn add_subtask(
             return list_page(&pool, owner, &content, status, &empty, None, false, open).await;
         }
     };
-    match insert_subtask_tagged(&pool, owner, id, &title, &tags).await {
+    match insert_subtask(&pool, owner, id, &title).await {
         Err(err) => unavailable(&hx, &content, "adding a sub-task", &err),
         Ok(None) => nothing_to_add(&pool, owner, &hx, &content, &draft.back, id).await,
         Ok(Some(_)) if hx.fragment() => {

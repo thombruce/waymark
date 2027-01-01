@@ -5,9 +5,9 @@
 -- parent's columns are the parent's effective ones (what "Same as" means).
 -- History, a repeating todo's done copy, takes its whole subtree with it
 -- (`under_history`: any ancestor is history). `depth` is 0 at the top;
--- `lineage` is the ids from the top down to itself (so a tag on any
--- ancestor is a todo's too); `list_path` orders a list depth first, each
--- todo after its parent, siblings by position. `todo_rows.owner`, so a
+-- `list_path` orders a list depth first, each todo after its parent,
+-- siblings by position (positions and ids from the top down, so
+-- `list_path[2]` is its tree's top todo). `todo_rows.owner`, so a
 -- `todos` column of that name could never take its place. Each join also
 -- matches `user_id` (the foreign keys make that so anyway): it lets the
 -- account's filter reach the joined tables, so a list doesn't scan every
@@ -17,20 +17,20 @@ CREATE FUNCTION todo_rows(owner BIGINT) RETURNS TABLE (
     place_id BIGINT, place TEXT, kind_id BIGINT, kind TEXT, parent_id BIGINT, parent TEXT,
     effective_due DATE, effective_place_id BIGINT, effective_kind_id BIGINT,
     parent_place TEXT, parent_kind TEXT,
-    repeat_every BIGINT, repeat_unit TEXT, repeat_from TEXT, series_id BIGINT, tags TEXT,
+    repeat_every BIGINT, repeat_unit TEXT, repeat_from TEXT, series_id BIGINT,
     under_history BOOLEAN, current BOOLEAN, list_path BIGINT[], user_id BIGINT, stage TEXT,
     event_id BIGINT, effective_event_id BIGINT, event TEXT, parent_event TEXT,
-    depth INTEGER, lineage BIGINT[]
+    depth INTEGER
 )
 LANGUAGE sql STABLE
 BEGIN ATOMIC
-    WITH RECURSIVE tree (id, depth, lineage, list_path, due, place_id, kind_id, event_id,
+    WITH RECURSIVE tree (id, depth, list_path, due, place_id, kind_id, event_id,
                          history, under_history) AS (
-        SELECT t.id, 0, ARRAY[t.id], ARRAY[t."position", t.id],
+        SELECT t.id, 0, ARRAY[t."position", t.id],
             t.due, t.place_id, t.kind_id, t.event_id, is_history(t), false
         FROM todos t WHERE t.user_id = todo_rows.owner AND t.parent_id IS NULL
         UNION ALL
-        SELECT c.id, tr.depth + 1, tr.lineage || c.id, tr.list_path || ARRAY[c."position", c.id],
+        SELECT c.id, tr.depth + 1, tr.list_path || ARRAY[c."position", c.id],
             COALESCE(c.due, tr.due),
             CASE WHEN c.place_id IS NULL AND c.kind_id IS NULL THEN tr.place_id ELSE c.place_id END,
             CASE WHEN c.place_id IS NULL AND c.kind_id IS NULL THEN tr.kind_id ELSE c.kind_id END,
@@ -44,11 +44,9 @@ BEGIN ATOMIC
         tr.due, tr.place_id, tr.kind_id,
         pp.name::text, pk.name::text,
         t.repeat_every, t.repeat_unit, t.repeat_from, t.series_id,
-        (SELECT string_agg(g.name::text, ' ' ORDER BY tt.tag_id) FROM todo_tags tt JOIN tags g ON g.id = tt.tag_id
-         WHERE tt.todo_id = t.id),
         tr.under_history, NOT tr.history AND NOT tr.under_history, tr.list_path, t.user_id, t.stage,
         t.event_id, tr.event_id, e.title, pe.title,
-        tr.depth, tr.lineage
+        tr.depth
     FROM tree tr
         JOIN todos t ON t.id = tr.id
         LEFT JOIN places p ON p.id = t.place_id AND p.user_id = t.user_id

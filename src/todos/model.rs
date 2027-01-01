@@ -43,9 +43,6 @@ pub struct Todo {
     pub repeat_unit: Option<String>,
     pub repeat_from: Option<String>,
     pub series_id: Option<i64>,
-    // Its own tags, space-separated (`Todo::tags`). (A sub-task has its
-    // todo's too, which the tag queries count.)
-    pub tags: Option<String>,
     // Its stage before done, "todo" or "doing" (the board's columns), kept
     // while it's done, to go back to; and the day it was ticked.
     pub stage: String,
@@ -76,18 +73,6 @@ impl Todo {
     // In progress: open, at the board's "doing" stage.
     pub fn in_progress(&self) -> bool {
         !self.done && self.stage == "doing"
-    }
-
-    // Its own tags, by name.
-    pub fn tags(&self) -> Vec<&str> {
-        let mut tags: Vec<&str> = self
-            .tags
-            .as_deref()
-            .unwrap_or("")
-            .split_whitespace()
-            .collect();
-        tags.sort_by_key(|tag| tag.to_lowercase());
-        tags
     }
 
     // Its rule, if it repeats.
@@ -147,8 +132,6 @@ pub struct Draft {
     pub repeat_from: String,
     pub repeat_every: String,
     pub repeat_unit: String,
-    // The edit page's tags, "ski-trip budget".
-    pub tags: String,
     // The edit page's event, an event's id or empty for none.
     pub event: String,
 }
