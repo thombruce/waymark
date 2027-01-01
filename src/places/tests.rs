@@ -771,7 +771,7 @@ async fn a_todo_can_be_at_places_and_kinds_at_once() -> TestResult {
         .clone()
         .oneshot(post(
             "/todos/1/edit",
-            "title=Bread&due=&places=3&places=3&kinds=2&repeat_from=done&repeat_every=1&repeat_unit=week",
+            "title=Bread&due=&places=3&places=3&kinds=2&kinds=2&repeat_from=done&repeat_every=1&repeat_unit=week",
             false,
         )?)
         .await?;
@@ -878,7 +878,16 @@ async fn why_its_here_names_only_this_places_kinds() -> TestResult {
         coop.contains("data-via>any bakery or any supermarket</small>"),
         "{coop}"
     );
+    // And on the map, web and SSH: Milk at Co-op as both.
     let map = body_string(app.clone().oneshot(get("/map")?).await?).await?;
+    assert!(
+        map.contains("data-via>any bakery or any supermarket</small>"),
+        "{map}"
+    );
+    let ssh = crate::map::ssh::text(crate::testing::ssh(&pool, Some("ada")).await?).await?;
+    let ssh: Vec<String> = ssh.lines.iter().map(ToString::to_string).collect();
+    let ssh = ssh.join("\n");
+    assert!(ssh.contains("· any bakery or any supermarket"), "{ssh}");
     let cake = map.split(">Cake</a>").nth(1).unwrap_or_default();
     assert!(
         !cake

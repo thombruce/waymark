@@ -210,7 +210,7 @@ pub async fn save(
         Ok(false) => gone(&content),
         // The place, kind or event was deleted after the check above: the
         // foreign key refuses it, so say so as for any not in the lists (now
-        // read again: the event's gone from it, or else the place).
+        // read again: the event's gone from it, or else a place or kind).
         Err(err) if err.is_foreign_key_violation() => match read(&pool, owner, id).await {
             Ok(Some(loaded)) => {
                 let refusal = pick_event(&draft.event, &loaded).err().unwrap_or(Refusal {

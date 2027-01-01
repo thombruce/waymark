@@ -3,13 +3,14 @@
 // `todo_rows(user_id)` (the migration), a function walking the account's
 // trees, which reads a todo's places, kinds and parent and says what's
 // shared: its effective date, event and "where" (the nearest ancestor's
-// with one; a where is the whole set of places and kinds), whether it's history (`is_history`, one definition, its
-// own or an ancestor's) or `current`, and its `list_path`.
+// with one; a where is the whole set of places and kinds), whether it's
+// history (`is_history`, one definition, its own or an ancestor's) or
+// `current`, and its `list_path`.
 // `select_todos!` reads `Todo`s from it.
 //
 // Every function takes the account (`Owner`) and touches only its todos:
 // each query filters by `user_id`, and the foreign keys keep a todo's
-// place, kind and parent its own account's.
+// places, kinds and parent its own account's.
 use std::collections::HashSet;
 
 use sqlx::PgConnection;
@@ -158,8 +159,9 @@ pub async fn find(pool: &Pool, owner: Owner, id: i64) -> Result<Option<Todo>, Er
 }
 
 // A todo's title, due date, places and kinds, rule and event; false if
-// it's gone. Its "where" replaces the one it had (an id given twice, once). A place, kind or event
-// of another account's is a foreign key violation, as a gone one is.
+// it's gone. Its "where" replaces the one it had (an id given twice,
+// once). A place, kind or event of another account's is a foreign key
+// violation, as a gone one is.
 #[allow(clippy::too_many_arguments)]
 pub async fn update(
     pool: &Pool,
