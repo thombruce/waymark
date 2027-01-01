@@ -66,7 +66,7 @@ mod tests {
         crate::todos::insert(&pool, crate::testing::ADA, "Lost", None).await?;
         crate::testing::exec(
             &pool,
-            "UPDATE todos SET place_id = CASE id WHEN 3 THEN 2 ELSE 1 END",
+            "INSERT INTO todo_places (user_id, todo_id, place_id) VALUES (1, 1, 1), (1, 2, 1), (1, 3, 2)",
         )
         .await?;
         crate::testing::exec(&pool, "UPDATE todos SET done = true WHERE id = 2").await?;

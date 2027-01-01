@@ -76,16 +76,12 @@ pub async fn refused_subtask(
 
 // The form as the todo is saved.
 fn saved_draft(todo: &Todo) -> Draft {
-    let at = match (todo.place_id, todo.kind_id) {
-        (Some(place), _) => format!("place:{place}"),
-        (None, Some(kind)) => format!("kind:{kind}"),
-        (None, None) => String::new(),
-    };
     let repeat = todo.repeat();
     Draft {
         title: todo.title.clone(),
         due: todo.due.map(|due| due.to_string()).unwrap_or_default(),
-        place: at,
+        places: todo.place_ids.clone(),
+        kinds: todo.kind_ids.clone(),
         repeat_from: repeat
             .map(|r| r.from.column().to_owned())
             .unwrap_or_default(),
@@ -112,24 +108,27 @@ fn pick_event(value: &str, loaded: &Loaded) -> Result<Option<i64>, Refusal> {
     }
 }
 
-// The picker's value: `place:3`, `kind:2`, or empty for neither; one that
-// isn't in the lists is refused.
-fn pick(value: &str, loaded: &Loaded) -> Result<Where, Refusal> {
-    let refused = Refusal {
-        field: "place",
-        message: "Pick a place from the list.",
-    };
-    let value = value.trim();
-    if value.is_empty() {
-        return Ok(Where::Nowhere);
+// The ticked places and kinds (none: nowhere, or a sub-task's parent's);
+// one that isn't in the lists is refused.
+fn pick(draft: &Draft, loaded: &Loaded) -> Result<Where, Refusal> {
+    let known = draft
+        .places
+        .iter()
+        .all(|id| loaded.places.iter().any(|p| p.id == *id))
+        && draft
+            .kinds
+            .iter()
+            .all(|id| loaded.kinds.iter().any(|k| k.id == *id));
+    if !known {
+        return Err(Refusal {
+            field: "place",
+            message: "Pick places from the list.",
+        });
     }
-    let (tag, id) = value.split_once(':').ok_or(refused)?;
-    let id: i64 = id.parse().map_err(|_| refused)?;
-    match tag {
-        "place" if loaded.places.iter().any(|place| place.id == id) => Ok(Where::Place(id)),
-        "kind" if loaded.kinds.iter().any(|kind| kind.id == id) => Ok(Where::Kind(id)),
-        _ => Err(refused),
-    }
+    Ok(Where {
+        places: draft.places.clone(),
+        kinds: draft.kinds.clone(),
+    })
 }
 
 // The repeat rule as drafted: none, or a whole rule; "every" counts from a
@@ -178,14 +177,15 @@ pub async fn save(
     owner: Owner,
     content: SiteContent,
     Path(id): Path<i64>,
-    Form(draft): Form<Draft>,
+    Form(pairs): Form<Vec<(String, String)>>,
 ) -> Response {
+    let draft = Draft::from_pairs(pairs);
     let loaded = match read(&pool, owner, id).await {
         Ok(Some(loaded)) => loaded,
         Ok(None) => return gone(&content),
         Err(err) => return SECTION.unavailable(&content, &err),
     };
-    let at = pick(&draft.place, &loaded);
+    let at = pick(&draft, &loaded);
     let event = pick_event(&draft.event, &loaded);
     let checked = todos::check(&draft).and_then(|(title, due)| {
         let repeat = repeat_rule(&draft, due, &loaded.todo)?;
@@ -376,8 +376,9 @@ fn edit_page(
     (status, Html(page(&title, &body, content))).into_response()
 }
 
-// The "Where" picker: no place (for a sub-task, "Same as" its parent's),
-// a place, or a kind of place (any place of it).
+// The "Where" picker: a box for each place and kind of place (any place
+// of it), as many ticked as it can be done at; none is nowhere (for a
+// sub-task, "Same as" its parent's).
 fn where_picker(
     todo: &Todo,
     places: &[Place],
@@ -385,44 +386,47 @@ fn where_picker(
     draft: &Draft,
     problem: Option<Refusal>,
 ) -> Markup {
-    let place_marks = Marks::of(problem, "place");
-    let parent = todo.parent.as_deref();
-    // A sub-task's "same as": its parent's place, kind, or neither.
-    let parent_at = todo
-        .parent_place
-        .clone()
-        .or_else(|| todo.parent_kind.as_ref().map(|kind| format!("any {kind}")))
-        .unwrap_or_else(|| "no place".to_owned());
-    let chosen = draft.place.trim();
+    let marks = Marks::of(problem, "place");
+    // A sub-task's "same as": its parent's places and kinds, or nowhere.
+    let same = todo.parent.as_deref().map(|parent| {
+        let at = todos::where_label(&todo.parent_places, &todo.parent_kinds)
+            .unwrap_or_else(|| "nowhere in particular".to_owned());
+        format!("None ticked: same as {parent} ({at}).")
+    });
+    // The first box takes the cursor and the error's marks, when refused.
+    let first = places
+        .first()
+        .map(|place| format!("at-place-{}", place.id))
+        .or_else(|| kinds.first().map(|kind| format!("at-kind-{}", kind.id)));
+    let is_first = |name: &str| first.as_deref() == Some(name);
     html! {
-            // A place, or a kind of place (any place of it), or neither.
-            label for="place" { "Where (optional)" }
-            select id="place" name="place"
-                autofocus[place_marks.focus]
-                aria-invalid=[place_marks.invalid] aria-describedby=[place_marks.described] {
-                option value="" {
-                    @match parent {
-                        Some(parent) => { "Same as " (parent) " (" (parent_at) ")" },
-                        None => "No place",
-                    }
-                }
-                @if !places.is_empty() {
-                    optgroup label="Places" {
-                        @for place in places {
-                            @let value = format!("place:{}", place.id);
-                            option value=(value) selected[chosen == value] { (place.name) }
-                        }
-                    }
-                }
-                @if !kinds.is_empty() {
-                    optgroup label="Kinds of place" {
-                        @for kind in kinds {
-                            @let value = format!("kind:{}", kind.id);
-                            option value=(value) selected[chosen == value] { "any " (kind.name) }
-                        }
-                    }
+        // Places, and kinds of place (any place of each): as many as it
+        // can be done at.
+        fieldset id="place" aria-describedby=[marks.described] {
+            legend { "Where (optional)" }
+            @if let Some(same) = &same { p { small { (same) } } }
+            @for place in places {
+                @let input = format!("at-place-{}", place.id);
+                div {
+                    input type="checkbox" id=(input) name="places" value=(place.id)
+                        checked[draft.places.contains(&place.id)]
+                        autofocus[marks.focus && is_first(&input)]
+                        aria-invalid=[marks.invalid.filter(|_| is_first(&input))];
+                    label for=(input) { (place.name) }
                 }
             }
+            @for kind in kinds {
+                @let input = format!("at-kind-{}", kind.id);
+                div {
+                    input type="checkbox" id=(input) name="kinds" value=(kind.id)
+                        checked[draft.kinds.contains(&kind.id)]
+                        autofocus[marks.focus && is_first(&input)]
+                        aria-invalid=[marks.invalid.filter(|_| is_first(&input))];
+                    label for=(input) { "any " (kind.name) }
+                }
+            }
+            @if places.is_empty() && kinds.is_empty() { p { "No places yet." } }
+        }
     }
 }
 

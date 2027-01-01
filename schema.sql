@@ -45,8 +45,6 @@ CREATE TABLE public.todos (
     done boolean DEFAULT false NOT NULL,
     "position" bigint NOT NULL,
     due date,
-    place_id bigint,
-    kind_id bigint,
     parent_id bigint,
     repeat_every bigint,
     repeat_unit text,
@@ -57,8 +55,7 @@ CREATE TABLE public.todos (
     user_id bigint NOT NULL,
     stage text DEFAULT 'todo'::text NOT NULL,
     event_id bigint,
-    CONSTRAINT todos_check CHECK (((kind_id IS NULL) OR (place_id IS NULL))),
-    CONSTRAINT todos_check1 CHECK ((((repeat_from IS NULL) = (repeat_every IS NULL)) AND ((repeat_from IS NULL) = (repeat_unit IS NULL)))),
+    CONSTRAINT todos_check CHECK ((((repeat_from IS NULL) = (repeat_every IS NULL)) AND ((repeat_from IS NULL) = (repeat_unit IS NULL)))),
     CONSTRAINT todos_repeat_every_check CHECK (((repeat_every >= 1) AND (repeat_every <= 999))),
     CONSTRAINT todos_repeat_from_check CHECK ((repeat_from = ANY (ARRAY['due'::text, 'done'::text]))),
     CONSTRAINT todos_repeat_unit_check CHECK ((repeat_unit = ANY (ARRAY['day'::text, 'week'::text, 'month'::text, 'year'::text]))),
@@ -127,42 +124,84 @@ CREATE TABLE public.places (
 
 
 --
+-- Name: todo_kinds; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.todo_kinds (
+    todo_id bigint NOT NULL,
+    kind_id bigint NOT NULL,
+    user_id bigint NOT NULL
+);
+
+
+--
+-- Name: todo_places; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.todo_places (
+    todo_id bigint NOT NULL,
+    place_id bigint NOT NULL,
+    user_id bigint NOT NULL
+);
+
+
+--
 -- Name: todo_rows(bigint); Type: FUNCTION; Schema: public; Owner: -
 --
 
-CREATE FUNCTION public.todo_rows(owner bigint) RETURNS TABLE(id bigint, title text, done boolean, done_on date, due date, "position" bigint, place_id bigint, place text, kind_id bigint, kind text, parent_id bigint, parent text, effective_due date, effective_place_id bigint, effective_kind_id bigint, parent_place text, parent_kind text, repeat_every bigint, repeat_unit text, repeat_from text, series_id bigint, under_history boolean, current boolean, list_path bigint[], user_id bigint, stage text, event_id bigint, effective_event_id bigint, event text, parent_event text, depth integer)
+CREATE FUNCTION public.todo_rows(owner bigint) RETURNS TABLE(id bigint, title text, done boolean, done_on date, due date, "position" bigint, place_ids bigint[], places text[], kind_ids bigint[], kinds text[], parent_id bigint, parent text, effective_due date, effective_place_ids bigint[], effective_kind_ids bigint[], effective_kinds text[], parent_places text[], parent_kinds text[], repeat_every bigint, repeat_unit text, repeat_from text, series_id bigint, under_history boolean, current boolean, list_path bigint[], user_id bigint, stage text, event_id bigint, effective_event_id bigint, event text, parent_event text, depth integer)
     LANGUAGE sql STABLE
     BEGIN ATOMIC
- WITH RECURSIVE tree(id, depth, list_path, due, place_id, kind_id, event_id, history, under_history) AS (
+ WITH RECURSIVE tree(id, depth, list_path, due, own_places, own_kinds, place_ids, kind_ids, event_id, history, under_history) AS (
           SELECT t_1.id,
              0 AS "?column?",
              ARRAY[t_1."position", t_1.id] AS "array",
              t_1.due,
-             t_1.place_id,
-             t_1.kind_id,
+             o.places,
+             o.kinds,
+             o.places,
+             o.kinds,
              t_1.event_id,
              public.is_history(t_1.*) AS is_history,
              false AS "?column?"
-            FROM public.todos t_1
+            FROM (public.todos t_1
+              CROSS JOIN LATERAL ( SELECT ARRAY( SELECT tp.place_id
+                            FROM public.todo_places tp
+                           WHERE ((tp.todo_id = t_1.id) AND (tp.user_id = t_1.user_id))
+                           ORDER BY tp.place_id) AS places,
+                     ARRAY( SELECT tk.kind_id
+                            FROM public.todo_kinds tk
+                           WHERE ((tk.todo_id = t_1.id) AND (tk.user_id = t_1.user_id))
+                           ORDER BY tk.kind_id) AS kinds) o)
            WHERE ((t_1.user_id = todo_rows.owner) AND (t_1.parent_id IS NULL))
          UNION ALL
           SELECT c.id,
              (tr_1.depth + 1),
              (tr_1.list_path || ARRAY[c."position", c.id]),
              COALESCE(c.due, tr_1.due) AS "coalesce",
+             o.places,
+             o.kinds,
                  CASE
-                     WHEN ((c.place_id IS NULL) AND (c.kind_id IS NULL)) THEN tr_1.place_id
-                     ELSE c.place_id
-                 END AS place_id,
+                     WHEN ((cardinality(o.places) = 0) AND (cardinality(o.kinds) = 0)) THEN tr_1.place_ids
+                     ELSE o.places
+                 END AS places,
                  CASE
-                     WHEN ((c.place_id IS NULL) AND (c.kind_id IS NULL)) THEN tr_1.kind_id
-                     ELSE c.kind_id
-                 END AS kind_id,
+                     WHEN ((cardinality(o.places) = 0) AND (cardinality(o.kinds) = 0)) THEN tr_1.kind_ids
+                     ELSE o.kinds
+                 END AS kinds,
              COALESCE(c.event_id, tr_1.event_id) AS "coalesce",
              public.is_history(c.*) AS is_history,
              (tr_1.under_history OR tr_1.history)
-            FROM (public.todos c
+            FROM ((public.todos c
               JOIN tree tr_1 ON ((c.parent_id = tr_1.id)))
+              CROSS JOIN LATERAL ( SELECT ARRAY( SELECT tp.place_id
+                            FROM public.todo_places tp
+                           WHERE ((tp.todo_id = c.id) AND (tp.user_id = c.user_id))
+                           ORDER BY tp.place_id) AS places,
+                     ARRAY( SELECT tk.kind_id
+                            FROM public.todo_kinds tk
+                           WHERE ((tk.todo_id = c.id) AND (tk.user_id = c.user_id))
+                           ORDER BY tk.kind_id) AS kinds) o)
            WHERE (c.user_id = todo_rows.owner)
          )
   SELECT t.id,
@@ -171,17 +210,33 @@ CREATE FUNCTION public.todo_rows(owner bigint) RETURNS TABLE(id bigint, title te
      t.done_on,
      t.due,
      t."position",
-     t.place_id,
-     (p.name)::text AS name,
-     t.kind_id,
-     (k.name)::text AS name,
+     tr.own_places,
+     ARRAY( SELECT (p.name)::text AS name
+            FROM public.places p
+           WHERE ((p.id = ANY (tr.own_places)) AND (p.user_id = t.user_id))
+           ORDER BY p.name) AS "array",
+     tr.own_kinds,
+     ARRAY( SELECT (k.name)::text AS name
+            FROM public.kinds k
+           WHERE ((k.id = ANY (tr.own_kinds)) AND (k.user_id = t.user_id))
+           ORDER BY k.name) AS "array",
      t.parent_id,
      pt.title,
      tr.due,
-     tr.place_id,
-     tr.kind_id,
-     (pp.name)::text AS name,
-     (pk.name)::text AS name,
+     tr.place_ids,
+     tr.kind_ids,
+     ARRAY( SELECT (k.name)::text AS name
+            FROM public.kinds k
+           WHERE ((k.id = ANY (tr.kind_ids)) AND (k.user_id = t.user_id))
+           ORDER BY k.name) AS "array",
+     ARRAY( SELECT (p.name)::text AS name
+            FROM public.places p
+           WHERE ((p.id = ANY (ptr.place_ids)) AND (p.user_id = t.user_id))
+           ORDER BY p.name) AS "array",
+     ARRAY( SELECT (k.name)::text AS name
+            FROM public.kinds k
+           WHERE ((k.id = ANY (ptr.kind_ids)) AND (k.user_id = t.user_id))
+           ORDER BY k.name) AS "array",
      t.repeat_every,
      t.repeat_unit,
      t.repeat_from,
@@ -196,14 +251,10 @@ CREATE FUNCTION public.todo_rows(owner bigint) RETURNS TABLE(id bigint, title te
      e.title,
      pe.title,
      tr.depth
-    FROM (((((((((tree tr
+    FROM (((((tree tr
       JOIN public.todos t ON ((t.id = tr.id)))
-      LEFT JOIN public.places p ON (((p.id = t.place_id) AND (p.user_id = t.user_id))))
-      LEFT JOIN public.kinds k ON (((k.id = t.kind_id) AND (k.user_id = t.user_id))))
       LEFT JOIN public.todos pt ON (((pt.id = t.parent_id) AND (pt.user_id = t.user_id))))
       LEFT JOIN tree ptr ON ((ptr.id = t.parent_id)))
-      LEFT JOIN public.places pp ON (((pp.id = ptr.place_id) AND (pp.user_id = t.user_id))))
-      LEFT JOIN public.kinds pk ON (((pk.id = ptr.kind_id) AND (pk.user_id = t.user_id))))
       LEFT JOIN public.events e ON (((e.id = tr.event_id) AND (e.user_id = t.user_id))))
       LEFT JOIN public.events pe ON (((pe.id = ptr.event_id) AND (pe.user_id = t.user_id))));
 END;
@@ -421,6 +472,22 @@ ALTER TABLE ONLY public.ssh_keys
 
 
 --
+-- Name: todo_kinds todo_kinds_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.todo_kinds
+    ADD CONSTRAINT todo_kinds_pkey PRIMARY KEY (todo_id, kind_id);
+
+
+--
+-- Name: todo_places todo_places_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.todo_places
+    ADD CONSTRAINT todo_places_pkey PRIMARY KEY (todo_id, place_id);
+
+
+--
 -- Name: todos todos_owned; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -484,6 +551,20 @@ CREATE INDEX sessions_expiry ON public.sessions USING btree (expiry_date);
 --
 
 CREATE INDEX ssh_keys_user ON public.ssh_keys USING btree (user_id);
+
+
+--
+-- Name: todo_kinds_kind; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX todo_kinds_kind ON public.todo_kinds USING btree (kind_id);
+
+
+--
+-- Name: todo_places_place; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX todo_places_place ON public.todo_places USING btree (place_id);
 
 
 --
@@ -578,6 +659,38 @@ ALTER TABLE ONLY public.ssh_keys
 
 
 --
+-- Name: todo_kinds todo_kinds_kind_id_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.todo_kinds
+    ADD CONSTRAINT todo_kinds_kind_id_user_id_fkey FOREIGN KEY (kind_id, user_id) REFERENCES public.kinds(id, user_id) ON DELETE CASCADE;
+
+
+--
+-- Name: todo_kinds todo_kinds_todo_id_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.todo_kinds
+    ADD CONSTRAINT todo_kinds_todo_id_user_id_fkey FOREIGN KEY (todo_id, user_id) REFERENCES public.todos(id, user_id) ON DELETE CASCADE;
+
+
+--
+-- Name: todo_places todo_places_place_id_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.todo_places
+    ADD CONSTRAINT todo_places_place_id_user_id_fkey FOREIGN KEY (place_id, user_id) REFERENCES public.places(id, user_id) ON DELETE CASCADE;
+
+
+--
+-- Name: todo_places todo_places_todo_id_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.todo_places
+    ADD CONSTRAINT todo_places_todo_id_user_id_fkey FOREIGN KEY (todo_id, user_id) REFERENCES public.todos(id, user_id) ON DELETE CASCADE;
+
+
+--
 -- Name: todos todos_event_id_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -586,27 +699,11 @@ ALTER TABLE ONLY public.todos
 
 
 --
--- Name: todos todos_kind_id_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.todos
-    ADD CONSTRAINT todos_kind_id_user_id_fkey FOREIGN KEY (kind_id, user_id) REFERENCES public.kinds(id, user_id) ON DELETE SET NULL (kind_id);
-
-
---
 -- Name: todos todos_parent_id_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.todos
     ADD CONSTRAINT todos_parent_id_user_id_fkey FOREIGN KEY (parent_id, user_id) REFERENCES public.todos(id, user_id) ON DELETE CASCADE;
-
-
---
--- Name: todos todos_place_id_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.todos
-    ADD CONSTRAINT todos_place_id_user_id_fkey FOREIGN KEY (place_id, user_id) REFERENCES public.places(id, user_id) ON DELETE SET NULL (place_id);
 
 
 --

@@ -138,8 +138,8 @@ pub(super) async fn rename(pool: &Pool, owner: Owner, id: i64, name: &str) -> Re
     Ok(saved.rows_affected() > 0)
 }
 
-// Places stop being it; its todos stay, without a kind (ON DELETE CASCADE
-// and SET NULL (kind_id)).
+// Places stop being it; its todos stay, without it (`place_kinds` and
+// `todo_kinds` cascade).
 pub(super) async fn remove(pool: &Pool, owner: Owner, id: i64) -> Result<(), Error> {
     let mut tx = pool.begin().await?;
     db::write_lock(&mut tx, owner).await?;

@@ -263,7 +263,7 @@ pub async fn here(
             p data-kinds { "Kinds: " (kinds.join(", ")) }
         }
         h2 { "Everything here" }
-        (checklist::section(&content, &format!("/places/{id}/tick"), &todos))
+        (checklist::section(&content, &checklist::Here { place: id, kinds: &kinds }, &todos))
         // Geocoded data shown: credited.
         @if place.address.is_some() { (credit()) }
     };
@@ -286,16 +286,24 @@ pub async fn tick(
     if !hx.fragment() {
         return Redirect::to(&page_url(id)).into_response();
     }
-    match todos::at_place(&pool, owner, id).await {
-        Ok(todos) => {
-            let tick = format!("/places/{id}/tick");
-            Html(checklist::contents(&content, &tick, &todos).into_string()).into_response()
+    let read = async {
+        let kinds = kinds::names_of(&pool, owner, id).await?;
+        Ok::<_, crate::db::Error>((kinds, todos::at_place(&pool, owner, id).await?))
+    };
+    match read.await {
+        Ok((kinds, todos)) => {
+            let here = checklist::Here {
+                place: id,
+                kinds: &kinds,
+            };
+            Html(checklist::contents(&content, &here, &todos).into_string()).into_response()
         }
         Err(err) => checklist::failed(&hx, &content, &err),
     }
 }
 
-// POST /places/{id}/delete — its todos stay, placeless (ON DELETE SET NULL).
+// POST /places/{id}/delete — its todos stay, without it (their links to it
+// cascade).
 pub async fn delete(
     State(pool): State<Pool>,
     owner: Owner,
@@ -327,9 +335,9 @@ async fn places_page(
     };
     let mut at: HashMap<i64, Vec<&Todo>> = HashMap::new();
     for todo in &todos {
-        // Sub-tasks by their own place or their parent's, as on the map.
-        if let Some(place) = todo.effective_place_id {
-            at.entry(place).or_default().push(todo);
+        // Sub-tasks by their own places or their parent's, as on the map.
+        for place in &todo.effective_place_ids {
+            at.entry(*place).or_default().push(todo);
         }
     }
     let body = html! {

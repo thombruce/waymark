@@ -160,17 +160,14 @@ async fn ada_and_bob() -> Result<(Pool, Router, Router), BoxError> {
             "/places/1/edit",
             "name=Tesco&address=Kendal&new_kind=supermarket".to_owned(),
         ),
-        (
-            "/todos/1/edit",
-            format!("title=Milk&due={today}&place=place%3A1"),
-        ),
+        ("/todos/1/edit", format!("title=Milk&due={today}&places=1")),
         (
             "/events",
             format!("title=Ski+trip&starts={today}&ends=&repeat_unit=&repeat_every=1&place=1"),
         ),
         (
             "/todos/1/edit",
-            format!("title=Milk&due={today}&place=place%3A1&event=1"),
+            format!("title=Milk&due={today}&places=1&event=1"),
         ),
     ] {
         let res = ada.clone().oneshot(post(uri, &form, false)?).await?;
@@ -279,13 +276,12 @@ async fn another_accounts_data_is_out_of_reach() -> TestResult {
 
     // His own todo can't point at her place or kind: refused, as gone.
     send(post("/todos", "title=Bread", false)?).await?;
-    for at in ["place%3A1", "kind%3A1"] {
-        let form = format!("title=Bread&due=&place={at}");
+    for at in ["places=1", "kinds=1"] {
+        let form = format!("title=Bread&due=&{at}");
         let res = send(post("/todos/4/edit", &form, false)?).await?;
         assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{at}");
     }
-    let pointed =
-        "SELECT COUNT(*) FROM todos WHERE id = 4 AND (place_id IS NOT NULL OR kind_id IS NOT NULL)";
+    let pointed = "SELECT (SELECT COUNT(*) FROM todo_places WHERE todo_id = 4) + (SELECT COUNT(*) FROM todo_kinds WHERE todo_id = 4)";
     assert_eq!(count(&pool, pointed).await?, 0);
     // The same names are his to use.
     for (uri, form) in [("/places", "name=Tesco&address="), ("/todos", "title=Milk")] {

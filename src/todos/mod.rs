@@ -1,5 +1,5 @@
 // The todo list and everything a todo is: its model (title, due date,
-// place or kind, rule, sub-tasks), the store (all its SQL), the
+// places and kinds, rule, sub-tasks), the store (all its SQL), the
 // list's routes and markup, its edit page, and the list over SSH.
 use crate::db::Pool;
 

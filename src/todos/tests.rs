@@ -588,7 +588,7 @@ async fn sub_tasks_drill_down_and_edit_with_their_parent() -> TestResult {
         "{page}"
     );
     assert!(
-        page.contains(r#"<option value="">Same as Pick up groceries (no place)</option>"#),
+        page.contains("None ticked: same as Pick up groceries (nowhere in particular)."),
         "{page}"
     );
     assert!(
@@ -625,7 +625,8 @@ async fn sub_tasks_take_their_parents_date_and_place() -> TestResult {
     .await?;
     crate::testing::exec(
         &pool,
-        &format!("INSERT INTO todos (user_id, title, due, place_id, position) VALUES (1, 'Groceries', '{today}', 1, 1)"),
+        &format!("INSERT INTO todos (user_id, title, due, position) VALUES (1, 'Groceries', '{today}', 1);
+                  INSERT INTO todo_places (user_id, todo_id, place_id) VALUES (1, 1, 1)"),
     )
     .await?;
     crate::todos::insert_subtask(&pool, crate::testing::ADA, 1, "Milk").await?;
@@ -640,7 +641,7 @@ async fn sub_tasks_take_their_parents_date_and_place() -> TestResult {
     // "Same as" names the parent's place; saving it keeps none of its own.
     let page = body_string(app.clone().oneshot(get("/todos/2/edit")?).await?).await?;
     assert!(
-        page.contains(r#"<option value="">Same as Groceries (Tesco)</option>"#),
+        page.contains("None ticked: same as Groceries (Tesco)."),
         "{page}"
     );
     app.clone()
@@ -649,7 +650,7 @@ async fn sub_tasks_take_their_parents_date_and_place() -> TestResult {
     // None of its own (and still there).
     let own = crate::testing::count(
         &pool,
-        "SELECT COUNT(*) FROM todos WHERE id = 2 AND place_id IS NULL",
+        "SELECT COUNT(*) FROM todos WHERE id = 2 AND NOT EXISTS (SELECT 1 FROM todo_places WHERE todo_id = 2)",
     )
     .await?;
     assert_eq!(own, 1);
@@ -1148,7 +1149,8 @@ async fn history_stays_out_of_the_way() -> TestResult {
     .await?;
     crate::testing::exec(
         &pool,
-        "UPDATE todos SET place_id = 1, repeat_from = 'done', due = NULL WHERE id = 4",
+        "UPDATE todos SET repeat_from = 'done', due = NULL WHERE id = 4;
+         INSERT INTO todo_places (user_id, todo_id, place_id) VALUES (1, 4, 1)",
     )
     .await?;
     crate::todos::insert_subtask(&pool, crate::testing::ADA, 4, "Milk").await?;
@@ -1290,7 +1292,10 @@ async fn a_missing_place_is_a_foreign_key_violation() -> crate::testing::TestRes
         1,
         "Milk",
         None,
-        super::Where::Place(99),
+        super::Where {
+            places: vec![99],
+            kinds: Vec::new(),
+        },
         None,
         None,
     )
@@ -1488,9 +1493,10 @@ async fn nested() -> Result<crate::db::Pool, BoxError> {
         &format!(
             "INSERT INTO places (user_id, name) VALUES (1, 'Tesco');
              INSERT INTO events (user_id, title, starts) VALUES (1, 'Trip', '{today}');
-             INSERT INTO todos (user_id, title, position, due, place_id, event_id,
+             INSERT INTO todos (user_id, title, position, due, event_id,
                                 repeat_every, repeat_unit, repeat_from)
-                 VALUES (1, 'Top', 1, '{today}', 1, 1, 1, 'week', 'due');
+                 VALUES (1, 'Top', 1, '{today}', 1, 1, 'week', 'due');
+             INSERT INTO todo_places (user_id, todo_id, place_id) VALUES (1, 1, 1);
              INSERT INTO todos (user_id, title, position, parent_id) VALUES (1, 'Mid', 3, 1);
              INSERT INTO todos (user_id, title, position, parent_id, due)
                  VALUES (1, 'Low', 4, 2, '2099-01-01');
@@ -1515,12 +1521,8 @@ async fn sub_tasks_nest_to_any_depth() -> TestResult {
         crate::dates::parse("2099-01-01"),
         "Low's, the nearest"
     );
-    assert_eq!(lower.effective_place_id, Some(1), "Top's, three up");
-    assert_eq!(
-        lower.parent_place.as_deref(),
-        Some("Tesco"),
-        "its parent's, inherited"
-    );
+    assert_eq!(lower.effective_place_ids, [1], "Top's, three up");
+    assert_eq!(lower.parent_places, ["Tesco"], "its parent's, inherited");
     assert_eq!(lower.event.as_deref(), Some("Trip"));
     assert_eq!(lower.parent.as_deref(), Some("Low"));
     let titles = |todos: Vec<super::Todo>| todos.into_iter().map(|t| t.title).collect::<Vec<_>>();
@@ -1714,4 +1716,19 @@ async fn a_ticked_sub_task_leaves_its_parent_unstruck() -> TestResult {
         "{item}"
     );
     Ok(())
+}
+
+// A "where" said: places, then kinds as "any …", the last after "or".
+#[test]
+fn a_where_reads_as_alternatives() {
+    let names = |words: &[&str]| words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+    assert_eq!(super::where_label(&[], &[]), None);
+    assert_eq!(
+        super::where_label(&names(&["Tesco"]), &[]).as_deref(),
+        Some("Tesco")
+    );
+    assert_eq!(
+        super::where_label(&names(&["Boots", "Tesco"]), &names(&["pharmacy"])).as_deref(),
+        Some("Boots, Tesco or any pharmacy")
+    );
 }

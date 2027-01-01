@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO todo_places (user_id, todo_id, place_id) SELECT $1, $2, unnest($3::bigint[])",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "70c600ce4b6548dba03d4144f2ea4097644e5588b8cbf2f8da8c3b91ca8839a6"
+}

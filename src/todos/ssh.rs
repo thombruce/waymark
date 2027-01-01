@@ -536,7 +536,11 @@ mod tests {
         )
         .await?;
         crate::todos::insert(&pool, crate::testing::ADA, "Milk", None).await?;
-        crate::testing::exec(&pool, "UPDATE todos SET kind_id = 1").await?;
+        crate::testing::exec(
+            &pool,
+            "INSERT INTO todo_kinds (user_id, todo_id, kind_id) VALUES (1, 1, 1)",
+        )
+        .await?;
         assert_eq!(lines(&pool).await?, ["#1 ☐ Milk · at any supermarket"]);
         Ok(())
     }
@@ -582,7 +586,11 @@ mod tests {
         )
         .await?;
         crate::todos::insert(&pool, crate::testing::ADA, "Milk", None).await?;
-        crate::testing::exec(&pool, "UPDATE todos SET place_id = 1").await?;
+        crate::testing::exec(
+            &pool,
+            "INSERT INTO todo_places (user_id, todo_id, place_id) VALUES (1, 1, 1)",
+        )
+        .await?;
         assert_eq!(lines(&pool).await?, ["#1 ☐ Milk · at Tesco"]);
         Ok(())
     }
