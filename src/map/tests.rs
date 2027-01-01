@@ -157,3 +157,26 @@ async fn a_kinds_todos_are_at_every_place_of_it_on_the_map() -> TestResult {
     );
     Ok(())
 }
+
+// Within a place: dated todos first, soonest first, then the undated, each
+// in list order; a place missing either coordinate isn't on the map.
+#[tokio::test]
+async fn a_places_todos_come_by_date_then_list_order() -> TestResult {
+    let (_, pool) = shops().await?;
+    for title in ["Undated A", "Later", "Sooner", "Undated B", "Nowhere"] {
+        crate::todos::insert(&pool, crate::testing::ADA, title, None).await?;
+    }
+    crate::testing::exec(
+        &pool,
+        "UPDATE todos SET due = '2099-02-01' WHERE title = 'Later';
+         UPDATE todos SET due = '2099-01-01' WHERE title = 'Sooner';
+         INSERT INTO places (user_id, name, lat) VALUES (1, 'No lon', 54.3);
+         INSERT INTO todo_places (user_id, todo_id, place_id)
+             SELECT 1, id, CASE WHEN title = 'Nowhere' THEN 4 ELSE 1 END FROM todos",
+    )
+    .await?;
+    let stops = crate::todos::at_located_places(&pool, crate::testing::ADA).await?;
+    let titles: Vec<&str> = stops.iter().map(|stop| stop.title.as_str()).collect();
+    assert_eq!(titles, ["Sooner", "Later", "Undated A", "Undated B"]);
+    Ok(())
+}
