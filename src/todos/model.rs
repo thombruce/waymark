@@ -145,7 +145,8 @@ pub struct Draft {
 }
 
 impl Draft {
-    // The edit page's form, from its pairs.
+    // The edit page's form, from its pairs. A place or kind that isn't a
+    // number is dropped, as on a place's edit page (no form sends one).
     pub fn from_pairs(pairs: Vec<(String, String)>) -> Self {
         let mut draft = Self::default();
         for (key, value) in pairs {

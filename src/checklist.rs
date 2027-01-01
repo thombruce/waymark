@@ -32,16 +32,16 @@ impl Here<'_> {
     }
 
     // Why it's here, when not at the place itself: the kinds of place it's
-    // at that this place is ("pharmacy").
+    // at that this place is ("any pharmacy or any supermarket").
     fn via(&self, todo: &Todo) -> Option<String> {
         if todo.effective_place_ids.contains(&self.place) {
             return None;
         }
-        let kinds: Vec<&str> = (todo.effective_kinds.iter())
+        let kinds: Vec<String> = (todo.effective_kinds.iter())
             .filter(|kind| self.kinds.contains(kind))
-            .map(String::as_str)
+            .cloned()
             .collect();
-        (!kinds.is_empty()).then(|| kinds.join(", "))
+        todos::where_label(&[], &kinds)
     }
 }
 
@@ -107,7 +107,8 @@ fn row(
 ) -> Markup {
     let subs = sinking(tree.get(&todo.id).cloned().unwrap_or_default());
     let checkbox = format!("here-done-{}", todo.id);
-    // Its kind and date describe the checkbox, as on the list.
+    // Why it's here (its kinds) and its date describe the checkbox, as on
+    // the list.
     let via_id = format!("here-via-{}", todo.id);
     let via = here.via(todo);
     let tick = here.tick();
@@ -143,7 +144,7 @@ fn row(
                 @if todo.done { s { (title) } } @else { (title) }
             }
             @if let Some(kinds) = &via {
-                " " small id=(via_id) data-via { "any " (kinds) }
+                " " small id=(via_id) data-via { (kinds) }
             }
             @if let Some(due) = &todo.effective_due {
                 " " (todos::due_date(todo.id, *due, todo.done, today))

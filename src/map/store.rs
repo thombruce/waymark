@@ -16,7 +16,7 @@ pub(super) struct Stop {
     pub(super) lon: f64,
     // The kinds of place it's here as ("supermarket"), when it's here by
     // kind and not by the place itself.
-    pub(super) via: Option<String>,
+    pub(super) via: Vec<String>,
 }
 
 // ponytail: every open, placed todo, read whole into the page. Past a few
@@ -33,11 +33,12 @@ pub(super) async fn stops(pool: &Pool, owner: Owner) -> Result<Vec<Stop>, Error>
                       AS "title!",
                   t.effective_due AS "due?", p.id AS "place_id!", p.name::text AS "place!",
                   p.lat AS "lat!", p.lon AS "lon!",
-                  CASE WHEN p.id = ANY(t.effective_place_ids) THEN NULL ELSE
-                      (SELECT string_agg(k.name::text, ', ' ORDER BY k.name)
-                       FROM kinds k JOIN place_kinds pk ON pk.kind_id = k.id
-                       WHERE pk.place_id = p.id AND k.id = ANY(t.effective_kind_ids))
-                  END AS "via?"
+                  CASE WHEN p.id = ANY(t.effective_place_ids) THEN '{}'::text[] ELSE
+                      ARRAY(SELECT k.name::text
+                            FROM kinds k JOIN place_kinds pk ON pk.kind_id = k.id
+                            WHERE pk.place_id = p.id AND k.id = ANY(t.effective_kind_ids)
+                            ORDER BY k.name)
+                  END AS "via!"
            FROM todo_rows($1) t
                JOIN places p ON p.user_id = t.user_id AND (p.id = ANY(t.effective_place_ids)
                    OR p.id IN (SELECT place_id FROM place_kinds WHERE kind_id = ANY(t.effective_kind_ids)))

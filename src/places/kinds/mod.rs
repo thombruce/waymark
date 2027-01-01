@@ -1,6 +1,6 @@
 // Kinds of place ("supermarket", "chemist"): a place can be several (set on
-// its edit page, where a new one can be named), and a todo can be at a kind,
-// meaning any place of it, instead of one place. The places page lists them
+// its edit page, where a new one can be named), and a todo can be at kinds,
+// meaning any place of each, as well as places. The places page lists them
 // with their places; each has an edit page to rename or delete it.
 mod html;
 mod model;

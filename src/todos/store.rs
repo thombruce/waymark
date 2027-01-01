@@ -1,9 +1,9 @@
 // Todos in the database: every query and write (none in handlers), in SQL
 // checked against the schema at compile time (`query!`). Reads go through
 // `todo_rows(user_id)` (the migration), a function walking the account's
-// trees, which joins a todo's place, kind and parent and says what's
-// shared: its effective date, place, kind and event (the nearest
-// ancestor's), whether it's history (`is_history`, one definition, its
+// trees, which reads a todo's places, kinds and parent and says what's
+// shared: its effective date, event and "where" (the nearest ancestor's
+// with one; a where is the whole set of places and kinds), whether it's history (`is_history`, one definition, its
 // own or an ancestor's) or `current`, and its `list_path`.
 // `select_todos!` reads `Todo`s from it.
 //
@@ -158,7 +158,7 @@ pub async fn find(pool: &Pool, owner: Owner, id: i64) -> Result<Option<Todo>, Er
 }
 
 // A todo's title, due date, places and kinds, rule and event; false if
-// it's gone. Its "where" replaces the one it had. A place, kind or event
+// it's gone. Its "where" replaces the one it had (an id given twice, once). A place, kind or event
 // of another account's is a foreign key violation, as a gone one is.
 #[allow(clippy::too_many_arguments)]
 pub async fn update(
@@ -206,7 +206,8 @@ pub async fn update(
     .execute(&mut *tx)
     .await?;
     sqlx::query!(
-        "INSERT INTO todo_places (user_id, todo_id, place_id) SELECT $1, $2, unnest($3::bigint[])",
+        "INSERT INTO todo_places (user_id, todo_id, place_id) SELECT $1, $2, unnest($3::bigint[])
+         ON CONFLICT DO NOTHING",
         owner.id(),
         id,
         &at.places
@@ -214,7 +215,8 @@ pub async fn update(
     .execute(&mut *tx)
     .await?;
     sqlx::query!(
-        "INSERT INTO todo_kinds (user_id, todo_id, kind_id) SELECT $1, $2, unnest($3::bigint[])",
+        "INSERT INTO todo_kinds (user_id, todo_id, kind_id) SELECT $1, $2, unnest($3::bigint[])
+         ON CONFLICT DO NOTHING",
         owner.id(),
         id,
         &at.kinds

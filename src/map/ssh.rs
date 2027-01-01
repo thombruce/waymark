@@ -40,10 +40,8 @@ pub async fn text(ctx: ScreenContext<Pool>) -> Result<Text<'static>, crate::db::
             Some(due) => dates::label(due, today),
             None => "any time".to_owned(),
         };
-        let via = stop
-            .via
-            .as_ref()
-            .map_or_else(String::new, |kind| format!(" · any {kind}"));
+        let via = crate::todos::where_label(&[], &stop.via)
+            .map_or_else(String::new, |kinds| format!(" · {kinds}"));
         lines.push(Line::from(format!(
             "  #{} ☐ {} · {when}{via}",
             stop.todo_id, stop.title

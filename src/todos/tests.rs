@@ -1732,3 +1732,15 @@ fn a_where_reads_as_alternatives() {
         Some("Boots, Tesco or any pharmacy")
     );
 }
+
+// The pool's connections run without JIT (`db::connect_with`), which
+// `todo_rows` would otherwise trip from about a thousand todos.
+#[tokio::test]
+async fn the_pool_runs_without_jit() -> TestResult {
+    let pool = crate::testing::database().await?;
+    let jit: String = sqlx::query_scalar("SELECT current_setting('jit')")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(jit, "off");
+    Ok(())
+}

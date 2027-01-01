@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT t.id AS \"todo_id!\",\n                  CASE WHEN t.parent IS NULL THEN t.title ELSE t.title || ' (' || t.parent || ')' END\n                      AS \"title!\",\n                  t.effective_due AS \"due?\", p.id AS \"place_id!\", p.name::text AS \"place!\",\n                  p.lat AS \"lat!\", p.lon AS \"lon!\",\n                  CASE WHEN p.id = ANY(t.effective_place_ids) THEN NULL ELSE\n                      (SELECT string_agg(k.name::text, ', ' ORDER BY k.name)\n                       FROM kinds k JOIN place_kinds pk ON pk.kind_id = k.id\n                       WHERE pk.place_id = p.id AND k.id = ANY(t.effective_kind_ids))\n                  END AS \"via?\"\n           FROM todo_rows($1) t\n               JOIN places p ON p.user_id = t.user_id AND (p.id = ANY(t.effective_place_ids)\n                   OR p.id IN (SELECT place_id FROM place_kinds WHERE kind_id = ANY(t.effective_kind_ids)))\n           WHERE t.user_id = $1 AND NOT t.done AND p.lat IS NOT NULL AND p.lon IS NOT NULL\n               -- Not a sub-task left open under a repeating todo's history.\n               AND NOT t.under_history\n           ORDER BY p.name, p.id, t.effective_due IS NULL, t.effective_due,\n               t.list_path",
+  "query": "SELECT t.id AS \"todo_id!\",\n                  CASE WHEN t.parent IS NULL THEN t.title ELSE t.title || ' (' || t.parent || ')' END\n                      AS \"title!\",\n                  t.effective_due AS \"due?\", p.id AS \"place_id!\", p.name::text AS \"place!\",\n                  p.lat AS \"lat!\", p.lon AS \"lon!\",\n                  CASE WHEN p.id = ANY(t.effective_place_ids) THEN '{}'::text[] ELSE\n                      ARRAY(SELECT k.name::text\n                            FROM kinds k JOIN place_kinds pk ON pk.kind_id = k.id\n                            WHERE pk.place_id = p.id AND k.id = ANY(t.effective_kind_ids)\n                            ORDER BY k.name)\n                  END AS \"via!\"\n           FROM todo_rows($1) t\n               JOIN places p ON p.user_id = t.user_id AND (p.id = ANY(t.effective_place_ids)\n                   OR p.id IN (SELECT place_id FROM place_kinds WHERE kind_id = ANY(t.effective_kind_ids)))\n           WHERE t.user_id = $1 AND NOT t.done AND p.lat IS NOT NULL AND p.lon IS NOT NULL\n               -- Not a sub-task left open under a repeating todo's history.\n               AND NOT t.under_history\n           ORDER BY p.name, p.id, t.effective_due IS NULL, t.effective_due,\n               t.list_path",
   "describe": {
     "columns": [
       {
@@ -62,8 +62,8 @@
       },
       {
         "ordinal": 7,
-        "name": "via?",
-        "type_info": "Text",
+        "name": "via!",
+        "type_info": "TextArray",
         "origin": "Expression"
       }
     ],
@@ -83,5 +83,5 @@
       null
     ]
   },
-  "hash": "b0a5932bfce40354c128e907735971d11dd1bd9d1b95c10b86e76858e2db51c1"
+  "hash": "cd5de6a94899ba61ce73194c67be84b10d7bbd4ee5d16feab3e4969ea4dfb719"
 }

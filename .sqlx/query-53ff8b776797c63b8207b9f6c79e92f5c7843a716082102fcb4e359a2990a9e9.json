@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO todo_kinds (user_id, todo_id, kind_id) SELECT $1, $2, unnest($3::bigint[])\n         ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "53ff8b776797c63b8207b9f6c79e92f5c7843a716082102fcb4e359a2990a9e9"
+}

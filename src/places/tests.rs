@@ -87,7 +87,7 @@ async fn todos_can_be_at_named_places() -> TestResult {
     assert!(
         form.contains(r#"<fieldset id="place" aria-describedby="place-error">"#)
             && form.contains(
-                r#"id="at-place-2" name="places" value="2" autofocus aria-invalid="true">"#
+                r#"id="at-place-2" name="places" value="2" autofocus aria-invalid="true" aria-describedby="place-error">"#
             ),
         "{form}"
     );
@@ -771,11 +771,15 @@ async fn a_todo_can_be_at_places_and_kinds_at_once() -> TestResult {
         .clone()
         .oneshot(post(
             "/todos/1/edit",
-            "title=Bread&due=&places=3&kinds=2&repeat_from=done&repeat_every=1&repeat_unit=week",
+            "title=Bread&due=&places=3&places=3&kinds=2&repeat_from=done&repeat_every=1&repeat_unit=week",
             false,
         )?)
         .await?;
-    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        res.status(),
+        StatusCode::SEE_OTHER,
+        "an id given twice, once"
+    );
     crate::todos::insert_subtask(&pool, crate::testing::ADA, 1, "Rye").await?;
     let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
     assert!(list.contains(">at Home or any bakery</small>"), "{list}");
@@ -814,6 +818,22 @@ async fn a_todo_can_be_at_places_and_kinds_at_once() -> TestResult {
         tesco.contains("data-via>any supermarket</small>"),
         "{tesco}"
     );
+    // Co-op is both: each said.
+    let coop = body_string(app.clone().oneshot(get("/places/2")?).await?).await?;
+    assert!(
+        coop.contains("data-via>any bakery or any supermarket</small>"),
+        "{coop}"
+    );
+    let map = body_string(app.clone().oneshot(get("/map")?).await?).await?;
+    let cake = map.split(">Cake</a>").nth(1).unwrap_or_default();
+    assert!(
+        !cake
+            .split("</li>")
+            .next()
+            .unwrap_or_default()
+            .contains("data-via"),
+        "at Co-op itself: {map}"
+    );
     let coop = body_string(app.clone().oneshot(get("/places/2")?).await?).await?;
     let cake = coop.split(">Cake</label>").nth(1).unwrap_or_default();
     assert!(
@@ -825,9 +845,27 @@ async fn a_todo_can_be_at_places_and_kinds_at_once() -> TestResult {
         "{coop}"
     );
     crate::testing::exec(&pool, "DELETE FROM todos WHERE title IN ('Milk', 'Cake')").await?;
+
+    // A sub-task with places of its own (Tesco and Co-op): listed under
+    // each on the places page.
+    let oat = crate::todos::insert_subtask(&pool, crate::testing::ADA, 1, "Oat")
+        .await?
+        .ok_or("Oat")?;
+    app.clone()
+        .oneshot(post(
+            &format!("/todos/{oat}/edit"),
+            "title=Oat&due=&places=1&places=2",
+            false,
+        )?)
+        .await?;
+    let places = body_string(app.clone().oneshot(get("/places")?).await?).await?;
+    assert_eq!(places.matches(">Oat (Bread)</a>").count(), 2, "{places}");
     let rye = body_string(app.clone().oneshot(get("/todos/2/edit")?).await?).await?;
     assert!(
-        rye.contains("None ticked: same as Bread (Home or any bakery)."),
+        rye.contains(r#"<fieldset id="place" aria-describedby="place-same">"#)
+            && rye.contains(
+                r#"<small id="place-same">None ticked: same as Bread (Home or any bakery).</small>"#
+            ),
         "{rye}"
     );
 
@@ -843,7 +881,17 @@ async fn a_todo_can_be_at_places_and_kinds_at_once() -> TestResult {
     )
     .await?;
     assert_eq!(links, 2, "the copy's where");
-    let coop = body_string(app.oneshot(get("/places/2")?).await?).await?;
-    assert_eq!(here_labels(&coop), ["Bread", "Rye"], "the copy's: {coop}");
+    let coop = body_string(app.clone().oneshot(get("/places/2")?).await?).await?;
+    assert_eq!(
+        here_labels(&coop),
+        ["Bread", "Rye", "Oat"],
+        "the copy's: {coop}"
+    );
+    let tesco = body_string(app.oneshot(get("/places/1")?).await?).await?;
+    assert_eq!(
+        here_labels(&tesco),
+        ["Oat (Bread)"],
+        "its sub-task's own: {tesco}"
+    );
     Ok(())
 }

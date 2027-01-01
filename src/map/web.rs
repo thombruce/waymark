@@ -121,8 +121,8 @@ fn map(content: &SiteContent, stops: &[Stop], day: Date, today: Date) -> Markup 
                                         " "
                                         small data-when=(when.attr()) { (when_label(stop, *when, today)) }
                                         // Why it's here: any supermarket.
-                                        @if let Some(kind) = &stop.via {
-                                            " " small data-via { "any " (kind) }
+                                        @if let Some(kinds) = crate::todos::where_label(&[], &stop.via) {
+                                            " " small data-via { (kinds) }
                                         }
                                     }
                                 }

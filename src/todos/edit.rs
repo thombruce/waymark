@@ -215,7 +215,7 @@ pub async fn save(
             Ok(Some(loaded)) => {
                 let refusal = pick_event(&draft.event, &loaded).err().unwrap_or(Refusal {
                     field: "place",
-                    message: "Pick a place from the list.",
+                    message: "Pick places from the list.",
                 });
                 let status = StatusCode::UNPROCESSABLE_ENTITY;
                 edit_page(
@@ -319,7 +319,7 @@ fn edit_page(
             p {
                 "A sub-task of "
                 a href=(format!("/todos/{parent_id}/edit")) { (parent) }
-                ". Leave its date, place or event empty for the parent's."
+                ". Leave its date or event empty, or tick no place, for the parent's."
             }
         }
         form method="post" action=(format!("/todos/{id}/edit")) {
@@ -399,19 +399,30 @@ fn where_picker(
         .map(|place| format!("at-place-{}", place.id))
         .or_else(|| kinds.first().map(|kind| format!("at-kind-{}", kind.id)));
     let is_first = |name: &str| first.as_deref() == Some(name);
+    // The group is described by the refusal and the "same as" hint; the
+    // first box, marked when refused, by the refusal too.
+    let described: Vec<&str> = [
+        marks.described.as_deref(),
+        same.as_ref().map(|_| "place-same"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let described = (!described.is_empty()).then(|| described.join(" "));
     html! {
         // Places, and kinds of place (any place of each): as many as it
         // can be done at.
-        fieldset id="place" aria-describedby=[marks.described] {
+        fieldset id="place" aria-describedby=[described] {
             legend { "Where (optional)" }
-            @if let Some(same) = &same { p { small { (same) } } }
+            @if let Some(same) = &same { p { small id="place-same" { (same) } } }
             @for place in places {
                 @let input = format!("at-place-{}", place.id);
                 div {
                     input type="checkbox" id=(input) name="places" value=(place.id)
                         checked[draft.places.contains(&place.id)]
                         autofocus[marks.focus && is_first(&input)]
-                        aria-invalid=[marks.invalid.filter(|_| is_first(&input))];
+                        aria-invalid=[marks.invalid.filter(|_| is_first(&input))]
+                        aria-describedby=[marks.described.as_ref().filter(|_| is_first(&input))];
                     label for=(input) { (place.name) }
                 }
             }
@@ -421,7 +432,8 @@ fn where_picker(
                     input type="checkbox" id=(input) name="kinds" value=(kind.id)
                         checked[draft.kinds.contains(&kind.id)]
                         autofocus[marks.focus && is_first(&input)]
-                        aria-invalid=[marks.invalid.filter(|_| is_first(&input))];
+                        aria-invalid=[marks.invalid.filter(|_| is_first(&input))]
+                        aria-describedby=[marks.described.as_ref().filter(|_| is_first(&input))];
                     label for=(input) { "any " (kind.name) }
                 }
             }
