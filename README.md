@@ -28,12 +28,12 @@ On [Fly](https://fly.io), with its Managed Postgres (`fly.toml`, `Dockerfile`). 
 
 ```sh
 fly apps create waymark
-fly version upgrade                # a current flyctl, which knows the Developer plan
-fly mpg create --name waymark-db --region lhr --plan dev-256   # Developer ($4/month; the id Fly's docs give)
+fly version upgrade                # flyctl 0.5.15 or later knows the Developer plan
+fly mpg create --name waymark-db --region lhr --plan dev-256 --pg-major-version 18   # Developer ($4/month); 18, as CI
 fly mpg attach <cluster-id> -a waymark   # sets the DATABASE_URL secret
 fly secrets set WAYMARK_CONTACT=<an email or URL> -a waymark   # the geocoder's User-Agent
 ```
 
-Then `fly deploy`: it builds the image (compiling from `.sqlx`, the queries' cache, as there's no database in the build), runs `waymark migrate` before traffic moves (a failed migration stops the deploy), and starts the app. Make an account on the machine, once it's running (machines stop when idle: open the site, or `fly machine start -a waymark`): `fly ssh console -a waymark`, then `waymark add-user NAME` and type the password (prompted without echo); or in one go, `fly ssh console --pty -a waymark -C "waymark add-user NAME"` (`--pty` gives it a terminal). `fly mpg connect` is a psql prompt on the database.
+Then `fly deploy`: it builds the image (compiling from `.sqlx`, the queries' cache, as there's no database in the build), runs `waymark migrate` before traffic moves (a failed migration stops the deploy), and starts the app. Make an account on the machine, once it's running (machines stop when idle: open the site, or `fly machine list -a waymark` and `fly machine start <id> -a waymark`): `fly ssh console -a waymark`, then `waymark add-user NAME` and type the password (prompted without echo); or in one go, `fly ssh console --pty -a waymark -C "waymark add-user NAME"` (`--pty` gives it a terminal). `fly mpg connect` is a psql prompt on the database.
 
 Managed Postgres connections use TLS (sqlx's `tls-rustls`). The Developer plan's database pauses with no client connected and takes 15 to 25 seconds to wake, so the first request after a quiet spell is slow (Waymark waits up to 30 seconds for a connection); it keeps one daily backup for a day, with no point-in-time restore (that's from the Basic plan). Keep `DATABASE_URL` on the direct host on a bigger plan: its PgBouncer pools by transaction, which breaks sqlx's prepared statements and the migrations' lock. A live deploy doesn't set `WAYMARK_LINK_KEYS` (thombruce/sherwood#59), so it serves the web only: `fly.toml` has no SSH service.

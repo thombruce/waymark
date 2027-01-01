@@ -6,7 +6,7 @@
 //!
 //! `$DATABASE_URL` names the Postgres database (see the README), migrated
 //! by Sherwood on start and before a command. `$WAYMARK_LINK_KEYS=1`
-//! offers linking SSH keys to accounts (`/keys`); off unless set,
+//! offers linking SSH keys to accounts (`/keys`); off otherwise,
 //! as no live site may offer it until guessing link codes is acted on
 //! (thombruce/sherwood#59), so SSH is anonymous there. Places' addresses are located with `$WAYMARK_GEOCODER_URL` (default OpenStreetMap's Nominatim), naming
 //! `$WAYMARK_CONTACT` (an email or URL) in its User-Agent when set.

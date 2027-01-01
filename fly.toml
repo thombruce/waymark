@@ -20,8 +20,9 @@ primary_region = 'lhr'
   # WAYMARK_CONTACT, an email or URL for the geocoder's User-Agent
   # (OpenStreetMap's Nominatim asks for one): a secret, set before
   # deploying (`fly secrets set`), so it isn't in the repository.
-  # Not WAYMARK_LINK_KEYS (`1` turns it on): no linking keys live until thombruce/sherwood#59,
-  # so no SSH service either (it would only show content pages).
+  # Not WAYMARK_LINK_KEYS (`1` turns it on): no linking keys live until
+  # thombruce/sherwood#59, so no SSH service either (it would only show
+  # content pages).
 
 [http_service]
   internal_port = 3000
@@ -31,11 +32,13 @@ primary_region = 'lhr'
   min_machines_running = 0
 
   # A start that fails (say, the database unreachable) shows in `fly
-  # deploy`. The home page is content; the grace covers the database
-  # waking (15-25s) while the app migrates on start.
+  # deploy`. The home page is content. Short, as the proxy waits for a
+  # passing check before sending a woken machine its first request (a
+  # deploy's release step has woken the database already). Time a cold
+  # request on the first deploy.
   [[http_service.checks]]
-    grace_period = '40s'
-    interval = '30s'
+    grace_period = '10s'
+    interval = '15s'
     timeout = '5s'
     method = 'GET'
     path = '/'
