@@ -79,7 +79,7 @@ async fn events_are_listed_by_when_they_next_are() -> TestResult {
         coming.contains("Mum&#39;s birthday") || coming.contains("Mum's birthday"),
         "{page}"
     );
-    assert!(coming.contains("↻ every year"), "{coming}");
+    assert!(coming.contains("↻ every year</small>"), "{coming}");
     assert!(
         coming.contains("3 Feb") && coming.contains("8 Feb"),
         "a span: {coming}"
