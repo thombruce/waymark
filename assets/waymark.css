@@ -97,7 +97,7 @@ main > form {
    first keeps the checkbox, title and controls; the open sub-tasks follow
    (order 2). Indented to the title. */
 @media (width < 36rem) {
-  #todos li:has(> details, > [data-subcount], > [data-stage], > [data-place], > [data-event], > [data-due], > [data-repeat], > [data-amount], > [data-subtotal])::before {
+  #todos li:has(> details, > [data-subcount], > [data-stage], > [data-place], > [data-event], > [data-starts], > [data-due], > [data-repeat], > [data-amount], > [data-subtotal])::before {
     content: "";
     order: 1;
     flex-basis: 100%;
@@ -108,6 +108,7 @@ main > form {
   #todos li > [data-stage],
   #todos li > [data-place],
   #todos li > [data-event],
+  #todos li > [data-starts],
   #todos li > [data-due],
   #todos li > [data-repeat],
   #todos li > [data-amount],
@@ -119,12 +120,13 @@ main > form {
   #todos li > label + [data-stage],
   #todos li > label + [data-place],
   #todos li > label + [data-event],
+  #todos li > label + [data-starts],
   #todos li > label + [data-due],
   #todos li > label + [data-repeat],
   #todos li > label + [data-amount],
   #todos li > label + [data-subtotal],
-  #todos li:not(:has(> [data-stage], > [data-place], > [data-event], > [data-due], > [data-repeat], > [data-amount], > [data-subtotal])) > details > summary,
-  #todos li:not(:has(> [data-stage], > [data-place], > [data-event], > [data-due], > [data-repeat], > [data-amount], > [data-subtotal])) > [data-subcount] {
+  #todos li:not(:has(> [data-stage], > [data-place], > [data-event], > [data-starts], > [data-due], > [data-repeat], > [data-amount], > [data-subtotal])) > details > summary,
+  #todos li:not(:has(> [data-stage], > [data-place], > [data-event], > [data-starts], > [data-due], > [data-repeat], > [data-amount], > [data-subtotal])) > [data-subcount] {
     margin-left: var(--gutter-lg);
   }
 
@@ -205,6 +207,7 @@ a:has(> s) {
 
 /* When it's due: quiet beside the title; overdue in the error colour (the
    text says "overdue" too, not only the colour). */
+#todos li > [data-starts],
 #todos li > [data-due] {
   white-space: nowrap;
 }

@@ -31,6 +31,9 @@
 -- `amount` (minor units, signed: in positive, out negative; none NULL) and
 -- the account's `currency`, so a row can say its amount without a second
 -- read (20270102000002_todos_amount).
+-- `starts` (not before: a todo not yet startable) and `effective_starts`,
+-- its own else its nearest ancestor's, as a date is carried down
+-- (20270102000005_todos_starts).
 CREATE FUNCTION todo_rows(owner BIGINT) RETURNS TABLE (
     id BIGINT, title TEXT, done BOOLEAN, done_on DATE, due DATE, "position" BIGINT,
     place_ids BIGINT[], places TEXT[], kind_ids BIGINT[], kinds TEXT[],
@@ -40,7 +43,7 @@ CREATE FUNCTION todo_rows(owner BIGINT) RETURNS TABLE (
     repeat_every BIGINT, repeat_unit TEXT, repeat_from TEXT, series_id BIGINT,
     under_history BOOLEAN, current BOOLEAN, list_path BIGINT[], user_id BIGINT, stage TEXT,
     event_id BIGINT, effective_event_id BIGINT, event TEXT, parent_event TEXT,
-    depth INTEGER, amount BIGINT, currency TEXT
+    depth INTEGER, amount BIGINT, currency TEXT, starts DATE, effective_starts DATE
 )
 LANGUAGE sql STABLE
 BEGIN ATOMIC
@@ -72,9 +75,9 @@ BEGIN ATOMIC
     ),
     -- Its own set (ids and names), then its effective one: its own, else
     -- (none of either) its parent's.
-    tree (id, depth, list_path, due, own_place_ids, own_place_names, own_kind_ids, own_kind_names,
+    tree (id, depth, list_path, due, starts, own_place_ids, own_place_names, own_kind_ids, own_kind_names,
           place_ids, place_names, kind_ids, kind_names, event_id, history, under_history) AS (
-        SELECT t.id, 0, ARRAY[t."position", t.id], t.due,
+        SELECT t.id, 0, ARRAY[t."position", t.id], t.due, t.starts,
             COALESCE(op.ids, '{}'), COALESCE(op.names, '{}'),
             COALESCE(ok.ids, '{}'), COALESCE(ok.names, '{}'),
             COALESCE(op.ids, '{}'), COALESCE(op.names, '{}'),
@@ -87,7 +90,7 @@ BEGIN ATOMIC
         WHERE t.user_id = todo_rows.owner AND t.parent_id IS NULL
         UNION ALL
         SELECT c.id, tr.depth + 1, tr.list_path || ARRAY[c."position", c.id],
-            COALESCE(c.due, tr.due),
+            COALESCE(c.due, tr.due), COALESCE(c.starts, tr.starts),
             COALESCE(op.ids, '{}'), COALESCE(op.names, '{}'),
             COALESCE(ok.ids, '{}'), COALESCE(ok.names, '{}'),
             CASE WHEN op.ids IS NULL AND ok.ids IS NULL THEN tr.place_ids ELSE COALESCE(op.ids, '{}') END,
@@ -110,7 +113,7 @@ BEGIN ATOMIC
         t.repeat_every, t.repeat_unit, t.repeat_from, t.series_id,
         tr.under_history, NOT tr.history AND NOT tr.under_history, tr.list_path, t.user_id, t.stage,
         t.event_id, tr.event_id, e.title, pe.title,
-        tr.depth, t.amount, u.currency
+        tr.depth, t.amount, u.currency, t.starts, tr.starts
     FROM tree tr
         JOIN todos t ON t.id = tr.id AND t.user_id = todo_rows.owner
         JOIN users u ON u.id = todo_rows.owner

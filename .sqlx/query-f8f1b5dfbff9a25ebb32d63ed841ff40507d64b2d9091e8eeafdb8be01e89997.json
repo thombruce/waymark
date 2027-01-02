@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id AS \"id!\", title AS \"title!\", done AS \"done!\", due AS \"due?\",\n                   place_ids AS \"place_ids!\", places AS \"places!\", kind_ids AS \"kind_ids!\",\n                   kinds AS \"kinds!\", parent_id AS \"parent_id?\", parent AS \"parent?\",\n                   effective_due AS \"effective_due?\", effective_place_ids AS \"effective_place_ids!\",\n                   effective_kinds AS \"effective_kinds!\",\n                   parent_places AS \"parent_places!\", parent_kinds AS \"parent_kinds!\",\n                   repeat_every AS \"repeat_every?\", repeat_unit AS \"repeat_unit?\",\n                   repeat_from AS \"repeat_from?\", series_id AS \"series_id?\",\n                   stage AS \"stage!\", done_on AS \"done_on?\", event_id AS \"event_id?\", event AS \"event?\",\n                   parent_event AS \"parent_event?\", depth AS \"depth!\", current AS \"current!\",\n                   amount AS \"amount?\", currency AS \"currency!\"\n               FROM todo_rows($1) WHERE current\n            OR (done AND NOT under_history AND done_on > $2)\n         ORDER BY list_path",
+  "query": "SELECT id AS \"id!\", title AS \"title!\", done AS \"done!\", due AS \"due?\",\n                   place_ids AS \"place_ids!\", places AS \"places!\", kind_ids AS \"kind_ids!\",\n                   kinds AS \"kinds!\", parent_id AS \"parent_id?\", parent AS \"parent?\",\n                   effective_due AS \"effective_due?\", effective_place_ids AS \"effective_place_ids!\",\n                   effective_kinds AS \"effective_kinds!\",\n                   parent_places AS \"parent_places!\", parent_kinds AS \"parent_kinds!\",\n                   repeat_every AS \"repeat_every?\", repeat_unit AS \"repeat_unit?\",\n                   repeat_from AS \"repeat_from?\", series_id AS \"series_id?\",\n                   stage AS \"stage!\", done_on AS \"done_on?\", event_id AS \"event_id?\", event AS \"event?\",\n                   parent_event AS \"parent_event?\", depth AS \"depth!\", current AS \"current!\",\n                   amount AS \"amount?\", currency AS \"currency!\",\n                   starts AS \"starts?\", effective_starts AS \"effective_starts?\"\n               FROM todo_rows($1) WHERE id = $2",
   "describe": {
     "columns": [
       {
@@ -170,12 +170,24 @@
         "name": "currency!",
         "type_info": "Text",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 28,
+        "name": "starts?",
+        "type_info": "Date",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 29,
+        "name": "effective_starts?",
+        "type_info": "Date",
+        "origin": "Expression"
       }
     ],
     "parameters": {
       "Left": [
         "Int8",
-        "Date"
+        "Int8"
       ]
     },
     "nullable": [
@@ -206,8 +218,10 @@
       null,
       null,
       null,
+      null,
+      null,
       null
     ]
   },
-  "hash": "22ab1a97752b4e2fb1d4c37d6affcd8ca04011f30df3a1b0f1ad3c1fd5b782f8"
+  "hash": "f8f1b5dfbff9a25ebb32d63ed841ff40507d64b2d9091e8eeafdb8be01e89997"
 }

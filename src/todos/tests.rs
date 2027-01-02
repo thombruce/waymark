@@ -1311,6 +1311,7 @@ async fn a_missing_place_is_a_foreign_key_violation() -> crate::testing::TestRes
         None,
         None,
         None,
+        None,
     )
     .await
     else {
@@ -2269,6 +2270,169 @@ async fn the_terminal_calendar_projects_repeats() -> TestResult {
         lines.iter().filter(|l| *l == "  ↻ Pills · £1.20").count(),
         usize::from(days),
         "{lines:?}"
+    );
+    Ok(())
+}
+
+// A start: not to do before it. Saved on the edit page (never after its
+// due date; alone is fine); the list keeps one not yet started in a
+// closed "Not yet (N)" at the end, its row saying "from …" (describing
+// its checkbox), still ticked and edited there; a sub-task waits with its
+// todo; ↑/↓ stay on one side; a repeating one's next copy keeps its gap;
+// started (today, or done), it's back in the list.
+#[tokio::test]
+async fn a_todo_waits_until_it_starts() -> TestResult {
+    let pool = database().await?;
+    let app = app_on(pool.clone()).await?;
+    let today = crate::dates::today();
+    let days = |n: i64| -> Result<time::Date, BoxError> {
+        Ok(today.checked_add(time::Duration::days(n)).ok_or("date")?)
+    };
+    let (starts, due) = (days(5)?, days(10)?);
+    let save = |id: i64, form: String| {
+        let app = app.clone();
+        async move {
+            Ok::<_, BoxError>(
+                app.oneshot(post(&format!("/todos/{id}/edit"), &form, false)?)
+                    .await?,
+            )
+        }
+    };
+    let list = || {
+        let app = app.clone();
+        async move { body_string(app.oneshot(get("/todos")?).await?).await }
+    };
+    super::insert(&pool, crate::testing::ADA, "Rent", None).await?;
+    super::insert(&pool, crate::testing::ADA, "Milk", None).await?;
+    let res = save(
+        1,
+        format!(
+            "title=Rent&due={due}&starts={starts}&repeat_from=due&repeat_every=1&repeat_unit=month"
+        ),
+    )
+    .await?;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    super::insert_subtask(&pool, crate::testing::ADA, 1, "Transfer")
+        .await?
+        .ok_or("sub-task")?;
+
+    let page = list().await?;
+    let (now, later) = page
+        .split_once(r#"<details id="not-yet">"#)
+        .ok_or("no Not yet")?;
+    assert!(
+        now.contains(r#"<li id="todo-2""#) && !now.contains(r#"<li id="todo-1""#),
+        "{now}"
+    );
+    assert!(
+        later.starts_with("<summary>Not yet (1)</summary>"),
+        "{later}"
+    );
+    assert!(
+        later.contains("Transfer"),
+        "its sub-task waits with it: {later}"
+    );
+    let label = crate::dates::label(starts, today);
+    assert!(
+        later.contains(&format!(
+            r#"<small id="starts-1" data-starts>from <time datetime="{starts}">{label}</time>, due</small>"#
+        )),
+        "{later}"
+    );
+    assert!(
+        later.contains(r#"aria-describedby="starts-1 due-1 repeat-1""#),
+        "{later}"
+    );
+    let todos = super::todos(&pool, crate::testing::ADA).await?;
+    let transfer = todos
+        .iter()
+        .find(|t| t.title == "Transfer")
+        .ok_or("transfer")?;
+    assert_eq!(transfer.effective_starts, Some(starts), "inherited");
+
+    let res = save(2, format!("title=Milk&starts={today}")).await?;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let page = list().await?;
+    assert!(
+        !page.contains(r#"id="starts-2""#),
+        "started today: no label"
+    );
+
+    // ↑ from Milk: Rent, above it, waits apart, so nothing moves.
+    app.clone().oneshot(post("/todos/2/up", "", false)?).await?;
+    assert_eq!(
+        count(&pool, "SELECT position FROM todos WHERE id = 2").await?,
+        2,
+        "not swapped with one not yet started"
+    );
+
+    // Ticked early: done, so back in the list; the next copy keeps its gap.
+    super::set_done(&pool, crate::testing::ADA, 1, true).await?;
+    let copy = super::next_copy(&pool, crate::testing::ADA, 1)
+        .await?
+        .ok_or("copy")?;
+    assert_eq!(
+        count(
+            &pool,
+            &format!("SELECT (due - starts)::bigint FROM todos WHERE id = {copy}")
+        )
+        .await?,
+        5
+    );
+    let page = list().await?;
+    let now = page
+        .split(r#"<details id="not-yet">"#)
+        .next()
+        .unwrap_or_default();
+    assert!(now.contains(r#"<li id="todo-1""#), "the done one: {now}");
+    Ok(())
+}
+
+// A start after its due date, or not a date, is refused at its field; a
+// start alone is fine.
+#[tokio::test]
+async fn a_start_is_checked() -> TestResult {
+    let pool = database().await?;
+    let app = app_on(pool.clone()).await?;
+    let today = crate::dates::today();
+    let days = |n: i64| -> Result<time::Date, BoxError> {
+        Ok(today.checked_add(time::Duration::days(n)).ok_or("date")?)
+    };
+    let (starts, due) = (days(5)?, days(10)?);
+    let save = |id: i64, form: String| {
+        let app = app.clone();
+        async move {
+            Ok::<_, BoxError>(
+                app.oneshot(post(&format!("/todos/{id}/edit"), &form, false)?)
+                    .await?,
+            )
+        }
+    };
+    super::insert(&pool, crate::testing::ADA, "Rent", None).await?;
+    super::insert(&pool, crate::testing::ADA, "Milk", None).await?;
+    // Refused: after its due date, or not a date; a start alone is fine.
+    let res = save(2, format!("title=Milk&due={starts}&starts={due}")).await?;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let refused = body_string(res).await?;
+    assert!(
+        refused.contains(
+            r#"<div id="starts-error" role="alert">Start it on or before its due date.</div>"#
+        ),
+        "{refused}"
+    );
+    assert!(
+        refused.contains(r#"id="starts" name="starts" type="date""#)
+            && refused.contains(r#"aria-invalid="true" aria-describedby="starts-error""#),
+        "{refused}"
+    );
+    let res = save(2, "title=Milk&starts=2027-02-30".to_owned()).await?;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let res = save(2, format!("title=Milk&starts={starts}")).await?;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let form = body_string(app.clone().oneshot(get("/todos/2/edit")?).await?).await?;
+    assert!(
+        form.contains(&format!(r#"name="starts" type="date" value="{starts}""#)),
+        "shown back: {form}"
     );
     Ok(())
 }
