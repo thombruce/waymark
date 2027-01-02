@@ -59,12 +59,11 @@ async fn the_map_shows_a_days_todos_by_place() -> TestResult {
     for absent in ["Check-up", "Eggs", "Wander", "Lost"] {
         assert!(!page.contains(absent), "{absent}: {page}");
     }
-    // The map spans every pin, any day; the slider today to tomorrow.
+    // The map spans every pin, any day.
     assert!(
         page.contains(r#"data-bounds="54.3,-2.8,54.33,-2.74""#),
         "{page}"
     );
-    assert!(page.contains(r#"max="1" value="0""#), "{page}");
     assert!(
         page.contains(r#"<script type="module" src="/assets/map.js?v="#),
         "{page}"
@@ -91,7 +90,7 @@ async fn the_map_shows_a_days_todos_by_place() -> TestResult {
         "{page}"
     );
 
-    // A past day: its own todo, overdue now; the slider starts there.
+    // A past day: its own todo, overdue now.
     let res = app
         .clone()
         .oneshot(get(&format!("/map?day={overdue}"))?)
@@ -102,7 +101,6 @@ async fn the_map_shows_a_days_todos_by_place() -> TestResult {
         page.contains(">Bread</a>") && !page.contains("Milk"),
         "{page}"
     );
-    assert!(page.contains(r#"max="2" value="0""#), "{page}");
     // Today is marked on today's page, and never missing.
     let page = body_string(app.clone().oneshot(get("/map?day=nonsense")?).await?).await?;
     assert!(
@@ -178,5 +176,23 @@ async fn a_places_todos_come_by_date_then_list_order() -> TestResult {
     let stops = crate::todos::at_located_places(&pool, crate::testing::ADA).await?;
     let titles: Vec<&str> = stops.iter().map(|stop| stop.title.as_str()).collect();
     assert_eq!(titles, ["Sooner", "Later", "Undated A", "Undated B"]);
+    Ok(())
+}
+
+// No scrubber: a day's links and its date field move about, the date
+// sending itself once a change settles (with JS; `Show` without).
+#[tokio::test]
+async fn the_map_moves_by_day_not_by_scrubbing() -> TestResult {
+    let (app, _) = shops().await?;
+    let page = body_string(app.oneshot(get("/map")?).await?).await?;
+    assert!(
+        !page.contains("day-slider") && !page.contains("data-offset"),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"hx-trigger="submit, change delay:600ms""#)
+            && page.contains("<button>Show</button>"),
+        "{page}"
+    );
     Ok(())
 }

@@ -9,7 +9,7 @@ use serde::Deserialize;
 use sherwood::{SiteContent, page};
 use time::Date;
 
-use super::model::{When, bounds, pins, span};
+use super::model::{When, bounds, pins};
 use crate::todos::TodoAtPlace;
 use crate::{calendar, dates, todos};
 
@@ -48,21 +48,19 @@ pub async fn show(
 }
 
 fn map(content: &SiteContent, stops: &[TodoAtPlace], day: Date, today: Date) -> Markup {
-    let span = span(stops, day, today);
     let link = |date: Date| format!("/map?day={date}");
     let swap = "#map-day";
     html! {
         h1 { "Map" }
-        // Without JS, a plain GET; with it, htmx swaps just the day's list.
+        // Without JS, a plain GET (`Show`); with it, htmx swaps just the
+        // day's list, on Show or once a changed date settles (Chrome fires
+        // `change` for each part of a date typed).
         form id="day-form" method="get" action="/map"
             hx-get="/map" hx-select=(swap) hx-target=(swap) hx-swap="outerHTML"
-            hx-replace-url="true" hx-sync="this:replace" {
+            hx-replace-url="true" hx-sync="this:replace"
+            hx-trigger="submit, change delay:600ms" {
             label for="day" { "Day" }
             input type="date" id="day" name="day" value=(day) required;
-            // Scrubbing through the days, shown by assets/map.js. No name:
-            // it sets the date, which is what's sent.
-            input type="range" id="day-slider" aria-label="Scrub through days" hidden
-                min="0" max=(span.last) value=(span.offset);
             button { "Show" }
         }
         @if let Some(bounds) = bounds(stops) {
@@ -70,10 +68,9 @@ fn map(content: &SiteContent, stops: &[TodoAtPlace], day: Date, today: Date) -> 
                 data-leaflet=(content.asset_href("vendor/leaflet.js"))
                 data-leaflet-css=(content.asset_href("vendor/leaflet.css")) {}
         }
-        // What the slider found, said after each step (by assets/map.js).
+        // The day and its places, said after each step (by assets/map.js).
         div id="map-status" role="status" {}
-        div id="map-day" data-day=(day) data-from=(span.from) data-last=(span.last)
-            data-offset=(span.offset) {
+        div id="map-day" data-day=(day) {
             // Ids, so htmx gives the link used its focus back after the swap.
             // `show:none`: boosted links otherwise scroll the list to the
             // top, the map off screen.

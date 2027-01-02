@@ -290,17 +290,11 @@ a:has(> s) {
 }
 
 /* The map: Leaflet fills a box of fixed height, broken out of the reading
-   column (Drizzle's .wide); its slider spans the form. */
+   column (Drizzle's .wide). */
 #map {
   height: min(26rem, 60vh);
   margin-block: var(--gutter-md);
   border-radius: var(--radius);
-}
-
-#day-slider:not([hidden]) {
-  display: block;
-  width: 100%;
-  margin-block: var(--gutter-sm);
 }
 
 /* The day's places: each one's todos with when (a <small>); overdue in

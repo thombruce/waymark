@@ -1,8 +1,8 @@
 // The map on /map (Leaflet, with OpenStreetMap's tiles), above the day's
 // list, which works without it: a pin per place in the list
-// (li[data-lat]), its popup the place's todos. The slider steps through the
-// days by setting the date and submitting the form, which htmx answers by
-// swapping the list (#map-day); the pins are redrawn from it. Leaflet's and
+// (li[data-lat]), its popup the place's todos. A step to another day (its
+// links, or the date form, which htmx sends) swaps the list (#map-day); the
+// pins are redrawn from it and the status line says what's there. Leaflet's and
 // its stylesheet's fingerprinted URLs come from the map's data attributes.
 
 // Each map box's setup, as a promise of its Leaflet map and pin layer (or
@@ -69,25 +69,17 @@ function style(when) {
   };
 }
 
-// Bring the controls and pins in line with the day's list; `announce` after
-// a step, so the status line says what changed. A control being used keeps
-// its value: an answer to an earlier step mustn't pull it back.
+// Bring the date field and pins in line with the day's list; `announce`
+// after a step, so the status line says what changed. The date field, while
+// in use, keeps its value: an earlier step's answer mustn't pull it back.
 async function update(announce) {
   const day = document.getElementById("map-day");
   const heading = document.getElementById("map-heading")?.textContent;
   // A failed step swaps in only its message: nothing to follow.
   if (!day || !heading) return;
   const date = document.getElementById("day");
-  const slider = document.getElementById("day-slider");
   const places = day.querySelectorAll("li[data-lat]");
   if (date !== document.activeElement) date.value = day.dataset.day;
-  slider.max = day.dataset.last;
-  if (slider !== document.activeElement) {
-    slider.value = day.dataset.offset;
-    slider.setAttribute("aria-valuetext", heading);
-  }
-  // Nothing to scrub through: one day.
-  slider.hidden = day.dataset.last === "0";
   if (announce) {
     const count = places.length === 1 ? "1 place" : `${places.length} places`;
     document.getElementById("map-status").textContent = `${heading}: ${count}`;
@@ -106,43 +98,11 @@ async function update(announce) {
   }
 }
 
-// Submit the form once input settles for `ms`: a drag or typed date sends
-// one request (and one announcement), not one per step or keystroke.
-let pending;
-function submitSoon(ms) {
-  clearTimeout(pending);
-  pending = setTimeout(() => document.getElementById("day-form")?.requestSubmit(), ms);
-}
-
-// A step of the slider: the day that many days after the span's first, at
-// once in the date field and the slider's spoken value, then the form, which
-// htmx sends (replacing any step still on its way).
-function step(event) {
-  const day = document.getElementById("map-day");
-  if (!day?.dataset.from) return;
-  const date = new Date(`${day.dataset.from}T00:00:00Z`);
-  date.setUTCDate(date.getUTCDate() + Number(event.target.value));
-  const iso = date.toISOString().slice(0, 10);
-  document.getElementById("day").value = iso;
-  event.target.setAttribute("aria-valuetext", iso);
-  submitSoon(150);
-}
-
 // The page, or the day's list swapped in.
 htmx.onLoad((elt) => {
   if (elt.id === "map-day") update(true);
-  else if (elt.querySelector?.("#map-day")) setUp();
+  else if (elt.querySelector?.("#map-day")) update(false);
 });
-
-function setUp() {
-  const slider = document.getElementById("day-slider");
-  if (!slider || slider.dataset.ready) return;
-  slider.dataset.ready = "true";
-  slider.addEventListener("input", step);
-  // Chrome fires change for each part of a date typed: wait for a pause.
-  document.getElementById("day").addEventListener("change", () => submitSoon(600));
-  update(false);
-}
 
 // Leaflet keeps a map until told; release one htmx swaps out.
 htmx.on("htmx:beforeCleanupElement", (event) => {
@@ -152,4 +112,4 @@ htmx.on("htmx:beforeCleanupElement", (event) => {
 });
 // Arriving by a boosted link, this module can run after htmx has already
 // fired its load event for the new page, so set up what's there now too.
-if (document.getElementById("map-day")) setUp();
+if (document.getElementById("map-day")) update(false);
