@@ -122,12 +122,24 @@ pub async fn done(
         // a repeating todo ticked, or one that's gone (deleted elsewhere),
         // with the list (its next copy in its place).
         Ok(todo) if hx.fragment() => {
-            match todo.map(|t| (t.parent_id, t.done && t.repeat().is_some())) {
-                Some((Some(parent), _)) => {
+            // A todo starting later moves between the list and "Not yet"
+            // when ticked or unticked, so it answers with the list too, the
+            // cursor kept on it.
+            let today = crate::dates::today();
+            let moves = |t: &Todo| t.starts.is_some_and(|starts| starts > today);
+            match todo.map(|t| (t.parent_id, t.done && t.repeat().is_some(), moves(&t))) {
+                Some((Some(parent), _, _)) => {
                     item_fragment(&pool, owner, &content, parent, Open::Yes).await
                 }
-                Some((None, false)) => item_fragment(&pool, owner, &content, id, Open::No).await,
-                Some((None, true)) => {
+                Some((None, false, true)) => {
+                    let draft = Draft::default();
+                    let focus = Focus::Todo(id);
+                    list_fragment(&pool, owner, &content, StatusCode::OK, &draft, None, focus).await
+                }
+                Some((None, false, false)) => {
+                    item_fragment(&pool, owner, &content, id, Open::No).await
+                }
+                Some((None, true, _)) => {
                     let next = next_copy(&pool, owner, id).await.ok().flatten();
                     let focus = next.map_or(Focus::None, Focus::Todo);
                     let draft = Draft::default();

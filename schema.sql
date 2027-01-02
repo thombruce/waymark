@@ -219,7 +219,7 @@ CREATE FUNCTION public.todo_rows(owner bigint) RETURNS TABLE(id bigint, title te
              (tr_1.depth + 1),
              (tr_1.list_path || ARRAY[c."position", c.id]),
              COALESCE(c.due, tr_1.due) AS "coalesce",
-             COALESCE(c.starts, tr_1.starts) AS "coalesce",
+             GREATEST(c.starts, tr_1.starts) AS "greatest",
              COALESCE(op.ids, '{}'::bigint[]) AS "coalesce",
              COALESCE(op.names, '{}'::text[]) AS "coalesce",
              COALESCE(ok.ids, '{}'::bigint[]) AS "coalesce",

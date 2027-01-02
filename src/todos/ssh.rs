@@ -179,10 +179,13 @@ pub async fn due(ctx: ScreenContext<Pool>, input: String) -> Result<Outcome, cra
     };
     // One write of the date alone: it can't undo a title edited meanwhile,
     // and a todo deleted meanwhile is refused rather than "done".
-    if todos::set_due(&pool, owner, id, due).await? {
-        Ok(Outcome::Done)
-    } else {
-        Ok(Outcome::Rejected(format!("There's no todo #{id}.")))
+    match todos::set_due(&pool, owner, id, due).await? {
+        Some(Ok(())) => Ok(Outcome::Done),
+        Some(Err(starts)) => Ok(Outcome::Rejected(format!(
+            "#{id} starts {}: give a date on or after it.",
+            dates::label(starts, dates::today())
+        ))),
+        None => Ok(Outcome::Rejected(format!("There's no todo #{id}."))),
     }
 }
 

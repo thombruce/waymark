@@ -241,10 +241,32 @@ pub async fn update(
 
 // Just its due date (the terminal's `w`), so it can't undo a title edited
 // meanwhile; false if it's gone.
-pub async fn set_due(pool: &Pool, owner: Owner, id: i64, due: Option<Date>) -> Result<bool, Error> {
+pub async fn set_due(
+    pool: &Pool,
+    owner: Owner,
+    id: i64,
+    due: Option<Date>,
+) -> Result<Option<Result<(), Date>>, Error> {
+    // None if it's gone; Err(its start) if the date is before it (the
+    // `CHECK` would refuse it as a failure).
     let mut tx = pool.begin().await?;
     db::write_lock(&mut tx, owner).await?;
-    let saved = sqlx::query!(
+    let starts = sqlx::query_scalar!(
+        "SELECT starts FROM todos WHERE id = $1 AND user_id = $2",
+        id,
+        owner.id()
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(starts) = starts else {
+        return Ok(None);
+    };
+    if let (Some(starts), Some(due)) = (starts, due)
+        && due < starts
+    {
+        return Ok(Some(Err(starts)));
+    }
+    sqlx::query!(
         "UPDATE todos SET due = $1 WHERE id = $2 AND user_id = $3",
         due,
         id,
@@ -253,7 +275,7 @@ pub async fn set_due(pool: &Pool, owner: Owner, id: i64, due: Option<Date>) -> R
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(saved.rows_affected() > 0)
+    Ok(Some(Ok(())))
 }
 
 // Ticked or not; None if it's gone. Ticking a repeating one makes its next
@@ -514,7 +536,7 @@ pub async fn swap_with_neighbour(
     let mut tx = pool.begin().await?;
     db::write_lock(&mut tx, owner).await?;
     let found = sqlx::query!(
-        "SELECT position, parent_id, starts FROM todos WHERE id = $1 AND user_id = $2",
+        "SELECT position, parent_id, starts, done FROM todos WHERE id = $1 AND user_id = $2",
         id,
         owner.id()
     )
@@ -524,16 +546,17 @@ pub async fn swap_with_neighbour(
         return Ok(false);
     };
     // Among its siblings: the list's todos, or one parent's sub-tasks. The
-    // list shows those not yet started apart ("Not yet"), so a todo's
-    // neighbour is one on the same side of today.
+    // list shows those not yet started apart ("Not yet": open, starting
+    // after today, `Todo::not_yet`'s rule, kept in step here), so a todo's
+    // neighbour is one on the same side.
     let today = crate::dates::today();
-    let started = found.starts.is_none_or(|starts| starts <= today);
+    let started = found.done || found.starts.is_none_or(|starts| starts <= today);
     let neighbour = match direction {
         Direction::Up => sqlx::query!(
             "SELECT t.id, t.position FROM todos t
              WHERE t.position < $1 AND t.parent_id IS NOT DISTINCT FROM $2 AND t.user_id = $3
                  AND NOT is_history(t)
-                 AND (t.parent_id IS NOT NULL OR (t.starts IS NULL OR t.starts <= $4) = $5)
+                 AND (t.parent_id IS NOT NULL OR (t.done OR t.starts IS NULL OR t.starts <= $4) = $5)
              ORDER BY t.position DESC, t.id DESC LIMIT 1",
             found.position,
             found.parent_id,
@@ -548,7 +571,7 @@ pub async fn swap_with_neighbour(
             "SELECT t.id, t.position FROM todos t
              WHERE t.position > $1 AND t.parent_id IS NOT DISTINCT FROM $2 AND t.user_id = $3
                  AND NOT is_history(t)
-                 AND (t.parent_id IS NOT NULL OR (t.starts IS NULL OR t.starts <= $4) = $5)
+                 AND (t.parent_id IS NOT NULL OR (t.done OR t.starts IS NULL OR t.starts <= $4) = $5)
              ORDER BY t.position, t.id LIMIT 1",
             found.position,
             found.parent_id,

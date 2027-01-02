@@ -2436,3 +2436,103 @@ async fn a_start_is_checked() -> TestResult {
     );
     Ok(())
 }
+
+// Start dates' edges: a start on its due date is fine; ticked early, a
+// todo is in the list, with no "from", and ↑/↓ treat it as started; a
+// todo not yet started doesn't move down past one started; a tick or
+// untick that moves a row between the sections answers with the list,
+// "Not yet" opened when the cursor goes into it; a sub-task starts no
+// earlier than its todo; over SSH, a date before the start is refused.
+#[tokio::test]
+async fn starts_at_the_edges() -> TestResult {
+    let pool = database().await?;
+    let app = app_on(pool.clone()).await?;
+    let today = crate::dates::today();
+    let later = today.checked_add(time::Duration::days(5)).ok_or("date")?;
+    let sooner = today.checked_add(time::Duration::days(2)).ok_or("date")?;
+    // Rent (1) starts later; Milk (2) below it.
+    super::insert(&pool, crate::testing::ADA, "Rent", None).await?;
+    super::insert(&pool, crate::testing::ADA, "Milk", None).await?;
+    let res = app
+        .clone()
+        .oneshot(post(
+            "/todos/1/edit",
+            &format!("title=Rent&due={later}&starts={later}"),
+            false,
+        )?)
+        .await?;
+    assert_eq!(
+        res.status(),
+        StatusCode::SEE_OTHER,
+        "a start on its due date"
+    );
+
+    // ↓ from Rent: Milk is on the other side, so nothing moves.
+    app.clone()
+        .oneshot(post("/todos/1/down", "", false)?)
+        .await?;
+    assert_eq!(
+        count(&pool, "SELECT position FROM todos WHERE id = 1").await?,
+        1
+    );
+
+    // Ticked early: the list answers (Rent moves into it), its cursor on
+    // Rent, no "from"; ↑ from Milk now swaps with it.
+    let res = app
+        .clone()
+        .oneshot(post("/todos/1/done", "done=on", true)?)
+        .await?;
+    let list = body_string(res).await?;
+    assert!(list.starts_with(r#"<section id="todos">"#), "{list}");
+    assert!(
+        !list.contains(r#"id="not-yet""#) && !list.contains(r#"id="starts-1""#),
+        "{list}"
+    );
+    assert!(
+        list.contains(r#"id="done-1" name="done" checked autocomplete="off" autofocus"#),
+        "{list}"
+    );
+    app.clone().oneshot(post("/todos/2/up", "", false)?).await?;
+    assert_eq!(
+        count(&pool, "SELECT position FROM todos WHERE id = 2").await?,
+        1,
+        "swapped"
+    );
+    // And Rent, done, moves among the started too.
+    app.clone().oneshot(post("/todos/1/up", "", false)?).await?;
+    assert_eq!(
+        count(&pool, "SELECT position FROM todos WHERE id = 1").await?,
+        1,
+        "back"
+    );
+
+    // Unticked: back in "Not yet", opened, as the cursor's on it.
+    let res = app
+        .clone()
+        .oneshot(post("/todos/1/done", "", true)?)
+        .await?;
+    let list = body_string(res).await?;
+    assert!(list.contains(r#"<details id="not-yet" open>"#), "{list}");
+
+    // A sub-task's earlier start doesn't start it before its todo.
+    let sub = super::insert_subtask(&pool, crate::testing::ADA, 1, "Transfer")
+        .await?
+        .ok_or("sub-task")?;
+    exec(
+        &pool,
+        &format!("UPDATE todos SET starts = '{sooner}' WHERE id = {sub}"),
+    )
+    .await?;
+    let todos = super::todos(&pool, crate::testing::ADA).await?;
+    let transfer = todos.iter().find(|t| t.id == sub).ok_or("transfer")?;
+    assert_eq!(transfer.effective_starts, Some(later));
+
+    // Over SSH, a date before its start is refused, not failed.
+    let ctx = crate::testing::ssh(&pool, Some("ada")).await?;
+    let refused = crate::todos::ssh::due(ctx, format!("1 {today}")).await?;
+    assert!(
+        matches!(&refused, sherwood::Outcome::Rejected(why) if why.starts_with("#1 starts")),
+        "{refused:?}"
+    );
+    Ok(())
+}

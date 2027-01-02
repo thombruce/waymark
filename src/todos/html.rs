@@ -68,7 +68,7 @@ pub(super) fn list(
                 button { "Add" }
             }
             @if top.is_empty() {
-                p { "Nothing to do." @if !later.is_empty() { " Some later." } }
+                p { @if later.is_empty() { "Nothing to do." } @else { "Nothing to do now." } }
             } @else {
                 // Draggable with JS (assets/todos.js, which loads SortableJS
                 // from this URL); the ↑/↓ buttons work without.
@@ -82,7 +82,10 @@ pub(super) fn list(
             // Not draggable (no `data-sortable`): their order waits with
             // them; ↑/↓ move among them.
             @if !later.is_empty() {
-                details id="not-yet" {
+                // Open when the cursor goes to one of them (a repeating
+                // todo's next copy, or one just unticked): a hidden
+                // checkbox can't take it.
+                details id="not-yet" open[later.iter().any(|t| focus == Focus::Todo(t.id))] {
                     summary { "Not yet (" (later.len()) ")" }
                     ul {
                         @for todo in later {

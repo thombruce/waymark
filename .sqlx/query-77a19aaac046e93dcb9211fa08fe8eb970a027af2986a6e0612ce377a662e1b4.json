@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT t.id, t.position FROM todos t\n             WHERE t.position < $1 AND t.parent_id IS NOT DISTINCT FROM $2 AND t.user_id = $3\n                 AND NOT is_history(t)\n                 AND (t.parent_id IS NOT NULL OR (t.starts IS NULL OR t.starts <= $4) = $5)\n             ORDER BY t.position DESC, t.id DESC LIMIT 1",
+  "query": "SELECT t.id, t.position FROM todos t\n             WHERE t.position < $1 AND t.parent_id IS NOT DISTINCT FROM $2 AND t.user_id = $3\n                 AND NOT is_history(t)\n                 AND (t.parent_id IS NOT NULL OR (t.done OR t.starts IS NULL OR t.starts <= $4) = $5)\n             ORDER BY t.position DESC, t.id DESC LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -40,5 +40,5 @@
       false
     ]
   },
-  "hash": "420b0f32debcfcf9572709a3734ad38da0474a684adae8747ce7019d9075246e"
+  "hash": "77a19aaac046e93dcb9211fa08fe8eb970a027af2986a6e0612ce377a662e1b4"
 }

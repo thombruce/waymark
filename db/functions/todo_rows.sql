@@ -31,9 +31,9 @@
 -- `amount` (minor units, signed: in positive, out negative; none NULL) and
 -- the account's `currency`, so a row can say its amount without a second
 -- read (20270102000002_todos_amount).
--- `starts` (not before: a todo not yet startable) and `effective_starts`,
--- its own else its nearest ancestor's, as a date is carried down
--- (20270102000005_todos_starts).
+-- `starts` (not before: a todo not meant to be done yet) and
+-- `effective_starts`, the latest of its own and its ancestors' (a sub-task
+-- can't start before its todo; NULLs ignored) (20270102000005_todos_starts).
 CREATE FUNCTION todo_rows(owner BIGINT) RETURNS TABLE (
     id BIGINT, title TEXT, done BOOLEAN, done_on DATE, due DATE, "position" BIGINT,
     place_ids BIGINT[], places TEXT[], kind_ids BIGINT[], kinds TEXT[],
@@ -90,7 +90,7 @@ BEGIN ATOMIC
         WHERE t.user_id = todo_rows.owner AND t.parent_id IS NULL
         UNION ALL
         SELECT c.id, tr.depth + 1, tr.list_path || ARRAY[c."position", c.id],
-            COALESCE(c.due, tr.due), COALESCE(c.starts, tr.starts),
+            COALESCE(c.due, tr.due), GREATEST(c.starts, tr.starts),
             COALESCE(op.ids, '{}'), COALESCE(op.names, '{}'),
             COALESCE(ok.ids, '{}'), COALESCE(ok.names, '{}'),
             CASE WHEN op.ids IS NULL AND ok.ids IS NULL THEN tr.place_ids ELSE COALESCE(op.ids, '{}') END,
