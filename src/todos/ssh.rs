@@ -29,9 +29,6 @@ pub async fn text(ctx: ScreenContext<Pool>) -> Result<Text<'static>, crate::db::
         Line::styled("Pick a todo by its #number.", dim),
         Line::default(),
     ];
-    if todos.is_empty() {
-        lines.push(Line::from("Nothing to do."));
-    }
     let today = dates::today();
     // In list order, depth first: each todo, then its sub-tasks, theirs.
     // A todo not yet started is left out with its sub-tasks (as the web's
@@ -50,7 +47,18 @@ pub async fn text(ctx: ScreenContext<Pool>) -> Result<Text<'static>, crate::db::
         }
         id
     };
-    for todo in todos.iter().filter(|t| !waiting.contains(&top(t.id))) {
+    let shown: Vec<&Todo> = todos
+        .iter()
+        .filter(|t| !waiting.contains(&top(t.id)))
+        .collect();
+    if shown.is_empty() {
+        lines.push(Line::from(if waiting.is_empty() {
+            "Nothing to do."
+        } else {
+            "Nothing to do now."
+        }));
+    }
+    for todo in shown {
         let own = subs.get(&todo.id).map_or(&[][..], Vec::as_slice);
         lines.push(line(todo, own, today));
     }

@@ -2673,3 +2673,109 @@ async fn waiting_todos_stay_out_of_the_way() -> TestResult {
     );
     Ok(())
 }
+
+// Waiting todos' edges: a checklist row says when it starts (a sub-task
+// by its todo's), a tick on a sub-task inside "Not yet" keeps it open as
+// an open one sent does, "Nothing to do here now." when all wait; the
+// board counts under To do and says a moved card is off it; SSH's list
+// hides a waiting todo's every level, "Nothing to do now."; SSH's map
+// shows one starting today and counts the rest.
+#[tokio::test]
+async fn waiting_todos_at_the_edges() -> TestResult {
+    let pool = database().await?;
+    let app = app_on(pool.clone()).await?;
+    let today = crate::dates::today();
+    let later = today.checked_add(time::Duration::days(5)).ok_or("date")?;
+    // Rent (1) > Transfer (2) > Receipt (3) wait; Milk (4) starts today;
+    // Rent and Milk at Home (1), only Rent at Office (2).
+    exec(
+        &pool,
+        &format!(
+            "INSERT INTO places (user_id, name, lat, lon) VALUES (1, 'Home', 54.3, -2.7), (1, 'Office', 54.4, -2.8);
+             INSERT INTO todos (user_id, title, position, starts) VALUES (1, 'Rent', 1, '{later}');
+             INSERT INTO todos (user_id, title, position, parent_id) VALUES (1, 'Transfer', 1, 1);
+             INSERT INTO todos (user_id, title, position, parent_id) VALUES (1, 'Receipt', 1, 2);
+             INSERT INTO todos (user_id, title, position, starts) VALUES (1, 'Milk', 2, '{today}');
+             INSERT INTO todo_places (user_id, todo_id, place_id) VALUES (1, 1, 1), (1, 4, 1), (1, 1, 2);"
+        ),
+    )
+    .await?;
+    let tick = |form: &'static str| {
+        let app = app.clone();
+        async move { body_string(app.oneshot(post("/places/1/tick", form, true)?).await?).await }
+    };
+    let label = crate::dates::label(later, today);
+    let place = body_string(app.clone().oneshot(get("/places/1")?).await?).await?;
+    assert!(place.contains(&format!(r#"<small id="starts-1" data-starts>from <time datetime="{later}">{label}</time></small>"#)), "{place}");
+    assert!(
+        place.contains(r#"id="starts-2""#),
+        "Transfer by its todo's: {place}"
+    );
+    assert!(place.contains(r#"aria-describedby="starts-1""#), "{place}");
+    assert!(
+        tick("todo=2&done=on")
+            .await?
+            .contains(r#"<details id="here-not-yet" open>"#),
+        "a sub-task's tick"
+    );
+    assert!(
+        !tick("todo=4&done=on")
+            .await?
+            .contains(r#"<details id="here-not-yet" open>"#)
+    );
+    assert!(
+        tick("todo=4&done=&open=on")
+            .await?
+            .contains(r#"<details id="here-not-yet" open>"#),
+        "kept open"
+    );
+    let office = body_string(app.clone().oneshot(get("/places/2")?).await?).await?;
+    assert!(
+        office.contains("<p>Nothing to do here now.</p>"),
+        "{office}"
+    );
+
+    let board = body_string(app.clone().oneshot(get("/board")?).await?).await?;
+    let to_do = board
+        .split(r#"id="column-doing""#)
+        .next()
+        .unwrap_or_default();
+    assert!(
+        to_do.contains("<p data-waiting>1 not yet started</p>"),
+        "under To do: {board}"
+    );
+    let res = app
+        .clone()
+        .oneshot(post("/board/1/move", "to=todo", true)?)
+        .await?;
+    assert!(
+        body_string(res)
+            .await?
+            .contains(">Moved Rent to To do; not yet started, so off the board.</p>")
+    );
+
+    let ssh = || crate::testing::ssh(&pool, Some("ada"));
+    let map = crate::map::ssh::text(ssh().await?).await?;
+    let lines: Vec<String> = map.lines.iter().map(ToString::to_string).collect();
+    assert!(
+        lines.iter().any(|l| l.contains("Milk")),
+        "starting today: {lines:?}"
+    );
+    assert!(
+        lines.iter().any(|l| l == "2 not yet started"),
+        "Rent once though at two places, and Receipt (the map lists sub-tasks; Transfer's done): {lines:?}"
+    );
+    exec(
+        &pool,
+        &format!("UPDATE todos SET starts = '{later}' WHERE id = 4"),
+    )
+    .await?;
+    let list = super::ssh::text(ssh().await?).await?;
+    let lines: Vec<String> = list.lines.iter().map(ToString::to_string).collect();
+    assert!(
+        !lines.iter().any(|l| l.contains("Receipt")),
+        "every level: {lines:?}"
+    );
+    assert!(lines.iter().any(|l| l == "Nothing to do now."), "{lines:?}");
+    Ok(())
+}

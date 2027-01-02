@@ -259,12 +259,7 @@ pub(super) fn item(
                 }
             }
             @if let Some(starts) = todo.starts_later(today) {
-                // "from 27 Jan, due 1 Feb": the date beside it is read as its
-                // due date, not the start's end.
-                small id=(format!("starts-{}", todo.id)) data-starts {
-                    "from " time datetime=(starts) { (dates::label(starts, today)) }
-                    @if todo.due.is_some() { ", due" }
-                }
+                (starts_date(todo.id, starts, todo.due.is_some(), today))
             }
             @if let Some(due) = &todo.due {
                 (due_date(todo.id, *due, todo.done, today))
@@ -418,6 +413,18 @@ fn described_by(todo: &Todo, today: Date) -> Option<String> {
     .flatten()
     .collect();
     (!ids.is_empty()).then(|| ids.join(" "))
+}
+
+// When a todo starts, while that's to come: "from 27 Jan", and ", due"
+// when its due date follows, so that date is read as such, not the start's
+// end. The id lets the checkbox be described by it.
+pub fn starts_date(todo_id: i64, starts: Date, due_follows: bool, today: Date) -> Markup {
+    html! {
+        small id=(format!("starts-{todo_id}")) data-starts {
+            "from " time datetime=(starts) { (dates::label(starts, today)) }
+            @if due_follows { ", due" }
+        }
+    }
 }
 
 // When a todo is due, short ("30 Dec"); one not done by then says so, in

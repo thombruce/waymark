@@ -170,7 +170,16 @@ pub async fn move_to(
     }
     match read(&pool, owner).await {
         Ok(list) => {
-            let said = format!("Moved {title} to {}.", to.name());
+            // Moved, but not yet started (unticked, say): off the board.
+            let waiting = list.iter().any(|t| t.id == id && t.not_yet(dates::today()));
+            let said = if waiting {
+                format!(
+                    "Moved {title} to {}; not yet started, so off the board.",
+                    to.name()
+                )
+            } else {
+                format!("Moved {title} to {}.", to.name())
+            };
             // Its contents swapped, not the element: a live region replaced
             // whole often goes unannounced.
             Html(html! {
