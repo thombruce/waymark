@@ -68,6 +68,10 @@ fn line(todo: &Todo, subs: &[&Todo], today: Date) -> Line<'static> {
         line.push_str(" · ↻ ");
         line.push_str(&rule.label());
     }
+    if let Some(money) = todo.money() {
+        line.push_str(" · ");
+        line.push_str(&money);
+    }
     if !subs.is_empty() {
         let done = subs.iter().filter(|sub| sub.done).count();
         line.push_str(" · ");
@@ -592,6 +596,9 @@ mod tests {
         )
         .await?;
         assert_eq!(lines(&pool).await?, ["#1 ☐ Milk · at Tesco"]);
+        // And its amount.
+        crate::testing::exec(&pool, "UPDATE todos SET amount = -120").await?;
+        assert_eq!(lines(&pool).await?, ["#1 ☐ Milk · at Tesco · £1.20"]);
         Ok(())
     }
 

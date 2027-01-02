@@ -46,6 +46,9 @@ jobs:
       # the service's own pg_dump): out of step with migrations/ fails.
       - run: SCHEMA_DUMP="docker exec ${{ job.services.postgres.id }} pg_dump -U waymark waymark" scripts/schema.sh
       - run: git diff --exit-code schema.sql
+      # db/functions/ holds the functions' current definitions; the latest
+      # migration making each must contain its file verbatim.
+      - run: scripts/functions.sh
       - run: cargo fmt --all -- --check
       # Denied restriction lints fail here; pedantic/nursery stay warnings by design.
       # --locked: a Cargo.lock pointing at local checkouts (the gitignored

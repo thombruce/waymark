@@ -82,6 +82,37 @@ pub(super) fn list(
 // Each todo's sub-tasks, by its id, in list order.
 pub type Tree<'a> = HashMap<i64, Vec<&'a Todo>>;
 
+// The amounts of every open sub-task below `id`, at all levels, costs and
+// income apart (a shop's costs and a refund each said, not netted): "sub-
+// tasks £1.20 · +£5.00". None when none has one. Beside the todo's own
+// amount, not added to it.
+pub fn subtotal(tree: &Tree<'_>, id: i64, currency: &str) -> Option<String> {
+    fn walk(tree: &Tree<'_>, id: i64, costs: &mut Option<i64>, income: &mut Option<i64>) {
+        for sub in tree.get(&id).into_iter().flatten() {
+            if let Some(amount) = sub.amount.filter(|_| !sub.done) {
+                let total = if amount > 0 {
+                    &mut *income
+                } else {
+                    &mut *costs
+                };
+                // ponytail: past i64 (~92,000 amounts at the 12-digit most),
+                // the total stops growing rather than wrapping or saying
+                // nothing; checked, with an "over" marker, if that's real.
+                *total = Some(total.unwrap_or(0).saturating_add(amount));
+            }
+            walk(tree, sub.id, costs, income);
+        }
+    }
+    let (mut costs, mut income) = (None, None);
+    walk(tree, id, &mut costs, &mut income);
+    let said: Vec<String> = [costs, income]
+        .into_iter()
+        .flatten()
+        .map(|total| crate::money::format(total, currency))
+        .collect();
+    (!said.is_empty()).then(|| format!("sub-tasks {}", said.join(" · ")))
+}
+
 pub fn tree(todos: &[Todo]) -> Tree<'_> {
     let mut subs: Tree<'_> = HashMap::new();
     for todo in todos {
@@ -109,8 +140,9 @@ pub fn fields(title_label: &str, draft: &Draft, problem: Option<Refusal>, focus:
     let title_marks = Marks::of(problem, "title");
     let due_marks = Marks::of(problem, "due");
     html! {
-        // The repeat fields' messages are shown in their fieldset.
-        @if let Some(problem) = problem.filter(|p| !p.field.starts_with("repeat_")) {
+        // The repeat fields' and the amount's messages are shown in their
+        // fieldsets, beside them.
+        @if let Some(problem) = problem.filter(|p| !p.field.starts_with("repeat_") && p.field != "amount") {
             (problem.error())
         }
         label for="title" { (title_label) }
@@ -202,6 +234,12 @@ pub(super) fn item(
             }
             @if let Some(rule) = todo.repeat() {
                 small id=(format!("repeat-{}", todo.id)) data-repeat { "↻ " (rule.label()) }
+            }
+            @if let Some(money) = todo.money() {
+                small id=(format!("amount-{}", todo.id)) data-amount { (money) }
+            }
+            @if let Some(total) = subtotal(tree, todo.id, &todo.currency) {
+                small data-subtotal { (total) }
             }
             a href=(format!("/todos/{}/edit", todo.id))
                 aria-label=(format!("Edit: {}", todo.title)) {
@@ -335,6 +373,7 @@ fn described_by(todo: &Todo) -> Option<String> {
         todo.own_event().map(|_| format!("event-{}", todo.id)),
         todo.due.as_ref().map(|_| format!("due-{}", todo.id)),
         todo.repeat().map(|_| format!("repeat-{}", todo.id)),
+        todo.amount.map(|_| format!("amount-{}", todo.id)),
     ]
     .into_iter()
     .flatten()

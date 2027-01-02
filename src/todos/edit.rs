@@ -17,6 +17,7 @@ use sherwood::form::Marks;
 use sherwood::{SiteContent, page};
 use time::Date;
 
+use crate::money::Direction;
 use crate::places::kinds::{self, Kind};
 use crate::places::{self, Place};
 use crate::todos::repeat::{self, Repeat};
@@ -88,7 +89,34 @@ fn saved_draft(todo: &Todo) -> Draft {
         repeat_every: repeat.map_or_else(|| "1".to_owned(), |r| r.every.to_string()),
         repeat_unit: repeat.map_or("week", |r| r.unit.column()).to_owned(),
         event: todo.event_id.map(|id| id.to_string()).unwrap_or_default(),
+        amount: todo
+            .amount
+            .map(|amount| crate::money::field(amount, &todo.currency))
+            .unwrap_or_default(),
+        direction: todo
+            .amount
+            .map_or(Direction::Cost, Direction::of)
+            .key()
+            .to_owned(),
     }
+}
+
+// The amount as drafted: none, or minor units signed by its direction (a
+// todo's default is a cost).
+fn amount(draft: &Draft, currency: &str) -> Result<Option<i64>, Refusal> {
+    let refused = |message| Refusal {
+        field: "amount",
+        message,
+    };
+    let amount = crate::money::parse(&draft.amount, currency).map_err(refused)?;
+    let direction = Direction::from_form(&draft.direction, Direction::Cost);
+    amount
+        .map(|amount| {
+            direction
+                .sign(amount)
+                .ok_or_else(|| refused("That's too large an amount."))
+        })
+        .transpose()
 }
 
 // The event picker's value: an event's id, or empty for none (a sub-task's
@@ -189,9 +217,10 @@ pub async fn save(
     let event = pick_event(&draft.event, &loaded);
     let checked = todos::check(&draft).and_then(|(title, due)| {
         let repeat = repeat_rule(&draft, due, &loaded.todo)?;
-        Ok((title, due, at?, repeat, event?))
+        let amount = amount(&draft, &loaded.todo.currency)?;
+        Ok((title, due, at?, repeat, event?, amount))
     });
-    let (title, due, at, repeat, event) = match checked {
+    let (title, due, at, repeat, event, amount) = match checked {
         Ok(checked) => checked,
         Err(refusal) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
@@ -205,7 +234,7 @@ pub async fn save(
             );
         }
     };
-    match todos::update(&pool, owner, id, &title, due, at, repeat, event).await {
+    match todos::update(&pool, owner, id, &title, due, at, repeat, event, amount).await {
         Ok(true) => Redirect::to(&back_to(&loaded.todo)).into_response(),
         Ok(false) => gone(&content),
         // The place, kind or event was deleted after the check above: the
@@ -328,6 +357,7 @@ fn edit_page(
             (where_picker(todo, places, kinds, draft, problem))
             p { a href="/places" { "Add or change places" } }
             (event_picker(todo, events, draft, problem))
+            (amount_fields(todo, draft, problem))
             // A todo repeats (its sub-tasks come again with it).
             @if parent.is_none() { (repeat_fields(draft, problem, history)) }
             button { "Save" }
@@ -438,6 +468,34 @@ fn where_picker(
                 }
             }
             @if places.is_empty() && kinds.is_empty() { p { "No places yet." } }
+        }
+    }
+}
+
+// What it costs or brings in: an amount in the account's currency, and
+// which way (a cost unless said otherwise); empty for none.
+fn amount_fields(todo: &Todo, draft: &Draft, problem: Option<Refusal>) -> Markup {
+    let marks = Marks::of(problem, "amount");
+    let direction = Direction::from_form(&draft.direction, Direction::Cost);
+    html! {
+        fieldset {
+            legend { "Amount (optional)" }
+            @if let Some(problem) = problem.filter(|p| p.field == "amount") {
+                (problem.error())
+            }
+            label for="amount" { "In " (todo.currency) }
+            input id="amount" name="amount" value=(draft.amount) inputmode="decimal"
+                autocomplete="off" placeholder="12.50"
+                autofocus[marks.focus]
+                aria-invalid=[marks.invalid] aria-describedby=[marks.described];
+            @for (value, label) in [(Direction::Cost, "A cost"), (Direction::Income, "Income")] {
+                @let id = format!("direction-{}", value.key());
+                div {
+                    input type="radio" id=(id) name="direction" value=(value.key())
+                        checked[direction == value];
+                    label for=(id) { (label) }
+                }
+            }
         }
     }
 }

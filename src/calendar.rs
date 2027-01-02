@@ -247,6 +247,9 @@ fn day_todos(todos: Option<&Vec<&Todo>>, cut: bool) -> Markup {
                             title=[cut.then(|| todo.label())] {
                             @if todo.done { s { (todo.label()) } } @else { (todo.label()) }
                         }
+                        @if let Some(money) = todo.money() {
+                            " " small data-amount { (money) }
+                        }
                     }
                 }
             }
@@ -291,7 +294,10 @@ pub async fn text(ctx: ScreenContext<Pool>) -> Result<Text<'static>, crate::db::
         }
         for todo in days.get(day).into_iter().flatten() {
             let mark = if todo.done { "☑" } else { "☐" };
-            let line = format!("  #{} {mark} {}", todo.id, todo.label());
+            let money = todo
+                .money()
+                .map_or_else(String::new, |money| format!(" · {money}"));
+            let line = format!("  #{} {mark} {}{money}", todo.id, todo.label());
             lines.push(if todo.done {
                 Line::styled(line, dim.add_modifier(Modifier::CROSSED_OUT))
             } else {
@@ -374,6 +380,11 @@ mod tests {
             lines.last().map(String::as_str),
             Some("  #1 ☐ Today's thing")
         );
+        // With its amount, when it has one.
+        crate::testing::exec(&pool, "UPDATE todos SET amount = -999 WHERE id = 1").await?;
+        let text = super::text(crate::testing::ssh(&pool, Some("ada")).await?).await?;
+        let last = text.lines.last().map(ToString::to_string);
+        assert_eq!(last.as_deref(), Some("  #1 ☐ Today's thing · £9.99"));
         let party = lines.iter().position(|l| l == "  ◆ Party");
         assert!(
             party.is_some_and(|at| lines

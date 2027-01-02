@@ -92,12 +92,12 @@ main > form {
   }
 }
 
-/* Phones: a row's details (its place, date, sub-task count) take a second
+/* Phones: a row's details (its place, date, amount, sub-task count) take a second
    line under the title (a zero-height break before them, order 1), so the
    first keeps the checkbox, title and controls; the open sub-tasks follow
    (order 2). Indented to the title. */
 @media (width < 36rem) {
-  #todos li:has(> details, > [data-subcount], > [data-stage], > [data-place], > [data-event], > [data-due], > [data-repeat])::before {
+  #todos li:has(> details, > [data-subcount], > [data-stage], > [data-place], > [data-event], > [data-due], > [data-repeat], > [data-amount], > [data-subtotal])::before {
     content: "";
     order: 1;
     flex-basis: 100%;
@@ -109,7 +109,9 @@ main > form {
   #todos li > [data-place],
   #todos li > [data-event],
   #todos li > [data-due],
-  #todos li > [data-repeat] {
+  #todos li > [data-repeat],
+  #todos li > [data-amount],
+  #todos li > [data-subtotal] {
     order: 1;
   }
 
@@ -119,8 +121,10 @@ main > form {
   #todos li > label + [data-event],
   #todos li > label + [data-due],
   #todos li > label + [data-repeat],
-  #todos li:not(:has(> [data-stage], > [data-place], > [data-event], > [data-due], > [data-repeat])) > details > summary,
-  #todos li:not(:has(> [data-stage], > [data-place], > [data-event], > [data-due], > [data-repeat])) > [data-subcount] {
+  #todos li > label + [data-amount],
+  #todos li > label + [data-subtotal],
+  #todos li:not(:has(> [data-stage], > [data-place], > [data-event], > [data-due], > [data-repeat], > [data-amount], > [data-subtotal])) > details > summary,
+  #todos li:not(:has(> [data-stage], > [data-place], > [data-event], > [data-due], > [data-repeat], > [data-amount], > [data-subtotal])) > [data-subcount] {
     margin-left: var(--gutter-lg);
   }
 
@@ -162,11 +166,14 @@ main > form {
   color: var(--color-link-hover);
 }
 
-/* Where it is, what for, how it repeats, when: each a <small>
-   (Drizzle's: small and quiet) beside the title, kept whole in the row. */
+/* Where it is, what for, how it repeats, when, what it costs: each a
+   <small> (Drizzle's: small and quiet) beside the title, kept whole in the
+   row. */
 #todos li > [data-place],
 #todos li > [data-event],
-#todos li > [data-repeat] {
+#todos li > [data-repeat],
+:is(#todos, #here) li > [data-amount],
+#todos li > [data-subtotal] {
   white-space: nowrap;
 }
 

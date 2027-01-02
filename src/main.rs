@@ -27,6 +27,7 @@ mod dates;
 mod db;
 mod events;
 mod map;
+mod money;
 mod pages;
 mod places;
 mod todos;
