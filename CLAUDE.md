@@ -17,7 +17,7 @@ Its plan lives outside any repo, in `../plans/waymark.md` (private); engine need
 
 ## Working on the engine alongside
 
-The gitignored `.cargo/config.toml` patches `sherwood` and `drizzle-css` to the sibling checkouts; see `../CLAUDE.md` for the lockfile gotchas (never commit a path-sourced `Cargo.lock`).
+The gitignored `.cargo/config.toml` (here, or a parent directory's: in a bare layout, `waymark.git/.cargo/config.toml`, shared by its worktrees, which cargo merges in) patches `sherwood` and `drizzle-css` to the sibling checkouts; see `../CLAUDE.md` for the lockfile gotchas (never commit a path-sourced `Cargo.lock`).
 
 ## Architecture
 
