@@ -6,12 +6,16 @@
 -- made again after from `db/functions/`; `todo_rows` gains `repeat_on`.
 DROP FUNCTION todo_rows(BIGINT);
 DROP FUNCTION is_history(todos);
+-- `repeat_unit IS NOT NULL` spelled out: NULL IN (...) is NULL, which a
+-- CHECK lets through, so a todo with no rule could keep 'last'.
 ALTER TABLE todos ADD COLUMN repeat_on TEXT,
     ADD CONSTRAINT todos_repeat_on_check
-        CHECK (repeat_on IS NULL OR (repeat_on = 'last' AND repeat_unit IN ('month', 'year')));
+        CHECK (repeat_on IS NULL OR (repeat_on = 'last' AND repeat_unit IS NOT NULL
+            AND repeat_unit IN ('month', 'year') AND repeat_from <> 'done'));
 ALTER TABLE events ADD COLUMN repeat_on TEXT,
     ADD CONSTRAINT events_repeat_on_check
-        CHECK (repeat_on IS NULL OR (repeat_on = 'last' AND repeat_unit IN ('month', 'year')));
+        CHECK (repeat_on IS NULL OR (repeat_on = 'last' AND repeat_unit IS NOT NULL
+            AND repeat_unit IN ('month', 'year')));
 
 -- History, defined once: a repeating todo's done copy with a newer one in
 -- its series. Its body is bound at creation (`BEGIN ATOMIC`) to this

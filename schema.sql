@@ -62,7 +62,7 @@ CREATE TABLE public.todos (
     CONSTRAINT todos_check1 CHECK ((starts <= due)),
     CONSTRAINT todos_repeat_every_check CHECK (((repeat_every >= 1) AND (repeat_every <= 999))),
     CONSTRAINT todos_repeat_from_check CHECK ((repeat_from = ANY (ARRAY['due'::text, 'skip'::text, 'done'::text]))),
-    CONSTRAINT todos_repeat_on_check CHECK (((repeat_on IS NULL) OR ((repeat_on = 'last'::text) AND (repeat_unit = ANY (ARRAY['month'::text, 'year'::text]))))),
+    CONSTRAINT todos_repeat_on_check CHECK (((repeat_on IS NULL) OR ((repeat_on = 'last'::text) AND (repeat_unit IS NOT NULL) AND (repeat_unit = ANY (ARRAY['month'::text, 'year'::text])) AND (repeat_from <> 'done'::text)))),
     CONSTRAINT todos_repeat_unit_check CHECK ((repeat_unit = ANY (ARRAY['day'::text, 'week'::text, 'month'::text, 'year'::text]))),
     CONSTRAINT todos_stage_check CHECK ((stage = ANY (ARRAY['todo'::text, 'doing'::text])))
 );
@@ -99,7 +99,7 @@ CREATE TABLE public.events (
     CONSTRAINT events_check CHECK ((ends >= starts)),
     CONSTRAINT events_check1 CHECK (((repeat_every IS NULL) = (repeat_unit IS NULL))),
     CONSTRAINT events_repeat_every_check CHECK (((repeat_every >= 1) AND (repeat_every <= 999))),
-    CONSTRAINT events_repeat_on_check CHECK (((repeat_on IS NULL) OR ((repeat_on = 'last'::text) AND (repeat_unit = ANY (ARRAY['month'::text, 'year'::text]))))),
+    CONSTRAINT events_repeat_on_check CHECK (((repeat_on IS NULL) OR ((repeat_on = 'last'::text) AND (repeat_unit IS NOT NULL) AND (repeat_unit = ANY (ARRAY['month'::text, 'year'::text]))))),
     CONSTRAINT events_repeat_unit_check CHECK ((repeat_unit = ANY (ARRAY['day'::text, 'week'::text, 'month'::text, 'year'::text])))
 );
 

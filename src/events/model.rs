@@ -228,14 +228,16 @@ pub(super) fn check(draft: &Draft, places: &[i64], currency: &str) -> Result<Che
     };
     // The month's last day: months and years, from a month's last day.
     let repeat_on = match (draft.repeat_on.trim() == "last", repeat) {
-        (false, _) => None,
+        // Unticked, or "Doesn't repeat" (which ignores it, as it does how
+        // many).
+        (false, _) | (true, None) => None,
         (true, Some((_, unit))) if unit.counts_months() => {
             if starts.day() != starts.month().length(starts.year()) {
                 return refuse("repeat_on", "Start it on a month's last day first.");
             }
             Some("last")
         }
-        (true, _) => {
+        (true, Some(_)) => {
             return refuse(
                 "repeat_on",
                 "Only months and years keep to a month's last day.",

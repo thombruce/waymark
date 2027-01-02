@@ -606,7 +606,7 @@ fn repeat_fields(draft: &Draft, problem: Option<Refusal>, history: &[Option<Date
                 input type="checkbox" id="repeat_on" name="repeat_on" value="last"
                     checked[draft.repeat_on.trim() == "last"] autofocus[on_marks.focus]
                     aria-invalid=[on_marks.invalid] aria-describedby=[on_marks.described];
-                label for="repeat_on" { "On the month's last day (30 April, then 31 May)" }
+                label for="repeat_on" { "On the month's last day (so 30 April, then 31 May)" }
             }
             @if !history.is_empty() {
                 p data-history {
