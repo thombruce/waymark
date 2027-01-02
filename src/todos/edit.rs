@@ -92,6 +92,10 @@ fn saved_draft(todo: &Todo) -> Draft {
             .unwrap_or_default(),
         repeat_every: repeat.map_or_else(|| "1".to_owned(), |r| r.every.to_string()),
         repeat_unit: repeat.map_or("week", |r| r.unit.column()).to_owned(),
+        repeat_on: repeat
+            .and_then(Repeat::on_column)
+            .unwrap_or_default()
+            .to_owned(),
         event: todo.event_id.map(|id| id.to_string()).unwrap_or_default(),
         amount: todo
             .amount
@@ -180,7 +184,30 @@ fn repeat_rule(
             message: "Give it a date to repeat from.",
         });
     }
-    Ok(Some(Repeat { every, unit, from }))
+    // The month's last day: for months and years counted from a date,
+    // and that date a month's last, so the series starts where it carries
+    // on (30 April, then 31 May).
+    let last = draft.repeat_on.trim() == "last";
+    if last {
+        let refuse = |message| Refusal {
+            field: "repeat_on",
+            message,
+        };
+        if from == repeat::From::Done || !unit.counts_months() {
+            return Err(refuse(
+                "Only months and years, from its date, keep to a month's last day.",
+            ));
+        }
+        if due.is_some_and(|due| due.day() != due.month().length(due.year())) {
+            return Err(refuse("Give it a month's last day as its date first."));
+        }
+    }
+    Ok(Some(Repeat {
+        every,
+        unit,
+        from,
+        last,
+    }))
 }
 
 // POST /todos/{id}/edit: save, then back to the list (post/redirect/get).
@@ -530,6 +557,7 @@ fn repeat_fields(draft: &Draft, problem: Option<Refusal>, history: &[Option<Date
     let from_marks = Marks::of(problem, "repeat_from");
     let every_marks = Marks::of(problem, "repeat_every");
     let unit_marks = Marks::of(problem, "repeat_unit");
+    let on_marks = Marks::of(problem, "repeat_on");
     let from = draft.repeat_from.trim();
     let unit = draft.repeat_unit.trim();
     let message = problem.filter(|p| p.field.starts_with("repeat_"));
@@ -570,6 +598,15 @@ fn repeat_fields(draft: &Draft, problem: Option<Refusal>, history: &[Option<Date
                     @let value = option.column();
                     option value=(value) selected[unit == value] { (value) "s" }
                 }
+            }
+            // Months and years only, from a month's last day (checked on
+            // save): a rule on the 30th of April means the 30th, or the
+            // last day; this says which.
+            div {
+                input type="checkbox" id="repeat_on" name="repeat_on" value="last"
+                    checked[draft.repeat_on.trim() == "last"] autofocus[on_marks.focus]
+                    aria-invalid=[on_marks.invalid] aria-describedby=[on_marks.described];
+                label for="repeat_on" { "On the month's last day (so 30 April, then 31 May)" }
             }
             @if !history.is_empty() {
                 p data-history {

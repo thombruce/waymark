@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO todos (user_id, title, due, position,\n                            repeat_every, repeat_unit, repeat_from, series_id, event_id, amount,\n                            starts)\n         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id",
+  "query": "INSERT INTO todos (user_id, title, due, position,\n                            repeat_every, repeat_unit, repeat_from, series_id, event_id, amount,\n                            starts, repeat_on)\n         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id",
   "describe": {
     "columns": [
       {
@@ -27,12 +27,13 @@
         "Int8",
         "Int8",
         "Int8",
-        "Date"
+        "Date",
+        "Text"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "7dfb1f7b21b2b2b58d001e8d8f6413c754a7fdb352de0548553a36f3533d338e"
+  "hash": "52277de1b7cd6af03e985697e65a0d29d4e4820e82d0b06ed82d9075b96208c4"
 }

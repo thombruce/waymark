@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE events SET title = $1, starts = $2, ends = $3, repeat_every = $4,\n                repeat_unit = $5, place_id = $6, amount = $9, repeat_on = $10\n         WHERE id = $7 AND user_id = $8",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Date",
+        "Date",
+        "Int4",
+        "Text",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4bf38d9dc6412c06c0435015f83bb23873752482ee1684012a1b519cc6be6dce"
+}

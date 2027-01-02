@@ -9,6 +9,12 @@ loosely: pre-1.0, a minor for features, a patch for fixes.
 
 ## [Unreleased]
 
+### Added
+
+- Repeats on the month's last day: a monthly or yearly todo or event
+  starting on a month's last day can keep to it ("On the month's last
+  day": 30 April, then 31 May, 30 June).
+
 ## [0.1.0] - 2027-01-02
 
 The first tagged release: what's live at waymark.thombruce.com, deployed

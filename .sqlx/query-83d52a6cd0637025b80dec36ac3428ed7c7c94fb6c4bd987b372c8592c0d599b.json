@@ -1,59 +1,59 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT title, due, parent_id, position,\n                repeat_every, repeat_unit, repeat_from, series_id, event_id, amount, starts\n         FROM todos WHERE id = $1 AND user_id = $2",
+  "query": "SELECT e.id, e.title, e.starts, e.ends, e.repeat_every, e.repeat_unit, e.repeat_on,\n                  e.place_id, p.name::text AS \"place?\", e.amount, u.currency\n           FROM events e LEFT JOIN places p ON p.id = e.place_id AND p.user_id = e.user_id\n               JOIN users u ON u.id = e.user_id\n           WHERE e.user_id = $1 ORDER BY e.starts, e.id",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "title",
-        "type_info": "Text",
+        "name": "id",
+        "type_info": "Int8",
         "origin": {
           "Table": {
-            "table": "todos",
-            "name": "title"
+            "table": "events",
+            "name": "id"
           }
         }
       },
       {
         "ordinal": 1,
-        "name": "due",
-        "type_info": "Date",
+        "name": "title",
+        "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "todos",
-            "name": "due"
+            "table": "events",
+            "name": "title"
           }
         }
       },
       {
         "ordinal": 2,
-        "name": "parent_id",
-        "type_info": "Int8",
+        "name": "starts",
+        "type_info": "Date",
         "origin": {
           "Table": {
-            "table": "todos",
-            "name": "parent_id"
+            "table": "events",
+            "name": "starts"
           }
         }
       },
       {
         "ordinal": 3,
-        "name": "position",
-        "type_info": "Int8",
+        "name": "ends",
+        "type_info": "Date",
         "origin": {
           "Table": {
-            "table": "todos",
-            "name": "position"
+            "table": "events",
+            "name": "ends"
           }
         }
       },
       {
         "ordinal": 4,
         "name": "repeat_every",
-        "type_info": "Int8",
+        "type_info": "Int4",
         "origin": {
           "Table": {
-            "table": "todos",
+            "table": "events",
             "name": "repeat_every"
           }
         }
@@ -64,43 +64,38 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "todos",
+            "table": "events",
             "name": "repeat_unit"
           }
         }
       },
       {
         "ordinal": 6,
-        "name": "repeat_from",
+        "name": "repeat_on",
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "todos",
-            "name": "repeat_from"
+            "table": "events",
+            "name": "repeat_on"
           }
         }
       },
       {
         "ordinal": 7,
-        "name": "series_id",
+        "name": "place_id",
         "type_info": "Int8",
         "origin": {
           "Table": {
-            "table": "todos",
-            "name": "series_id"
+            "table": "events",
+            "name": "place_id"
           }
         }
       },
       {
         "ordinal": 8,
-        "name": "event_id",
-        "type_info": "Int8",
-        "origin": {
-          "Table": {
-            "table": "todos",
-            "name": "event_id"
-          }
-        }
+        "name": "place?",
+        "type_info": "Text",
+        "origin": "Expression"
       },
       {
         "ordinal": 9,
@@ -108,42 +103,41 @@
         "type_info": "Int8",
         "origin": {
           "Table": {
-            "table": "todos",
+            "table": "events",
             "name": "amount"
           }
         }
       },
       {
         "ordinal": 10,
-        "name": "starts",
-        "type_info": "Date",
+        "name": "currency",
+        "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "todos",
-            "name": "starts"
+            "table": "users",
+            "name": "currency"
           }
         }
       }
     ],
     "parameters": {
       "Left": [
-        "Int8",
         "Int8"
       ]
     },
     "nullable": [
       false,
-      true,
-      true,
+      false,
       false,
       true,
       true,
       true,
       true,
       true,
+      null,
       true,
-      true
+      false
     ]
   },
-  "hash": "ddd9a1a0b0f17e16dd2c3fb2e25b54226f07852d22db779a83a3f7a3945fda61"
+  "hash": "83d52a6cd0637025b80dec36ac3428ed7c7c94fb6c4bd987b372c8592c0d599b"
 }

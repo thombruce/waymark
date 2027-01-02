@@ -57,10 +57,12 @@ CREATE TABLE public.todos (
     event_id bigint,
     amount bigint,
     starts date,
+    repeat_on text,
     CONSTRAINT todos_check CHECK ((((repeat_from IS NULL) = (repeat_every IS NULL)) AND ((repeat_from IS NULL) = (repeat_unit IS NULL)))),
     CONSTRAINT todos_check1 CHECK ((starts <= due)),
     CONSTRAINT todos_repeat_every_check CHECK (((repeat_every >= 1) AND (repeat_every <= 999))),
     CONSTRAINT todos_repeat_from_check CHECK ((repeat_from = ANY (ARRAY['due'::text, 'skip'::text, 'done'::text]))),
+    CONSTRAINT todos_repeat_on_check CHECK (((repeat_on IS NULL) OR ((repeat_on = 'last'::text) AND (repeat_unit IS NOT NULL) AND (repeat_unit = ANY (ARRAY['month'::text, 'year'::text])) AND (repeat_from <> 'done'::text)))),
     CONSTRAINT todos_repeat_unit_check CHECK ((repeat_unit = ANY (ARRAY['day'::text, 'week'::text, 'month'::text, 'year'::text]))),
     CONSTRAINT todos_stage_check CHECK ((stage = ANY (ARRAY['todo'::text, 'doing'::text])))
 );
@@ -93,9 +95,11 @@ CREATE TABLE public.events (
     repeat_unit text,
     place_id bigint,
     amount bigint,
+    repeat_on text,
     CONSTRAINT events_check CHECK ((ends >= starts)),
     CONSTRAINT events_check1 CHECK (((repeat_every IS NULL) = (repeat_unit IS NULL))),
     CONSTRAINT events_repeat_every_check CHECK (((repeat_every >= 1) AND (repeat_every <= 999))),
+    CONSTRAINT events_repeat_on_check CHECK (((repeat_on IS NULL) OR ((repeat_on = 'last'::text) AND (repeat_unit IS NOT NULL) AND (repeat_unit = ANY (ARRAY['month'::text, 'year'::text]))))),
     CONSTRAINT events_repeat_unit_check CHECK ((repeat_unit = ANY (ARRAY['day'::text, 'week'::text, 'month'::text, 'year'::text])))
 );
 
@@ -167,7 +171,7 @@ CREATE TABLE public.users (
 -- Name: todo_rows(bigint); Type: FUNCTION; Schema: public; Owner: -
 --
 
-CREATE FUNCTION public.todo_rows(owner bigint) RETURNS TABLE(id bigint, title text, done boolean, done_on date, due date, "position" bigint, place_ids bigint[], places text[], kind_ids bigint[], kinds text[], parent_id bigint, parent text, effective_due date, effective_place_ids bigint[], effective_kind_ids bigint[], effective_kinds text[], parent_places text[], parent_kinds text[], repeat_every bigint, repeat_unit text, repeat_from text, series_id bigint, under_history boolean, current boolean, list_path bigint[], user_id bigint, stage text, event_id bigint, effective_event_id bigint, event text, parent_event text, depth integer, amount bigint, currency text, starts date, effective_starts date)
+CREATE FUNCTION public.todo_rows(owner bigint) RETURNS TABLE(id bigint, title text, done boolean, done_on date, due date, "position" bigint, place_ids bigint[], places text[], kind_ids bigint[], kinds text[], parent_id bigint, parent text, effective_due date, effective_place_ids bigint[], effective_kind_ids bigint[], effective_kinds text[], parent_places text[], parent_kinds text[], repeat_every bigint, repeat_unit text, repeat_from text, series_id bigint, under_history boolean, current boolean, list_path bigint[], user_id bigint, stage text, event_id bigint, effective_event_id bigint, event text, parent_event text, depth integer, amount bigint, currency text, starts date, effective_starts date, repeat_on text)
     LANGUAGE sql STABLE
     BEGIN ATOMIC
  WITH RECURSIVE own_places(todo_id, ids, names) AS (
@@ -285,7 +289,8 @@ CREATE FUNCTION public.todo_rows(owner bigint) RETURNS TABLE(id bigint, title te
      t.amount,
      u.currency,
      t.starts,
-     tr.starts
+     tr.starts,
+     t.repeat_on
     FROM ((((((tree tr
       JOIN public.todos t ON (((t.id = tr.id) AND (t.user_id = todo_rows.owner))))
       JOIN public.users u ON ((u.id = todo_rows.owner)))

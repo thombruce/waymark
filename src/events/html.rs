@@ -51,6 +51,7 @@ pub(super) fn fields(
     let ends_marks = Marks::of(problem, "ends");
     let unit_marks = Marks::of(problem, "repeat_unit");
     let every_marks = Marks::of(problem, "repeat_every");
+    let on_marks = Marks::of(problem, "repeat_on");
     let place_marks = Marks::of(problem, "place");
     let unit = draft.repeat_unit.trim();
     html! {
@@ -85,6 +86,12 @@ pub(super) fn fields(
             input id="repeat_every" name="repeat_every" type="number"
                 value=(draft.repeat_every)
                 autofocus[every_marks.focus] aria-invalid=[every_marks.invalid] aria-describedby=[every_marks.described];
+            div {
+                input type="checkbox" id="repeat_on" name="repeat_on" value="last"
+                    checked[draft.repeat_on.trim() == "last"] autofocus[on_marks.focus]
+                    aria-invalid=[on_marks.invalid] aria-describedby=[on_marks.described];
+                label for="repeat_on" { "On the month's last day (so 30 April, then 31 May)" }
+            }
         }
         label for="place" { "Where (optional)" }
         select id="place" name="place"

@@ -30,6 +30,9 @@ pub struct Repeat {
     pub every: i64,
     pub unit: Unit,
     pub from: From,
+    // Months and years on the month's last day (`repeat_on = 'last'`),
+    // whatever day the series started on: day 31, clamped.
+    pub last: bool,
 }
 
 // The longest interval offered: a little under three years of days.
@@ -50,6 +53,11 @@ impl Unit {
     pub fn parse(text: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|unit| unit.column() == text)
     }
+
+    // Months or years: a day of the month to keep.
+    pub const fn counts_months(self) -> bool {
+        matches!(self, Self::Month | Self::Year)
+    }
 }
 
 impl From {
@@ -69,19 +77,28 @@ impl From {
 }
 
 impl Repeat {
-    // From the stored columns; None unless all three are there and make
-    // sense.
+    // From the stored columns; None unless the first three are there and
+    // make sense. `on`: "last" for the month's last day (months and years
+    // only), else none.
     pub fn from_columns(
         every: Option<i64>,
         unit: Option<&str>,
         from: Option<&str>,
+        on: Option<&str>,
     ) -> Option<Self> {
         let every = every.filter(|every| (1..=MAX_EVERY).contains(every))?;
+        let unit = Unit::parse(unit?)?;
         Some(Self {
             every,
-            unit: Unit::parse(unit?)?,
+            unit,
             from: From::parse(from?)?,
+            last: on == Some("last") && unit.counts_months(),
         })
+    }
+
+    // Its `repeat_on` column: "last", or none.
+    pub const fn on_column(self) -> Option<&'static str> {
+        if self.last { Some("last") } else { None }
     }
 
     // "every week", "every 2 months", "a week after done", "3 days after
@@ -96,9 +113,10 @@ impl Repeat {
         } else {
             format!("{} {unit}s", self.every)
         };
+        let on = if self.last { ", on its last day" } else { "" };
         match self.from {
-            From::Due => format!("every {amount}"),
-            From::Skip => format!("every {amount}, missed ones skipped"),
+            From::Due => format!("every {amount}{on}"),
+            From::Skip => format!("every {amount}{on}, missed ones skipped"),
             From::Done => format!("{amount} after done"),
         }
     }
@@ -108,6 +126,8 @@ impl Repeat {
     // months and years), `today` when it's ticked. None only past the end
     // of the calendar.
     pub fn next(self, due: Option<Date>, day: u8, today: Date) -> Option<Date> {
+        // The last day: 31, clamped to each month's end.
+        let day = if self.last { 31 } else { day };
         match self.from {
             From::Done => self.step(today, 1, today.day()),
             // The slot after its own date, however late it's ticked.
@@ -248,6 +268,7 @@ mod tests {
             every,
             unit,
             from: From::Due,
+            last: false,
         }
     }
 
@@ -256,6 +277,7 @@ mod tests {
             every,
             unit,
             from: From::Skip,
+            last: false,
         }
     }
 
@@ -346,6 +368,7 @@ mod tests {
             every: 1,
             unit: Unit::Week,
             from: From::Done,
+            last: false,
         };
         assert_eq!(
             after.next(Some(d("2026-12-01")?), 1, d("2026-12-29")?),
@@ -396,19 +419,20 @@ mod tests {
             every,
             unit: Unit::Day,
             from: From::Done,
+            last: false,
         };
         assert_eq!(after(1).label(), "a day after done");
         assert_eq!(after(3).label(), "3 days after done");
         assert_eq!(
-            Repeat::from_columns(Some(0), Some("week"), Some("due")),
+            Repeat::from_columns(Some(0), Some("week"), Some("due"), None),
             None
         );
         assert_eq!(
-            Repeat::from_columns(Some(1), Some("fortnight"), Some("due")),
+            Repeat::from_columns(Some(1), Some("fortnight"), Some("due"), None),
             None
         );
         assert_eq!(
-            Repeat::from_columns(Some(2), Some("week"), Some("due")),
+            Repeat::from_columns(Some(2), Some("week"), Some("due"), None),
             Some(every(2, Unit::Week))
         );
     }
@@ -496,6 +520,7 @@ mod tests {
             every: 1,
             unit: Unit::Week,
             from: From::Done,
+            last: false,
         };
         assert!(
             after
@@ -511,6 +536,48 @@ mod tests {
                 window("2027-04-20", "2027-04-30")?
             ),
             [d("2027-04-24")?]
+        );
+        Ok(())
+    }
+
+    // On the month's last day: from 30 April, 31 May then 30 June (not the
+    // 30th every month); yearly from 28 Feb 2027, 29 Feb 2028; owed or
+    // skipping alike; only months and years read it from the column.
+    #[test]
+    fn the_last_day_keeps_to_each_months_end() -> TestResult {
+        let d = |text| parse(text).ok_or("date");
+        let last = |every, unit, from| Repeat {
+            every,
+            unit,
+            from,
+            last: true,
+        };
+        let monthly = last(1, Unit::Month, From::Due);
+        assert_eq!(
+            monthly.next(Some(d("2027-04-30")?), 30, d("2027-04-30")?),
+            Some(d("2027-05-31")?)
+        );
+        assert_eq!(
+            monthly.next(Some(d("2027-05-31")?), 30, d("2027-05-31")?),
+            Some(d("2027-06-30")?)
+        );
+        assert_eq!(
+            last(1, Unit::Month, From::Skip).next(Some(d("2027-04-30")?), 30, d("2027-06-10")?),
+            Some(d("2027-06-30")?)
+        );
+        assert_eq!(
+            last(1, Unit::Year, From::Due).next(Some(d("2027-02-28")?), 28, d("2027-02-28")?),
+            Some(d("2028-02-29")?)
+        );
+        assert_eq!(monthly.label(), "every month, on its last day");
+        assert_eq!(
+            Repeat::from_columns(Some(1), Some("week"), Some("due"), Some("last")).map(|r| r.last),
+            Some(false),
+            "weeks have no month's end"
+        );
+        assert_eq!(
+            Repeat::from_columns(Some(1), Some("month"), Some("due"), Some("last")),
+            Some(monthly)
         );
         Ok(())
     }
