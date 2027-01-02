@@ -1850,24 +1850,33 @@ async fn todos_carry_an_amount() -> TestResult {
             )
         }
     };
+    let page = |uri: &str| {
+        let (app, uri) = (app.clone(), uri.to_owned());
+        async move { body_string(app.oneshot(get(&uri)?).await?).await }
+    };
     super::insert(&pool, crate::testing::ADA, "Rent", None).await?;
     let res = save(1, "title=Rent&due=&amount=850&direction=cost").await?;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
-    let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+    let list = page("/todos").await?;
     assert!(
         list.contains(r#"<small id="amount-1" data-amount>£850.00</small>"#),
         "{list}"
     );
     assert!(list.contains(r#"aria-describedby="amount-1""#), "{list}");
-    let form = body_string(app.clone().oneshot(get("/todos/1/edit")?).await?).await?;
+    let form = page("/todos/1/edit").await?;
     assert!(form.contains(r#"name="amount" value="850.00""#), "{form}");
     assert!(form.contains(r#"value="cost" checked"#), "{form}");
 
     save(1, "title=Rent&due=&amount=20.5&direction=income").await?;
-    let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+    let list = page("/todos").await?;
     assert!(list.contains(">+£20.50</small>"), "income marked: {list}");
+    // Shown back as income, so saving again keeps it income.
+    let form = page("/todos/1/edit").await?;
+    assert!(form.contains(r#"name="amount" value="20.50""#), "{form}");
+    assert!(form.contains(r#"value="income" checked"#), "{form}");
 
-    let res = save(1, "title=Rent&due=&amount=12.345&direction=cost").await?;
+    // Refused at its field, the message in its fieldset, the draft kept.
+    let res = save(1, "title=Rent&due=&amount=12.345&direction=income").await?;
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let form = body_string(res).await?;
     assert!(
@@ -1878,51 +1887,128 @@ async fn todos_carry_an_amount() -> TestResult {
         form.contains(r#"autofocus aria-invalid="true" aria-describedby="amount-error""#),
         "{form}"
     );
+    assert!(
+        form.contains(r#"value="income" checked"#),
+        "the draft kept: {form}"
+    );
+    let fieldset = form
+        .split("<legend>Amount (optional)</legend>")
+        .nth(1)
+        .unwrap_or_default();
+    assert!(
+        fieldset.starts_with(r#"<div id="amount-error" role="alert">"#),
+        "at its field: {form}"
+    );
     save(1, "title=Rent&due=&amount=&direction=cost").await?;
-    let amount = count(
-        &pool,
-        "SELECT COUNT(*) FROM todos WHERE id = 1 AND amount IS NULL",
-    )
-    .await?;
-    assert_eq!(amount, 1, "empty is none");
+    let none = "SELECT COUNT(*) FROM todos WHERE id = 1 AND amount IS NULL";
+    assert_eq!(count(&pool, none).await?, 1, "empty is none");
 
-    // Groceries: Milk £1.20 (open), Bread £2.30 (done): the open total.
+    Ok(())
+}
+
+// Amounts beyond a row: a parent's open sub-tasks' total (every level,
+// costs and income apart); a repeating bill's next copy, and its
+// sub-task's, keep theirs; the board, the calendar, a place's checklist and
+// an event's page say them; another currency reads in its own symbol.
+#[tokio::test]
+async fn amounts_total_carry_and_show_everywhere() -> TestResult {
+    let pool = crate::testing::database().await?;
+    let app = app_on(pool.clone()).await?;
+    let save = |id: i64, form: &str| {
+        let (app, form) = (app.clone(), form.to_owned());
+        async move {
+            Ok::<_, BoxError>(
+                app.oneshot(post(&format!("/todos/{id}/edit"), &form, false)?)
+                    .await?,
+            )
+        }
+    };
+    let page = |uri: &str| {
+        let (app, uri) = (app.clone(), uri.to_owned());
+        async move { body_string(app.oneshot(get(&uri)?).await?).await }
+    };
+    // Rent (1) as in the test above, so the ids match its fixtures.
+    super::insert(&pool, crate::testing::ADA, "Rent", None).await?;
+    // Groceries: Milk £1.20 (open), Bread £2.30 (done), and under Milk a
+    // refund of £5.00: every open level below, costs and income apart.
     super::insert(&pool, crate::testing::ADA, "Groceries", None).await?;
-    for (title, pence) in [("Milk", 120), ("Bread", 230)] {
-        let id = super::insert_subtask(&pool, crate::testing::ADA, 2, title)
+    for (parent, title, amount) in [(2, "Milk", -120), (2, "Bread", -230), (3, "Refund", 500)] {
+        let id = super::insert_subtask(&pool, crate::testing::ADA, parent, title)
             .await?
             .ok_or("sub-task")?;
         crate::testing::exec(
             &pool,
-            &format!("UPDATE todos SET amount = -{pence} WHERE id = {id}"),
+            &format!("UPDATE todos SET amount = {amount} WHERE id = {id}"),
         )
         .await?;
     }
     crate::testing::exec(&pool, "UPDATE todos SET done = true WHERE title = 'Bread'").await?;
-    let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+    let list = page("/todos").await?;
     assert!(
-        list.contains("<small data-subtotal>sub-tasks £1.20</small>"),
+        list.contains("<small data-subtotal>sub-tasks £1.20 · +£5.00</small>"),
         "{list}"
     );
 
-    // A monthly bill comes again with its amount.
+    // A monthly bill comes again with its amount, and its sub-task's.
     super::insert(&pool, crate::testing::ADA, "Council tax", None).await?;
     let today = crate::dates::today();
-    save(5, &format!("title=Council+tax&due={today}&amount=150&direction=cost&repeat_from=due&repeat_every=1&repeat_unit=month")).await?;
-    super::set_done(&pool, crate::testing::ADA, 5, true).await?;
-    let next = super::next_copy(&pool, crate::testing::ADA, 5)
+    save(6, &format!("title=Council+tax&due={today}&amount=150&direction=cost&repeat_from=due&repeat_every=1&repeat_unit=month")).await?;
+    let fee = super::insert_subtask(&pool, crate::testing::ADA, 6, "Fee")
         .await?
-        .ok_or("next")?;
-    let carried = count(
+        .ok_or("fee")?;
+    crate::testing::exec(
         &pool,
-        &format!("SELECT COUNT(*) FROM todos WHERE id = {next} AND amount = -15000"),
+        &format!("UPDATE todos SET amount = -250 WHERE id = {fee}"),
     )
     .await?;
-    assert_eq!(carried, 1);
+    super::set_done(&pool, crate::testing::ADA, 6, true).await?;
+    let next = super::next_copy(&pool, crate::testing::ADA, 6)
+        .await?
+        .ok_or("next")?;
+    let kept = format!("SELECT COUNT(*) FROM todos WHERE id = {next} AND amount = -15000");
+    assert_eq!(count(&pool, &kept).await?, 1);
+    let fee_kept = format!(
+        "SELECT COUNT(*) FROM todos WHERE parent_id = {next} AND title = 'Fee' AND amount = -250"
+    );
+    assert_eq!(count(&pool, &fee_kept).await?, 1, "its sub-task's too");
+
+    // The other views: the board, the calendar (this month's: the ticked
+    // bill), a place's checklist (Groceries there, Milk with it), an
+    // event's page.
+    let board = page("/board").await?;
+    assert!(
+        board.contains("<small data-amount>£150.00</small>"),
+        "{board}"
+    );
+    let calendar = page("/calendar").await?;
+    assert!(
+        calendar.contains("<small data-amount>£150.00</small>"),
+        "{calendar}"
+    );
+    crate::testing::exec(
+        &pool,
+        &format!(
+            "INSERT INTO places (user_id, name) VALUES (1, 'Tesco');
+             INSERT INTO todo_places (user_id, todo_id, place_id) VALUES (1, 2, 1);
+             INSERT INTO events (user_id, title, starts) VALUES (1, 'Move', '{today}');
+             UPDATE todos SET event_id = 1 WHERE id = {next};"
+        ),
+    )
+    .await?;
+    let place = page("/places/1").await?;
+    assert!(
+        place.contains("<small data-amount>£1.20</small>"),
+        "{place}"
+    );
+    let event = page("/events/1").await?;
+    assert!(
+        event.contains("<small data-amount>£150.00</small>"),
+        "{event}"
+    );
 
     // The account's currency: yen, whole units.
     crate::testing::exec(&pool, "UPDATE users SET currency = 'JPY' WHERE id = 1").await?;
-    let list = body_string(app.oneshot(get("/todos")?).await?).await?;
+    let list = page("/todos").await?;
     assert!(
         list.contains(&format!(
             r#"<small id="amount-{next}" data-amount>¥15,000</small>"#

@@ -294,7 +294,10 @@ pub async fn text(ctx: ScreenContext<Pool>) -> Result<Text<'static>, crate::db::
         }
         for todo in days.get(day).into_iter().flatten() {
             let mark = if todo.done { "☑" } else { "☐" };
-            let line = format!("  #{} {mark} {}", todo.id, todo.label());
+            let money = todo
+                .money()
+                .map_or_else(String::new, |money| format!(" · {money}"));
+            let line = format!("  #{} {mark} {}{money}", todo.id, todo.label());
             lines.push(if todo.done {
                 Line::styled(line, dim.add_modifier(Modifier::CROSSED_OUT))
             } else {

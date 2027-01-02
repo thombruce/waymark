@@ -58,7 +58,7 @@ pub fn format(amount: i64, currency: &str) -> String {
 // The form's amount as minor units, positive: digits, and at most the
 // currency's places after a "."; empty is none. A direction signs it.
 pub fn parse(text: &str, currency: &str) -> Result<Option<i64>, &'static str> {
-    const REFUSED: &str = "Use digits, and a . before the pence (12.50).";
+    const REFUSED: &str = "Use digits, and a . before the smaller units (12.50).";
     let text = text.trim();
     if text.is_empty() {
         return Ok(None);
@@ -95,7 +95,8 @@ pub fn parse(text: &str, currency: &str) -> Result<Option<i64>, &'static str> {
                 .checked_mul(minor_scale)
                 .and_then(|n| m.checked_add(n))
         })
-        .map(Some)
+        // Nothing is no amount, as empty is.
+        .map(|amount| (amount != 0).then_some(amount))
         .ok_or("That's too large an amount.")
 }
 
@@ -128,11 +129,12 @@ impl Direction {
         if amount > 0 { Self::Income } else { Self::Cost }
     }
 
-    // A positive amount, signed.
-    pub const fn sign(self, amount: i64) -> i64 {
+    // A positive amount, signed (None if it can't be: one past `i64::MAX`,
+    // which `parse` never gives).
+    pub const fn sign(self, amount: i64) -> Option<i64> {
         match self {
-            Self::Cost => amount.saturating_neg(),
-            Self::Income => amount,
+            Self::Cost => amount.checked_neg(),
+            Self::Income => Some(amount),
         }
     }
 }
@@ -177,6 +179,9 @@ mod tests {
         assert_eq!(parse("12.5", "GBP"), Ok(Some(1250)));
         assert_eq!(parse("12.05", "GBP"), Ok(Some(1205)));
         assert_eq!(parse("0.99", "GBP"), Ok(Some(99)));
+        assert_eq!(parse("0", "GBP"), Ok(None), "nothing is none");
+        assert_eq!(parse("0.00", "GBP"), Ok(None));
+        assert_eq!(parse("12.", "GBP"), Ok(Some(1200)));
         assert_eq!(parse("1500", "JPY"), Ok(Some(1500)));
         for refused in ["12.345", "-5", "£5", "1,200", ".5", "1e3", "x"] {
             assert!(parse(refused, "GBP").is_err(), "{refused}");
@@ -191,8 +196,9 @@ mod tests {
 
     #[test]
     fn a_direction_signs_and_reads_back() {
-        assert_eq!(Direction::Cost.sign(1200), -1200);
-        assert_eq!(Direction::Income.sign(1200), 1200);
+        assert_eq!(Direction::Cost.sign(1200), Some(-1200));
+        assert_eq!(Direction::Income.sign(1200), Some(1200));
+        assert_eq!(Direction::Cost.sign(i64::MIN), None);
         assert_eq!(Direction::of(-1), Direction::Cost);
         assert_eq!(Direction::of(1), Direction::Income);
         assert_eq!(

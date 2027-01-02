@@ -110,7 +110,13 @@ fn amount(draft: &Draft, currency: &str) -> Result<Option<i64>, Refusal> {
     };
     let amount = crate::money::parse(&draft.amount, currency).map_err(refused)?;
     let direction = Direction::from_form(&draft.direction, Direction::Cost);
-    Ok(amount.map(|amount| direction.sign(amount)))
+    amount
+        .map(|amount| {
+            direction
+                .sign(amount)
+                .ok_or_else(|| refused("That's too large an amount."))
+        })
+        .transpose()
 }
 
 // The event picker's value: an event's id, or empty for none (a sub-task's
@@ -474,6 +480,9 @@ fn amount_fields(todo: &Todo, draft: &Draft, problem: Option<Refusal>) -> Markup
     html! {
         fieldset {
             legend { "Amount (optional)" }
+            @if let Some(problem) = problem.filter(|p| p.field == "amount") {
+                (problem.error())
+            }
             label for="amount" { "In " (todo.currency) }
             input id="amount" name="amount" value=(draft.amount) inputmode="decimal"
                 autocomplete="off" placeholder="12.50"

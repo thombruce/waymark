@@ -119,18 +119,6 @@ impl Todo {
             .map(|amount| crate::money::format(amount, &self.currency))
     }
 
-    // Its open sub-tasks' amounts, together, if any has one (a shop's
-    // total): beside its own amount, not added to it.
-    pub fn subtotal(subs: &[&Self]) -> Option<i64> {
-        subs.iter()
-            .filter(|sub| !sub.done)
-            .filter_map(|sub| sub.amount)
-            .try_fold(None, |total: Option<i64>, amount| {
-                total.unwrap_or(0).checked_add(amount).map(Some)
-            })
-            .flatten()
-    }
-
     // Its own event, id and title, if it has one.
     pub fn own_event(&self) -> Option<(i64, &str)> {
         self.event_id.zip(self.event.as_deref())

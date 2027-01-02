@@ -164,6 +164,9 @@ pub async fn here(
                             @if todo.done { s { (todo.label()) } } @else { (todo.label()) }
                         }
                         @if todo.done { " (done)" }
+                        @if let Some(money) = todo.money() {
+                            " " small data-amount { (money) }
+                        }
                     }
                 }
             }
