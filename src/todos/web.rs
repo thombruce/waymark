@@ -16,7 +16,7 @@ use super::html::{Focus, item, list, suggestions_list, tree};
 use super::model::{Direction, Draft, Open, Refusal, Todo, check, validate};
 use super::store::{
     find, insert, insert_subtask, next_copy, remove, set_done, set_order, suggestions,
-    swap_with_neighbour, todos,
+    swap_with_neighbour, todos, with_done_since,
 };
 use crate::dates;
 
@@ -474,12 +474,19 @@ async fn list_page(
     }
 }
 
-// The list and the titles to suggest.
+// The list and the titles to suggest. The list keeps today's ticked in
+// view, a repeating todo's ticked copy (history) among them, beside its
+// next: the day's progress, not only tomorrow's copies.
 async fn read_list(
     pool: &Pool,
     owner: Owner,
 ) -> Result<(Vec<Todo>, Vec<String>), crate::db::Error> {
-    Ok((todos(pool, owner).await?, suggestions(pool, owner).await?))
+    let today = dates::today();
+    let since = today.previous_day().unwrap_or(today);
+    Ok((
+        with_done_since(pool, owner, since).await?,
+        suggestions(pool, owner).await?,
+    ))
 }
 
 // The list section alone, for htmx to swap in place of the old one.

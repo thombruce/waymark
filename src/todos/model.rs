@@ -57,6 +57,10 @@ pub struct Todo {
     pub parent_event: Option<String>,
     // How deep it is: 0 at the top, a sub-task 1, its sub-task 2.
     pub depth: i32,
+    // Neither history (a repeating todo's done copy with a newer one) nor
+    // under it: false only for the recently done shown beside the current
+    // (`with_done_since`), drawn without actions.
+    pub current: bool,
 }
 
 // Where a todo is: places and kinds of place (any place of each), as many

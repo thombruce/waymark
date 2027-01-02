@@ -30,6 +30,14 @@ const SECTION: Section = Section {
 // it doesn't fill with every todo ever ticked.
 const DONE_FOR: Duration = Duration::days(7);
 
+// The board's todos: the current, and the week's done, a repeating todo's
+// ticked copies (history) among them, so a daily habit shows each day done.
+async fn read(pool: &Pool, owner: Owner) -> Result<Vec<Todo>, crate::db::Error> {
+    let today = dates::today();
+    let since = today.checked_sub(DONE_FOR).unwrap_or(today);
+    todos::with_done_since(pool, owner, since).await
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Column {
     Todo,
@@ -72,7 +80,7 @@ impl Column {
 
 // GET /board
 pub async fn show(State(pool): State<Pool>, owner: Owner, content: SiteContent) -> Response {
-    match todos::todos(&pool, owner).await {
+    match read(&pool, owner).await {
         Ok(list) => {
             let body = html! {
                 h1 { (SECTION.heading) }
@@ -160,7 +168,7 @@ pub async fn move_to(
     if !hx.fragment() {
         return Redirect::to("/board").into_response();
     }
-    match todos::todos(&pool, owner).await {
+    match read(&pool, owner).await {
         Ok(list) => {
             let said = format!("Moved {title} to {}.", to.name());
             // Its contents swapped, not the element: a live region replaced
@@ -176,12 +184,10 @@ pub async fn move_to(
 }
 
 // The columns: each top-level todo as a card in its own, with its sub-tasks
-// counted. Done shows those ticked in the last week. `moved`: the card a
-// move just moved and its column, the card focused so a keyboard carries on
-// from it; or, if it's no longer on the board (a repeating todo ticked, now
-// history), the column's heading.
-// ponytail: every current todo is read and the week's done picked in Rust;
-// a `done_on` filter in the query, if the list grows long.
+// counted. Done shows those ticked in the last week, history copies too.
+// `moved`: the card a move just moved and its column, the card focused so a
+// keyboard carries on from it; or, if it's no longer in its column (a
+// repeating todo ticked: its next is to do), the column's heading.
 fn board(
     list: &[Todo],
     content: &SiteContent,
@@ -229,8 +235,12 @@ fn card(todo: &Todo, list: &[Todo], column: Column, today: Date, focused: bool) 
         .collect();
     let done = subs.iter().filter(|sub| sub.done).count();
     let action = format!("/board/{}/move", todo.id);
+    // History (a repeating todo's ticked copy) stays where it is: no
+    // buttons, no id for a drag to post, not draggable (board.js).
+    let history = !todo.current;
     html! {
-        li id=(format!("card-{}", todo.id)) data-id=(todo.id)
+        li id=(format!("card-{}", todo.id)) data-id=[(!history).then_some(todo.id)]
+            data-history[history]
             tabindex=[focused.then_some("-1")] autofocus[focused] {
             a href=(format!("/todos/{}/edit", todo.id)) { (todo.title) }
             @if let Some(at) = todo.at() {
@@ -242,12 +252,14 @@ fn card(todo: &Todo, list: &[Todo], column: Column, today: Date, focused: bool) 
             @if !subs.is_empty() {
                 small data-subtasks { (done) " of " (subs.len()) " done" }
             }
-            form method="post" action=(action)
-                hx-post=(action) hx-target="#board" hx-swap="outerHTML" {
-                @for other in Column::ALL.into_iter().filter(|other| *other != column) {
-                    button.button-link name="to" value=(other.key())
-                        aria-label=(format!("Move to {}: {}", other.name(), todo.title)) {
-                        (other.name())
+            @if !history {
+                form method="post" action=(action)
+                    hx-post=(action) hx-target="#board" hx-swap="outerHTML" {
+                    @for other in Column::ALL.into_iter().filter(|other| *other != column) {
+                        button.button-link name="to" value=(other.key())
+                            aria-label=(format!("Move to {}: {}", other.name(), todo.title)) {
+                            (other.name())
+                        }
                     }
                 }
             }
@@ -415,8 +427,8 @@ mod tests {
         app.clone()
             .oneshot(post("/board/1/move", "to=doing", false)?)
             .await?;
-        // With htmx: said by its title, and the Done heading focused, as
-        // the ticked copy (history) has left the board.
+        // With htmx: said by its title, and the ticked copy (history, now)
+        // focused in Done, where it stays the week.
         let res = app
             .clone()
             .oneshot(post("/board/1/move", "to=done", true)?)
@@ -424,11 +436,15 @@ mod tests {
         let fragment = body_string(res).await?;
         assert!(fragment.contains(">Moved Bins to Done.</p>"), "{fragment}");
         assert!(
-            fragment.contains(r#"<h2 id="column-done" tabindex="-1" autofocus>"#),
+            fragment.contains(r#"<li id="card-1" data-history tabindex="-1" autofocus>"#),
             "{fragment}"
         );
         let page = body_string(app.clone().oneshot(get("/board")?).await?).await?;
-        assert_eq!(column_of(&page, 1), None, "history: {page}");
+        assert_eq!(
+            column_of(&page, 1).as_deref(),
+            Some("done"),
+            "history: {page}"
+        );
         assert_eq!(
             column_of(&page, 3).as_deref(),
             Some("todo"),
@@ -540,6 +556,40 @@ mod tests {
             .await?;
         assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert!(!body_string(res).await?.contains("<nav"));
+        Ok(())
+    }
+
+    // A daily habit ticked: its copy (history) in Done, not movable, its
+    // next to do; one ticked eight days ago gone from Done.
+    #[tokio::test]
+    async fn done_shows_the_weeks_ticks_history_too() -> TestResult {
+        let pool = database().await?;
+        let app = app_on(pool.clone()).await?;
+        for title in ["Workout", "Old"] {
+            crate::todos::insert(&pool, crate::testing::ADA, title, None).await?;
+        }
+        exec(
+            &pool,
+            "UPDATE todos SET repeat_every = 1, repeat_unit = 'day', repeat_from = 'done'",
+        )
+        .await?;
+        for id in [1, 2] {
+            crate::todos::set_done(&pool, crate::testing::ADA, id, true).await?;
+        }
+        exec(&pool, "UPDATE todos SET done_on = done_on - 8 WHERE id = 2").await?;
+        let page = body_string(app.clone().oneshot(get("/board")?).await?).await?;
+        assert_eq!(column_of(&page, 1).as_deref(), Some("done"), "{page}");
+        let card = page.split(r#"id="card-1""#).nth(1).unwrap_or_default();
+        let card = card.split("</li>").next().unwrap_or_default();
+        assert!(card.starts_with(" data-history"), "no id to drag: {card}");
+        assert!(!card.contains("Move to"), "history doesn't move: {card}");
+        assert_eq!(column_of(&page, 3).as_deref(), Some("todo"), "its next");
+        assert_eq!(column_of(&page, 2), None, "ticked eight days ago");
+        // Its move is still refused, as gone.
+        let res = app
+            .oneshot(post("/board/1/move", "to=todo", false)?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
         Ok(())
     }
 }

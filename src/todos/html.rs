@@ -147,6 +147,9 @@ pub(super) fn item(
     content: &SiteContent,
     today: Date,
 ) -> Markup {
+    if !todo.current {
+        return history_item(todo);
+    }
     let action = |verb: &str| format!("/todos/{}/{verb}", todo.id);
     let checkbox = format!("done-{}", todo.id);
     let is_sub = todo.parent_id.is_some();
@@ -241,6 +244,20 @@ pub(super) fn item(
             } @else if !subs.is_empty() || !matches!(open, Open::No) {
                 (subtask_list(todo, tree, open, content, today))
             }
+        }
+    }
+}
+
+// A repeating todo's copy ticked today (history): its tick shown, struck
+// through, and nothing to do with it (history is left alone). No
+// `data-id`, so a drag's posted order leaves it out, and no handle.
+fn history_item(todo: &Todo) -> Markup {
+    let checkbox = format!("done-{}", todo.id);
+    html! {
+        li id=(format!("todo-{}", todo.id)) data-history {
+            input type="checkbox" id=(checkbox) checked disabled;
+            label for=(checkbox) { s { (todo.title) } }
+            small data-repeat { "done today" }
         }
     }
 }
