@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT t.id, t.title, t.due AS \"due!\", t.repeat_every::bigint AS repeat_every,\n                  t.repeat_unit, t.repeat_from, f.due AS \"first?\", t.amount, u.currency\n           FROM todos t JOIN users u ON u.id = t.user_id\n               LEFT JOIN todos f ON f.id = t.series_id AND f.user_id = t.user_id\n           WHERE t.user_id = $1 AND t.parent_id IS NULL AND NOT t.done\n               AND t.repeat_from IN ('due', 'skip') AND t.due IS NOT NULL\n           ORDER BY t.position, t.id",
+  "query": "SELECT t.id, t.title, t.due AS \"due!\", t.repeat_every::bigint AS repeat_every,\n                  t.repeat_unit, t.repeat_from, f.due AS \"first?\", t.amount, u.currency\n           FROM todos t JOIN users u ON u.id = t.user_id\n               -- A first copy never ticked has no series yet: its own date,\n               -- as `roll` takes it.\n               LEFT JOIN todos f ON f.id = COALESCE(t.series_id, t.id) AND f.user_id = t.user_id\n           WHERE t.user_id = $1 AND t.parent_id IS NULL AND NOT t.done\n               AND t.repeat_from IN ('due', 'skip') AND t.due IS NOT NULL\n           ORDER BY t.position, t.id",
   "describe": {
     "columns": [
       {
@@ -120,5 +120,5 @@
       false
     ]
   },
-  "hash": "36e951335c62719729e532aef9aa8955e9d66e4c9c2a0c640b9bfdb3301ca84d"
+  "hash": "94deac67124e1490e90f2668007ff96754b70a19b261182d10a58ac1fa2365db"
 }

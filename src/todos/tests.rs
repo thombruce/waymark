@@ -2160,7 +2160,7 @@ async fn the_calendar_projects_repeats() -> TestResult {
     assert_eq!(
         next,
         [
-            r#"<li><a href="/todos/1/edit" title="Rent"><span aria-hidden="true">↻ </span>Rent</a> <small data-amount>£850.00</small></li>"#
+            r#"<li><a href="/todos/1/edit" title="Rent"><span aria-hidden="true">↻ </span><span class="visually-hidden">Expected: </span>Rent</a> <small data-amount>£850.00</small></li>"#
         ],
         "the 1st of next month"
     );
@@ -2189,6 +2189,60 @@ async fn the_calendar_projects_repeats() -> TestResult {
             .is_some_and(|li| li.contains(&format!(r#"href="/todos/{copy}/edit""#))),
         "{later:?}"
     );
+    Ok(())
+}
+
+// A first copy never ticked keeps its series' day through a clamp (the
+// 31st: 28 Feb, then 30 Apr, as ticking each would make); a skipping one
+// starts after today; another account's never show.
+#[tokio::test]
+async fn projections_keep_the_series_day_and_the_account() -> TestResult {
+    let pool = database().await?;
+    let app = app_on(pool.clone()).await?;
+    let bob = crate::testing::add_account(&pool, "bob").await?;
+    let next = crate::dates::today()
+        .replace_day(1)?
+        .checked_add(time::Duration::days(40))
+        .ok_or("date")?;
+    exec(
+        &pool,
+        &format!(
+            "INSERT INTO todos (user_id, title, position, due, repeat_every, repeat_unit, repeat_from)
+             VALUES (1, 'Savings', 1, '2026-01-31', 1, 'month', 'due'),
+                    (1, 'Bins', 2, '2026-01-15', 1, 'month', 'skip'),
+                    ({}, 'Bobs rent', 1, '2026-01-31', 1, 'month', 'due')",
+            bob.id()
+        ),
+    )
+    .await?;
+    let page = |month: String| {
+        let app = app.clone();
+        async move {
+            body_string(
+                app.oneshot(get(&format!("/calendar?month={month}"))?)
+                    .await?,
+            )
+            .await
+        }
+    };
+    let april = page("2026-04".to_owned()).await?;
+    let grid = april
+        .split(r#"<section id="agenda""#)
+        .next()
+        .unwrap_or_default();
+    assert!(
+        grid.contains(
+            r#"<time datetime="2026-04-30">30</time><ul aria-label="Expected" data-projected>"#
+        ),
+        "{grid}"
+    );
+    assert!(
+        !april.contains("Bins"),
+        "skipped months aren't owed: {april}"
+    );
+    let later = page(format!("{}-{:02}", next.year(), u8::from(next.month()))).await?;
+    assert!(later.contains("Expected: </span>Bins"), "{later}");
+    assert!(!later.contains("Bobs rent") && !april.contains("Bobs rent"));
     Ok(())
 }
 

@@ -648,7 +648,9 @@ pub async fn repeating(pool: &Pool, owner: Owner) -> Result<Vec<Repeating>, Erro
         r#"SELECT t.id, t.title, t.due AS "due!", t.repeat_every::bigint AS repeat_every,
                   t.repeat_unit, t.repeat_from, f.due AS "first?", t.amount, u.currency
            FROM todos t JOIN users u ON u.id = t.user_id
-               LEFT JOIN todos f ON f.id = t.series_id AND f.user_id = t.user_id
+               -- A first copy never ticked has no series yet: its own date,
+               -- as `roll` takes it.
+               LEFT JOIN todos f ON f.id = COALESCE(t.series_id, t.id) AND f.user_id = t.user_id
            WHERE t.user_id = $1 AND t.parent_id IS NULL AND NOT t.done
                AND t.repeat_from IN ('due', 'skip') AND t.due IS NOT NULL
            ORDER BY t.position, t.id"#,

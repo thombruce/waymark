@@ -301,7 +301,10 @@ fn day_expected(todos: Option<&Vec<&todos::Repeating>>, cut: bool) -> Markup {
                 @for todo in todos {
                     li {
                         a href=(format!("/todos/{}/edit", todo.id)) title=[cut.then_some(&todo.title)] {
-                            span aria-hidden="true" { "↻ " } (todo.title)
+                            span aria-hidden="true" { "↻ " }
+                            // Heard as such where a list's name isn't read.
+                            span class="visually-hidden" { "Expected: " }
+                            (todo.title)
                         }
                         @if let Some(money) = todo.money() {
                             " " small data-amount { (money) }

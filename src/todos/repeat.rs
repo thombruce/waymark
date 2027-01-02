@@ -481,6 +481,17 @@ mod tests {
             ),
             [d("2027-02-28")?, d("2027-03-31")?, d("2027-04-30")?]
         );
+        // An open copy clamped to 28 Feb in a series from the 31st: back to
+        // the 31st from its first step.
+        assert_eq!(
+            monthly.upcoming(
+                d("2027-02-28")?,
+                Some(d("2027-01-31")?),
+                d("2027-02-28")?,
+                window("2027-03-01", "2027-03-31")?
+            ),
+            [d("2027-03-31")?]
+        );
         let after = Repeat {
             every: 1,
             unit: Unit::Week,
