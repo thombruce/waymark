@@ -34,7 +34,7 @@ pub use sherwood::testing::{BoxError, body_string, get};
 pub async fn database() -> Result<Pool, BoxError> {
     static SETUP: OnceCell<(PgConnectOptions, String)> = OnceCell::const_new();
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let test_db = SETUP
+    let (test_db, run) = SETUP
         .get_or_try_init(|| async {
             let url = std::env::var("DATABASE_URL")
                 .map_err(|_| "set DATABASE_URL to a Postgres database (see the README)")?;
@@ -78,11 +78,13 @@ pub async fn database() -> Result<Pool, BoxError> {
             let run = format!("test_{start}_{}", std::process::id());
             // Quoted by Postgres (`%I`), whatever the names are. Over an
             // hour old by the start in the name (the old `test_{n}`'s
-            // small number reads as long ago).
+            // small number reads as long ago; another name is NULL, so
+            // never). `IF EXISTS`: two runs starting together list the same
+            // ones, and the second to drop one mustn't fail.
             let drops: Vec<String> = sqlx::query_scalar(
-                "SELECT format('DROP SCHEMA %I CASCADE', nspname) FROM pg_namespace
-                 WHERE nspname ~ '^test_[0-9]+(_|$)'
-                     AND split_part(nspname, '_', 2)::numeric < $1::bigint - 3600",
+                "SELECT format('DROP SCHEMA IF EXISTS %I CASCADE', nspname) FROM pg_namespace
+                 WHERE substring(nspname from '^test_([0-9]+)(_|$)')::numeric
+                     < $1::bigint - 3600",
             )
             .bind(i64::try_from(start)?)
             .fetch_all(&mut conn)
@@ -95,7 +97,6 @@ pub async fn database() -> Result<Pool, BoxError> {
             Ok::<_, BoxError>((test_db, run))
         })
         .await?;
-    let (test_db, run) = (&test_db.0, &test_db.1);
     let schema = format!("{run}_{}", NEXT.fetch_add(1, Ordering::Relaxed));
     let mut conn = PgConnection::connect_with(test_db).await?;
     sqlx::raw_sql(AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
