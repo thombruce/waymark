@@ -25,11 +25,14 @@ pub use sherwood::testing::{BoxError, body_string, get};
 // same queries reach it. Schemas are cheap to make and drop where
 // databases aren't (a second or so each, to drop), so tests run in
 // parallel, each on its own data and ids from 1.
-// ponytail: a run first drops last run's `test_*` schemas, so two runs at
-// once (two worktrees, say) would trip each other, as would cargo-nextest
-// (a process per test); name them per run if that's ever needed.
+// Named for their run, `test_{start}_{pid}_{n}` (when it started, in unix
+// seconds), so runs at once (two worktrees, cargo-nextest's process per
+// test) never share one. A run drops those over an hour old (a finished
+// or killed run's; the old `test_{n}` too), never another's going on.
+// ponytail: a run lasting over an hour would lose its schemas to another
+// starting then; a longer cutoff if tests ever take that long.
 pub async fn database() -> Result<Pool, BoxError> {
-    static SETUP: OnceCell<PgConnectOptions> = OnceCell::const_new();
+    static SETUP: OnceCell<(PgConnectOptions, String)> = OnceCell::const_new();
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let test_db = SETUP
         .get_or_try_init(|| async {
@@ -49,16 +52,39 @@ pub async fn database() -> Result<Pool, BoxError> {
             }
             let test_db = server.database("waymark_test");
             let mut conn = PgConnection::connect_with(&test_db).await?;
+            // Every schema falls back to `public`, so a table there (the
+            // database migrated by hand) is found whenever a test's own is
+            // missing, failing tests in ways that don't say why.
+            let tables: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM pg_tables WHERE schemaname = 'public'")
+                    .fetch_one(&mut conn)
+                    .await?;
+            if tables > 0 {
+                return Err(format!(
+                    "waymark_test's public schema has tables ({tables}); tests make their own \
+                     schemas and must never find these. Migrated by hand? Empty it: psql \
+                     -d waymark_test -c 'DROP SCHEMA public CASCADE; CREATE SCHEMA public'"
+                )
+                .into());
+            }
             // citext in public, so every schema sees it (the migration's
             // CREATE EXTENSION IF NOT EXISTS then does nothing).
             sqlx::raw_sql("CREATE EXTENSION IF NOT EXISTS citext SCHEMA public")
                 .execute(&mut conn)
                 .await?;
-            // Quoted by Postgres (`%I`), whatever the names are.
+            let start = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_secs();
+            let run = format!("test_{start}_{}", std::process::id());
+            // Quoted by Postgres (`%I`), whatever the names are. Over an
+            // hour old by the start in the name (the old `test_{n}`'s
+            // small number reads as long ago).
             let drops: Vec<String> = sqlx::query_scalar(
                 "SELECT format('DROP SCHEMA %I CASCADE', nspname) FROM pg_namespace
-                 WHERE nspname LIKE 'test\\_%'",
+                 WHERE nspname ~ '^test_[0-9]+(_|$)'
+                     AND split_part(nspname, '_', 2)::numeric < $1::bigint - 3600",
             )
+            .bind(i64::try_from(start)?)
             .fetch_all(&mut conn)
             .await?;
             for drop in drops {
@@ -66,10 +92,11 @@ pub async fn database() -> Result<Pool, BoxError> {
                     .execute(&mut conn)
                     .await?;
             }
-            Ok::<_, BoxError>(test_db)
+            Ok::<_, BoxError>((test_db, run))
         })
         .await?;
-    let schema = format!("test_{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    let (test_db, run) = (&test_db.0, &test_db.1);
+    let schema = format!("{run}_{}", NEXT.fetch_add(1, Ordering::Relaxed));
     let mut conn = PgConnection::connect_with(test_db).await?;
     sqlx::raw_sql(AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
         .execute(&mut conn)
