@@ -247,6 +247,9 @@ fn day_todos(todos: Option<&Vec<&Todo>>, cut: bool) -> Markup {
                             title=[cut.then(|| todo.label())] {
                             @if todo.done { s { (todo.label()) } } @else { (todo.label()) }
                         }
+                        @if let Some(money) = todo.money() {
+                            " " small data-amount { (money) }
+                        }
                     }
                 }
             }

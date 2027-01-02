@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT title, due, parent_id, position,\n                repeat_every, repeat_unit, repeat_from, series_id, event_id\n         FROM todos WHERE id = $1 AND user_id = $2",
+  "query": "SELECT title, due, parent_id, position,\n                repeat_every, repeat_unit, repeat_from, series_id, event_id, amount\n         FROM todos WHERE id = $1 AND user_id = $2",
   "describe": {
     "columns": [
       {
@@ -101,6 +101,17 @@
             "name": "event_id"
           }
         }
+      },
+      {
+        "ordinal": 9,
+        "name": "amount",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "todos",
+            "name": "amount"
+          }
+        }
       }
     ],
     "parameters": {
@@ -118,8 +129,9 @@
       true,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "656e447ac4a9a5da34d9bca0a9c039291e61c5486a542bccb79e00cee42929b2"
+  "hash": "e5fc39e87cb5c7ba4305af8fb357b357b7b34664f81069cfd11b34ca5dde3a73"
 }

@@ -254,6 +254,14 @@ fn card(todo: &Todo, list: &[Todo], column: Column, today: Date, focused: bool) 
             } @else if let Some(due) = todo.due {
                 (todos::due_date(todo.id, due, todo.done, today))
             }
+            @if let Some(money) = todo.money() {
+                small data-amount { (money) }
+            }
+            @if let Some(total) = Todo::subtotal(&subs) {
+                small data-subtotal {
+                    "sub-tasks " (crate::money::format(total, &todo.currency))
+                }
+            }
             // (History's sub-tasks, under it, aren't read: no count.)
             @if !subs.is_empty() {
                 small data-subtasks { (done) " of " (subs.len()) " done" }

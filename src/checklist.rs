@@ -149,6 +149,9 @@ fn row(
             @if let Some(due) = &todo.effective_due {
                 " " (todos::due_date(todo.id, *due, todo.done, today))
             }
+            @if let Some(money) = todo.money() {
+                " " small data-amount { (money) }
+            }
             a href=(format!("/todos/{}/edit", todo.id)) aria-label=(format!("Edit: {title}")) {
                 (todos::icon(content, "pencil"))
             }

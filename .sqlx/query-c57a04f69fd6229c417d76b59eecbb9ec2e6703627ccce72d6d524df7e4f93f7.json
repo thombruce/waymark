@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO todos (user_id, title, parent_id, position, event_id)\n                 VALUES ($1, $2, $3, $4, $5) RETURNING id",
+  "query": "INSERT INTO todos (user_id, title, parent_id, position, event_id, amount)\n                 VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
   "describe": {
     "columns": [
       {
@@ -21,6 +21,7 @@
         "Text",
         "Int8",
         "Int8",
+        "Int8",
         "Int8"
       ]
     },
@@ -28,5 +29,5 @@
       false
     ]
   },
-  "hash": "acf59e25ab431c6f922fe6ce80e684da387d967f01ace813d40a8f3cb603b4bf"
+  "hash": "c57a04f69fd6229c417d76b59eecbb9ec2e6703627ccce72d6d524df7e4f93f7"
 }

@@ -203,6 +203,14 @@ pub(super) fn item(
             @if let Some(rule) = todo.repeat() {
                 small id=(format!("repeat-{}", todo.id)) data-repeat { "↻ " (rule.label()) }
             }
+            @if let Some(money) = todo.money() {
+                small id=(format!("amount-{}", todo.id)) data-amount { (money) }
+            }
+            @if let Some(total) = Todo::subtotal(subs) {
+                small data-subtotal {
+                    "sub-tasks " (crate::money::format(total, &todo.currency))
+                }
+            }
             a href=(format!("/todos/{}/edit", todo.id))
                 aria-label=(format!("Edit: {}", todo.title)) {
                 (icon(content, "pencil"))
@@ -335,6 +343,7 @@ fn described_by(todo: &Todo) -> Option<String> {
         todo.own_event().map(|_| format!("event-{}", todo.id)),
         todo.due.as_ref().map(|_| format!("due-{}", todo.id)),
         todo.repeat().map(|_| format!("repeat-{}", todo.id)),
+        todo.amount.map(|_| format!("amount-{}", todo.id)),
     ]
     .into_iter()
     .flatten()

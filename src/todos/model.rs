@@ -61,6 +61,10 @@ pub struct Todo {
     // under it: false only for the recently done shown beside the current
     // (`with_done_since`), drawn without actions.
     pub current: bool,
+    // What it costs or brings in: minor units of the account's currency
+    // (`money`), signed, in positive; none when it has no amount.
+    pub amount: Option<i64>,
+    pub currency: String,
 }
 
 // Where a todo is: places and kinds of place (any place of each), as many
@@ -109,6 +113,24 @@ impl Todo {
         where_label(&self.places, &self.kinds).map(|label| format!("at {label}"))
     }
 
+    // Its amount said ("£12.00", "+£20.00"), if it has one.
+    pub fn money(&self) -> Option<String> {
+        self.amount
+            .map(|amount| crate::money::format(amount, &self.currency))
+    }
+
+    // Its open sub-tasks' amounts, together, if any has one (a shop's
+    // total): beside its own amount, not added to it.
+    pub fn subtotal(subs: &[&Self]) -> Option<i64> {
+        subs.iter()
+            .filter(|sub| !sub.done)
+            .filter_map(|sub| sub.amount)
+            .try_fold(None, |total: Option<i64>, amount| {
+                total.unwrap_or(0).checked_add(amount).map(Some)
+            })
+            .flatten()
+    }
+
     // Its own event, id and title, if it has one.
     pub fn own_event(&self) -> Option<(i64, &str)> {
         self.event_id.zip(self.event.as_deref())
@@ -146,6 +168,10 @@ pub struct Draft {
     pub repeat_unit: String,
     // The edit page's event, an event's id or empty for none.
     pub event: String,
+    // The edit page's amount, positive ("12.50", empty for none), and
+    // which way it goes (`cost`, the default, or `income`).
+    pub amount: String,
+    pub direction: String,
 }
 
 impl Draft {
@@ -161,6 +187,8 @@ impl Draft {
                 "repeat_every" => draft.repeat_every = value,
                 "repeat_unit" => draft.repeat_unit = value,
                 "event" => draft.event = value,
+                "amount" => draft.amount = value,
+                "direction" => draft.direction = value,
                 "places" => draft.places.extend(value.trim().parse::<i64>().ok()),
                 "kinds" => draft.kinds.extend(value.trim().parse::<i64>().ok()),
                 _ => {}

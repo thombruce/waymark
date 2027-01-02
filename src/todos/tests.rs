@@ -1310,6 +1310,7 @@ async fn a_missing_place_is_a_foreign_key_violation() -> crate::testing::TestRes
         },
         None,
         None,
+        None,
     )
     .await
     else {
@@ -1829,5 +1830,104 @@ async fn todays_ticked_copy_stays_on_the_list() -> TestResult {
         "beside its next: {list}"
     );
     assert!(!list.contains(r#"<li id="todo-2""#), "yesterday's: {list}");
+    Ok(())
+}
+
+// A todo's amount: a cost reads plain, income marked; the form shows it
+// back; a bad amount is refused at its field; empty is none. A parent shows
+// its open sub-tasks' total; a repeating todo's next copy keeps its amount;
+// another currency reads in its own symbol and places.
+#[tokio::test]
+async fn todos_carry_an_amount() -> TestResult {
+    let pool = crate::testing::database().await?;
+    let app = app_on(pool.clone()).await?;
+    let save = |id: i64, form: &str| {
+        let (app, form) = (app.clone(), form.to_owned());
+        async move {
+            Ok::<_, BoxError>(
+                app.oneshot(post(&format!("/todos/{id}/edit"), &form, false)?)
+                    .await?,
+            )
+        }
+    };
+    super::insert(&pool, crate::testing::ADA, "Rent", None).await?;
+    let res = save(1, "title=Rent&due=&amount=850&direction=cost").await?;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+    assert!(
+        list.contains(r#"<small id="amount-1" data-amount>£850.00</small>"#),
+        "{list}"
+    );
+    assert!(list.contains(r#"aria-describedby="amount-1""#), "{list}");
+    let form = body_string(app.clone().oneshot(get("/todos/1/edit")?).await?).await?;
+    assert!(form.contains(r#"name="amount" value="850.00""#), "{form}");
+    assert!(form.contains(r#"value="cost" checked"#), "{form}");
+
+    save(1, "title=Rent&due=&amount=20.5&direction=income").await?;
+    let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+    assert!(list.contains(">+£20.50</small>"), "income marked: {list}");
+
+    let res = save(1, "title=Rent&due=&amount=12.345&direction=cost").await?;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let form = body_string(res).await?;
+    assert!(
+        form.contains(r#"id="amount" name="amount" value="12.345""#),
+        "{form}"
+    );
+    assert!(
+        form.contains(r#"autofocus aria-invalid="true" aria-describedby="amount-error""#),
+        "{form}"
+    );
+    save(1, "title=Rent&due=&amount=&direction=cost").await?;
+    let amount = count(
+        &pool,
+        "SELECT COUNT(*) FROM todos WHERE id = 1 AND amount IS NULL",
+    )
+    .await?;
+    assert_eq!(amount, 1, "empty is none");
+
+    // Groceries: Milk £1.20 (open), Bread £2.30 (done): the open total.
+    super::insert(&pool, crate::testing::ADA, "Groceries", None).await?;
+    for (title, pence) in [("Milk", 120), ("Bread", 230)] {
+        let id = super::insert_subtask(&pool, crate::testing::ADA, 2, title)
+            .await?
+            .ok_or("sub-task")?;
+        crate::testing::exec(
+            &pool,
+            &format!("UPDATE todos SET amount = -{pence} WHERE id = {id}"),
+        )
+        .await?;
+    }
+    crate::testing::exec(&pool, "UPDATE todos SET done = true WHERE title = 'Bread'").await?;
+    let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+    assert!(
+        list.contains("<small data-subtotal>sub-tasks £1.20</small>"),
+        "{list}"
+    );
+
+    // A monthly bill comes again with its amount.
+    super::insert(&pool, crate::testing::ADA, "Council tax", None).await?;
+    let today = crate::dates::today();
+    save(5, &format!("title=Council+tax&due={today}&amount=150&direction=cost&repeat_from=due&repeat_every=1&repeat_unit=month")).await?;
+    super::set_done(&pool, crate::testing::ADA, 5, true).await?;
+    let next = super::next_copy(&pool, crate::testing::ADA, 5)
+        .await?
+        .ok_or("next")?;
+    let carried = count(
+        &pool,
+        &format!("SELECT COUNT(*) FROM todos WHERE id = {next} AND amount = -15000"),
+    )
+    .await?;
+    assert_eq!(carried, 1);
+
+    // The account's currency: yen, whole units.
+    crate::testing::exec(&pool, "UPDATE users SET currency = 'JPY' WHERE id = 1").await?;
+    let list = body_string(app.oneshot(get("/todos")?).await?).await?;
+    assert!(
+        list.contains(&format!(
+            r#"<small id="amount-{next}" data-amount>¥15,000</small>"#
+        )),
+        "{list}"
+    );
     Ok(())
 }

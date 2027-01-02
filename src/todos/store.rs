@@ -42,7 +42,8 @@ macro_rules! select_todos {
                    repeat_every AS "repeat_every?", repeat_unit AS "repeat_unit?",
                    repeat_from AS "repeat_from?", series_id AS "series_id?",
                    stage AS "stage!", done_on AS "done_on?", event_id AS "event_id?", event AS "event?",
-                   parent_event AS "parent_event?", depth AS "depth!", current AS "current!"
+                   parent_event AS "parent_event?", depth AS "depth!", current AS "current!",
+                   amount AS "amount?", currency AS "currency!"
                FROM "# + $rest
             $(, $arg)*
         )
@@ -161,7 +162,7 @@ pub async fn find(pool: &Pool, owner: Owner, id: i64) -> Result<Option<Todo>, Er
         .await
 }
 
-// A todo's title, due date, places and kinds, rule and event; false if
+// A todo's title, due date, places and kinds, rule, event and amount; false if
 // it's gone. Its "where" replaces the one it had (an id given twice,
 // once). A place, kind or event of another account's is a foreign key
 // violation, as a gone one is.
@@ -175,12 +176,13 @@ pub async fn update(
     at: Where,
     repeat: Option<Repeat>,
     event: Option<i64>,
+    amount: Option<i64>,
 ) -> Result<bool, Error> {
     let mut tx = pool.begin().await?;
     db::write_lock(&mut tx, owner).await?;
     let saved = sqlx::query!(
         "UPDATE todos SET title = $1, due = $2,
-             repeat_every = $3, repeat_unit = $4, repeat_from = $5, event_id = $8
+             repeat_every = $3, repeat_unit = $4, repeat_from = $5, event_id = $8, amount = $9
          WHERE id = $6 AND user_id = $7",
         title,
         due,
@@ -189,7 +191,8 @@ pub async fn update(
         repeat.map(|r| r.from.column()),
         id,
         owner.id(),
-        event
+        event,
+        amount
     )
     .execute(&mut *tx)
     .await?;
@@ -304,14 +307,14 @@ pub async fn toggle_done(pool: &Pool, owner: Owner, id: i64) -> Result<bool, Err
 }
 
 // A repeating todo just ticked (its account's, checked by the caller): its
-// next copy (same title, places and kinds, rule and series, at the next
+// next copy (same title, places and kinds, amount, rule and series, at the next
 // date, for the same event), with its whole subtree of sub-tasks again,
 // unticked. Not for a sub-task, nor if the
 // series already has an open copy (a second tick of the same one).
 async fn roll(conn: &mut PgConnection, owner: Owner, id: i64, today: Date) -> Result<(), Error> {
     let ticked = sqlx::query!(
         "SELECT title, due, parent_id, position,
-                repeat_every, repeat_unit, repeat_from, series_id, event_id
+                repeat_every, repeat_unit, repeat_from, series_id, event_id, amount
          FROM todos WHERE id = $1 AND user_id = $2",
         id,
         owner.id()
@@ -364,8 +367,8 @@ async fn roll(conn: &mut PgConnection, owner: Owner, id: i64, today: Date) -> Re
     .await?;
     let copy = sqlx::query_scalar!(
         "INSERT INTO todos (user_id, title, due, position,
-                            repeat_every, repeat_unit, repeat_from, series_id, event_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
+                            repeat_every, repeat_unit, repeat_from, series_id, event_id, amount)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id",
         owner.id(),
         ticked.title,
         next,
@@ -374,7 +377,8 @@ async fn roll(conn: &mut PgConnection, owner: Owner, id: i64, today: Date) -> Re
         rule.unit.column(),
         rule.from.column(),
         series,
-        ticked.event_id
+        ticked.event_id,
+        ticked.amount
     )
     .fetch_one(&mut *conn)
     .await?;
@@ -422,7 +426,7 @@ async fn copy_subtasks(
     let mut copying = vec![(from, to)];
     while let Some((old, new)) = copying.pop() {
         let subs = sqlx::query!(
-            "SELECT id, title, position, event_id FROM todos
+            "SELECT id, title, position, event_id, amount FROM todos
              WHERE parent_id = $1 AND user_id = $2 ORDER BY position, id",
             old,
             owner.id()
@@ -431,13 +435,14 @@ async fn copy_subtasks(
         .await?;
         for sub in subs {
             let copied = sqlx::query_scalar!(
-                "INSERT INTO todos (user_id, title, parent_id, position, event_id)
-                 VALUES ($1, $2, $3, $4, $5) RETURNING id",
+                "INSERT INTO todos (user_id, title, parent_id, position, event_id, amount)
+                 VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
                 owner.id(),
                 sub.title,
                 new,
                 sub.position,
-                sub.event_id
+                sub.event_id,
+                sub.amount
             )
             .fetch_one(&mut *conn)
             .await?;

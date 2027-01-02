@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, title, position, event_id FROM todos\n             WHERE parent_id = $1 AND user_id = $2 ORDER BY position, id",
+  "query": "SELECT id, title, position, event_id, amount FROM todos\n             WHERE parent_id = $1 AND user_id = $2 ORDER BY position, id",
   "describe": {
     "columns": [
       {
@@ -46,6 +46,17 @@
             "name": "event_id"
           }
         }
+      },
+      {
+        "ordinal": 4,
+        "name": "amount",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "todos",
+            "name": "amount"
+          }
+        }
       }
     ],
     "parameters": {
@@ -58,8 +69,9 @@
       false,
       false,
       false,
+      true,
       true
     ]
   },
-  "hash": "031100d72862cfacb390392c9bf44dfe613715689db9cb6bfae544603cb82477"
+  "hash": "88734cd5a25c135701ebc96ebd64f9e2e0c282e13512db95bf6dc7d2535abfbb"
 }
