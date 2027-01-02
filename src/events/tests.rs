@@ -630,11 +630,11 @@ async fn events_carry_an_amount() -> TestResult {
         calendar.contains("<small data-amount>+£2,400.00</small>"),
         "{calendar}"
     );
-    let next_month = crate::calendar::month_param(
-        crate::calendar::start_of(today)
-            .checked_add(time::Duration::days(40))
-            .ok_or("date")?,
-    );
+    let next = today
+        .replace_day(1)?
+        .checked_add(time::Duration::days(40))
+        .ok_or("date")?;
+    let next_month = format!("{}-{:02}", next.year(), u8::from(next.month()));
     let later = page(&format!("/calendar?month={next_month}")).await?;
     assert!(
         later.contains("<small data-amount>+£2,400.00</small>"),
@@ -674,6 +674,31 @@ async fn an_events_amount_is_checked_and_edited() -> TestResult {
         let (app, uri) = (app.clone(), uri.to_owned());
         async move { body_string(app.oneshot(get(&uri)?).await?).await }
     };
+    // A new one refused: its amount and direction kept, the error said once.
+    let res = send(
+        "/events",
+        format!(
+            "{}&amount=4.555&direction=cost",
+            form("Concert", &today.to_string(), "", "", "")
+        ),
+    )
+    .await?;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let refused = body_string(res).await?;
+    assert!(
+        refused.contains(r#"name="amount" value="4.555""#),
+        "{refused}"
+    );
+    assert!(refused.contains(r#"value="cost" checked"#), "{refused}");
+    assert_eq!(
+        refused.matches(r#"id="amount-error""#).count(),
+        1,
+        "{refused}"
+    );
+    // With none, its edit form still offers income.
+    send("/events", form("Party", &today.to_string(), "", "", "")).await?;
+    let party = page("/events/1/edit").await?;
+    assert!(party.contains(r#"value="income" checked"#), "{party}");
     // A concert, marked a cost; a bad amount refused at its field, the draft kept.
     send(
         "/events",
@@ -684,12 +709,12 @@ async fn an_events_amount_is_checked_and_edited() -> TestResult {
     )
     .await?;
     assert!(
-        page("/events/1")
+        page("/events/2")
             .await?
             .contains("<small data-amount>£45.00</small>")
     );
     let res = send(
-        "/events/1/edit",
+        "/events/2/edit",
         format!(
             "{}&amount=4.555&direction=cost",
             form("Concert", &today.to_string(), "", "", "")
@@ -698,6 +723,10 @@ async fn an_events_amount_is_checked_and_edited() -> TestResult {
     .await?;
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let refused = body_string(res).await?;
+    assert!(
+        refused.contains(r#"name="amount" value="4.555""#),
+        "{refused}"
+    );
     assert!(refused.contains(r#"value="cost" checked"#), "{refused}");
     assert_eq!(
         refused.matches(r#"id="amount-error""#).count(),
@@ -714,7 +743,7 @@ async fn an_events_amount_is_checked_and_edited() -> TestResult {
     );
     // Edited: the new amount saved.
     send(
-        "/events/1/edit",
+        "/events/2/edit",
         format!(
             "{}&amount=50&direction=cost",
             form("Concert", &today.to_string(), "", "", "")
@@ -722,7 +751,7 @@ async fn an_events_amount_is_checked_and_edited() -> TestResult {
     )
     .await?;
     assert!(
-        page("/events/1")
+        page("/events/2")
             .await?
             .contains("<small data-amount>£50.00</small>")
     );

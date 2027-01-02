@@ -190,7 +190,6 @@ pub async fn here(
     Html(page(&event.title, &body, &content)).into_response()
 }
 
-#[allow(clippy::too_many_arguments)]
 fn edit_page(
     content: &SiteContent,
     id: i64,

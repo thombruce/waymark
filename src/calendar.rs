@@ -81,7 +81,7 @@ fn first_of(month: &str) -> Option<Date> {
     dates::parse(&format!("{}-01", month.trim()))
 }
 
-pub fn start_of(date: Date) -> Date {
+fn start_of(date: Date) -> Date {
     date.replace_day(1).unwrap_or(date)
 }
 
@@ -92,7 +92,7 @@ fn end_of(first: Date) -> Date {
 }
 
 // `2026-12`, as the month links carry it.
-pub fn month_param(first: Date) -> String {
+fn month_param(first: Date) -> String {
     format!("{:04}-{:02}", first.year(), u8::from(first.month()))
 }
 
