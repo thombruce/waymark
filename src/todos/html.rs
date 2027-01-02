@@ -23,12 +23,21 @@ pub fn suggestions_list(titles: &[String], oob: bool) -> Markup {
 
 // Where the cursor goes when the list is drawn: the add form (after an
 // add, a delete, a refusal), a todo's checkbox (a repeating one's next,
-// after ticking it), or nowhere (htmx keeps it on the control used).
+// after ticking it), or nowhere (htmx keeps it on the control used; `Near`
+// a todo's, so its section is drawn open to hold it: a move in "Not yet").
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
     None,
     Form,
     Todo(i64),
+    Near(i64),
+}
+
+impl Focus {
+    // Whether the cursor goes to this todo's row.
+    fn on(self, id: i64) -> bool {
+        self == Self::Todo(id) || self == Self::Near(id)
+    }
 }
 
 impl From<bool> for Focus {
@@ -49,7 +58,11 @@ pub(super) fn list(
 ) -> Markup {
     let today = dates::today();
     let subs = tree(todos);
-    let top: Vec<&Todo> = todos.iter().filter(|t| t.parent_id.is_none()).collect();
+    // Those not yet started wait apart, at the end ("Not yet").
+    let (later, top): (Vec<&Todo>, Vec<&Todo>) = todos
+        .iter()
+        .filter(|t| t.parent_id.is_none())
+        .partition(|t| t.not_yet(today));
     let open_for = |id: i64| {
         open.filter(|(open, _)| *open == id)
             .map_or(Open::No, |(_, open)| open)
@@ -64,7 +77,7 @@ pub(super) fn list(
                 button { "Add" }
             }
             @if top.is_empty() {
-                p { "Nothing to do." }
+                p { @if later.is_empty() { "Nothing to do." } @else { "Nothing to do now." } }
             } @else {
                 // Draggable with JS (assets/todos.js, which loads SortableJS
                 // from this URL); the ↑/↓ buttons work without.
@@ -72,6 +85,22 @@ pub(super) fn list(
                     @for todo in top {
                         @let focused = focus == Focus::Todo(todo.id);
                         (item(todo, &subs, open_for(todo.id), focused, content, today))
+                    }
+                }
+            }
+            // Not draggable (no `data-sortable`): their order waits with
+            // them; ↑/↓ move among them.
+            @if !later.is_empty() {
+                // Open when the cursor goes to one of them (a repeating
+                // todo's next copy, one just unticked, or the ↑/↓ just
+                // used): a hidden control can't take it.
+                details id="not-yet" open[later.iter().any(|t| focus.on(t.id))] {
+                    summary { "Not yet (" (later.len()) ")" }
+                    ul {
+                        @for todo in later {
+                            @let focused = focus == Focus::Todo(todo.id);
+                            (item(todo, &subs, open_for(todo.id), focused, content, today))
+                        }
                     }
                 }
             }
@@ -210,7 +239,7 @@ pub(super) fn item(
                 // changed elsewhere.
                 input type="checkbox" id=(checkbox) name="done" checked[todo.done]
                     autocomplete="off" autofocus[focused]
-                    aria-describedby=[described_by(todo)];
+                    aria-describedby=[described_by(todo, today)];
                 noscript { button aria-label=(format!("Save: {}", todo.title)) { "Save" } }
             }
             // Done: struck through (`<s>`, no longer relevant), as the
@@ -227,6 +256,14 @@ pub(super) fn item(
             @if let Some((event, title)) = todo.own_event() {
                 small id=(format!("event-{}", todo.id)) data-event {
                     "for " a href=(format!("/events/{event}")) { (title) }
+                }
+            }
+            @if let Some(starts) = todo.starts_later(today) {
+                // "from 27 Jan, due 1 Feb": the date beside it is read as its
+                // due date, not the start's end.
+                small id=(format!("starts-{}", todo.id)) data-starts {
+                    "from " time datetime=(starts) { (dates::label(starts, today)) }
+                    @if todo.due.is_some() { ", due" }
                 }
             }
             @if let Some(due) = &todo.due {
@@ -366,11 +403,13 @@ fn subtask_list(
 
 // What describes a todo's checkbox beside its title: its where, event and date,
 // when it has them, so a screen reader hears them with it.
-fn described_by(todo: &Todo) -> Option<String> {
+fn described_by(todo: &Todo, today: Date) -> Option<String> {
     let ids: Vec<String> = [
         todo.in_progress().then(|| format!("stage-{}", todo.id)),
         todo.at().map(|_| format!("place-{}", todo.id)),
         todo.own_event().map(|_| format!("event-{}", todo.id)),
+        todo.starts_later(today)
+            .map(|_| format!("starts-{}", todo.id)),
         todo.due.as_ref().map(|_| format!("due-{}", todo.id)),
         todo.repeat().map(|_| format!("repeat-{}", todo.id)),
         todo.amount.map(|_| format!("amount-{}", todo.id)),

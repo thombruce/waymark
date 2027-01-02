@@ -43,7 +43,8 @@ macro_rules! select_todos {
                    repeat_from AS "repeat_from?", series_id AS "series_id?",
                    stage AS "stage!", done_on AS "done_on?", event_id AS "event_id?", event AS "event?",
                    parent_event AS "parent_event?", depth AS "depth!", current AS "current!",
-                   amount AS "amount?", currency AS "currency!"
+                   amount AS "amount?", currency AS "currency!",
+                   starts AS "starts?", effective_starts AS "effective_starts?"
                FROM "# + $rest
             $(, $arg)*
         )
@@ -177,12 +178,14 @@ pub async fn update(
     repeat: Option<Repeat>,
     event: Option<i64>,
     amount: Option<i64>,
+    starts: Option<Date>,
 ) -> Result<bool, Error> {
     let mut tx = pool.begin().await?;
     db::write_lock(&mut tx, owner).await?;
     let saved = sqlx::query!(
         "UPDATE todos SET title = $1, due = $2,
-             repeat_every = $3, repeat_unit = $4, repeat_from = $5, event_id = $8, amount = $9
+             repeat_every = $3, repeat_unit = $4, repeat_from = $5, event_id = $8, amount = $9,
+             starts = $10
          WHERE id = $6 AND user_id = $7",
         title,
         due,
@@ -192,7 +195,8 @@ pub async fn update(
         id,
         owner.id(),
         event,
-        amount
+        amount,
+        starts
     )
     .execute(&mut *tx)
     .await?;
@@ -236,11 +240,33 @@ pub async fn update(
 }
 
 // Just its due date (the terminal's `w`), so it can't undo a title edited
-// meanwhile; false if it's gone.
-pub async fn set_due(pool: &Pool, owner: Owner, id: i64, due: Option<Date>) -> Result<bool, Error> {
+// meanwhile.
+pub async fn set_due(
+    pool: &Pool,
+    owner: Owner,
+    id: i64,
+    due: Option<Date>,
+) -> Result<Option<Result<(), Date>>, Error> {
+    // None if it's gone; Err(its start) if the date is before it (the
+    // `CHECK` would refuse it as a failure).
     let mut tx = pool.begin().await?;
     db::write_lock(&mut tx, owner).await?;
-    let saved = sqlx::query!(
+    let starts = sqlx::query_scalar!(
+        "SELECT starts FROM todos WHERE id = $1 AND user_id = $2",
+        id,
+        owner.id()
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(starts) = starts else {
+        return Ok(None);
+    };
+    if let (Some(starts), Some(due)) = (starts, due)
+        && due < starts
+    {
+        return Ok(Some(Err(starts)));
+    }
+    sqlx::query!(
         "UPDATE todos SET due = $1 WHERE id = $2 AND user_id = $3",
         due,
         id,
@@ -249,7 +275,7 @@ pub async fn set_due(pool: &Pool, owner: Owner, id: i64, due: Option<Date>) -> R
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(saved.rows_affected() > 0)
+    Ok(Some(Ok(())))
 }
 
 // Ticked or not; None if it's gone. Ticking a repeating one makes its next
@@ -314,7 +340,7 @@ pub async fn toggle_done(pool: &Pool, owner: Owner, id: i64) -> Result<bool, Err
 async fn roll(conn: &mut PgConnection, owner: Owner, id: i64, today: Date) -> Result<(), Error> {
     let ticked = sqlx::query!(
         "SELECT title, due, parent_id, position,
-                repeat_every, repeat_unit, repeat_from, series_id, event_id, amount
+                repeat_every, repeat_unit, repeat_from, series_id, event_id, amount, starts
          FROM todos WHERE id = $1 AND user_id = $2",
         id,
         owner.id()
@@ -365,10 +391,17 @@ async fn roll(conn: &mut PgConnection, owner: Owner, id: i64, today: Date) -> Re
     )
     .execute(&mut *conn)
     .await?;
+    // Its start keeps its gap before the date (rent payable from 5 days
+    // before); none without a date to keep it from.
+    let starts = ticked.starts.zip(ticked.due).and_then(|(starts, due)| {
+        let gap = due.to_julian_day().checked_sub(starts.to_julian_day())?;
+        next.checked_sub(time::Duration::days(i64::from(gap)))
+    });
     let copy = sqlx::query_scalar!(
         "INSERT INTO todos (user_id, title, due, position,
-                            repeat_every, repeat_unit, repeat_from, series_id, event_id, amount)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id",
+                            repeat_every, repeat_unit, repeat_from, series_id, event_id, amount,
+                            starts)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id",
         owner.id(),
         ticked.title,
         next,
@@ -378,7 +411,8 @@ async fn roll(conn: &mut PgConnection, owner: Owner, id: i64, today: Date) -> Re
         rule.from.column(),
         series,
         ticked.event_id,
-        ticked.amount
+        ticked.amount,
+        starts
     )
     .fetch_one(&mut *conn)
     .await?;
@@ -502,7 +536,7 @@ pub async fn swap_with_neighbour(
     let mut tx = pool.begin().await?;
     db::write_lock(&mut tx, owner).await?;
     let found = sqlx::query!(
-        "SELECT position, parent_id FROM todos WHERE id = $1 AND user_id = $2",
+        "SELECT position, parent_id, starts, done FROM todos WHERE id = $1 AND user_id = $2",
         id,
         owner.id()
     )
@@ -511,16 +545,24 @@ pub async fn swap_with_neighbour(
     let Some(found) = found else {
         return Ok(false);
     };
-    // Among its siblings: the list's todos, or one parent's sub-tasks.
+    // Among its siblings: the list's todos, or one parent's sub-tasks. The
+    // list shows those not yet started apart ("Not yet": open, starting
+    // after today, `Todo::not_yet`'s rule, kept in step here), so a todo's
+    // neighbour is one on the same side.
+    let today = crate::dates::today();
+    let started = found.done || found.starts.is_none_or(|starts| starts <= today);
     let neighbour = match direction {
         Direction::Up => sqlx::query!(
             "SELECT t.id, t.position FROM todos t
              WHERE t.position < $1 AND t.parent_id IS NOT DISTINCT FROM $2 AND t.user_id = $3
                  AND NOT is_history(t)
+                 AND (t.parent_id IS NOT NULL OR (t.done OR t.starts IS NULL OR t.starts <= $4) = $5)
              ORDER BY t.position DESC, t.id DESC LIMIT 1",
             found.position,
             found.parent_id,
-            owner.id()
+            owner.id(),
+            today,
+            started
         )
         .fetch_optional(&mut *tx)
         .await?
@@ -529,10 +571,13 @@ pub async fn swap_with_neighbour(
             "SELECT t.id, t.position FROM todos t
              WHERE t.position > $1 AND t.parent_id IS NOT DISTINCT FROM $2 AND t.user_id = $3
                  AND NOT is_history(t)
+                 AND (t.parent_id IS NOT NULL OR (t.done OR t.starts IS NULL OR t.starts <= $4) = $5)
              ORDER BY t.position, t.id LIMIT 1",
             found.position,
             found.parent_id,
-            owner.id()
+            owner.id(),
+            today,
+            started
         )
         .fetch_optional(&mut *tx)
         .await?

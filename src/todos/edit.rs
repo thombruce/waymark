@@ -81,6 +81,10 @@ fn saved_draft(todo: &Todo) -> Draft {
     Draft {
         title: todo.title.clone(),
         due: todo.due.map(|due| due.to_string()).unwrap_or_default(),
+        starts: todo
+            .starts
+            .map(|starts| starts.to_string())
+            .unwrap_or_default(),
         places: todo.place_ids.clone(),
         kinds: todo.kind_ids.clone(),
         repeat_from: repeat
@@ -198,6 +202,7 @@ pub async fn save(
     let at = pick(&draft, &loaded);
     let event = pick_event(&draft.event, &loaded);
     let checked = todos::check(&draft).and_then(|(title, due)| {
+        let starts = starts(&draft, due)?;
         let repeat = repeat_rule(&draft, due, &loaded.todo)?;
         let amount = crate::money::check(
             &draft.amount,
@@ -205,9 +210,9 @@ pub async fn save(
             Direction::Cost,
             &loaded.todo.currency,
         )?;
-        Ok((title, due, at?, repeat, event?, amount))
+        Ok((title, due, at?, repeat, event?, amount, starts))
     });
-    let (title, due, at, repeat, event, amount) = match checked {
+    let (title, due, at, repeat, event, amount, starts) = match checked {
         Ok(checked) => checked,
         Err(refusal) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
@@ -221,7 +226,11 @@ pub async fn save(
             );
         }
     };
-    match todos::update(&pool, owner, id, &title, due, at, repeat, event, amount).await {
+    match todos::update(
+        &pool, owner, id, &title, due, at, repeat, event, amount, starts,
+    )
+    .await
+    {
         Ok(true) => Redirect::to(&back_to(&loaded.todo)).into_response(),
         Ok(false) => gone(&content),
         // The place, kind or event was deleted after the check above: the
@@ -341,6 +350,11 @@ fn edit_page(
         form method="post" action=(format!("/todos/{id}/edit")) {
             // The cursor in the title, unless it's adding sub-tasks.
             (todos::fields("Todo", draft, problem, matches!(adding, SubForm::Idle)))
+            @let starts_marks = Marks::of(problem, "starts");
+            label for="starts" { "Starts (optional: not to do before this day)" }
+            input id="starts" name="starts" type="date" value=(draft.starts)
+                autofocus[starts_marks.focus]
+                aria-invalid=[starts_marks.invalid] aria-describedby=[starts_marks.described];
             (where_picker(todo, places, kinds, draft, problem))
             p { a href="/places" { "Add or change places" } }
             (event_picker(todo, events, draft, problem))
@@ -489,6 +503,23 @@ fn event_picker(
             }
         }
         p { a href="/events" { "Add or change events" } }
+    }
+}
+
+// Its start as drafted: none, or a real date no later than its due date
+// (a start alone is fine).
+fn starts(draft: &Draft, due: Option<time::Date>) -> Result<Option<time::Date>, Refusal> {
+    let refuse = |message| Refusal {
+        field: "starts",
+        message,
+    };
+    match draft.starts.trim() {
+        "" => Ok(None),
+        text => match crate::dates::parse(text) {
+            Some(starts) if due.is_none_or(|due| starts <= due) => Ok(Some(starts)),
+            Some(_) => Err(refuse("Start it on or before its due date.")),
+            None => Err(refuse("Give a real date, or none.")),
+        },
     }
 }
 

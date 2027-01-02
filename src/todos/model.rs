@@ -65,6 +65,10 @@ pub struct Todo {
     // (`money`), signed, in positive; none when it has no amount.
     pub amount: Option<i64>,
     pub currency: String,
+    // Not before this day: its own, and its own else its nearest
+    // ancestor's.
+    pub starts: Option<Date>,
+    pub effective_starts: Option<Date>,
 }
 
 // Where a todo is: places and kinds of place (any place of each), as many
@@ -91,6 +95,17 @@ impl Todo {
     // Whether it can have sub-tasks of its own (`MAX_DEPTH`).
     pub const fn takes_subtasks(&self) -> bool {
         self.depth < MAX_DEPTH - 1
+    }
+
+    // Not yet started: its own start (else its nearest ancestor's) is after
+    // `today`. An open todo's, as a done one is done whenever.
+    pub fn not_yet(&self, today: Date) -> bool {
+        !self.done && self.effective_starts.is_some_and(|starts| starts > today)
+    }
+
+    // Its own start, while it's still to come: what its row says.
+    pub fn starts_later(&self, today: Date) -> Option<Date> {
+        self.starts.filter(|starts| !self.done && *starts > today)
     }
 
     // In progress: open, at the board's "doing" stage.
@@ -160,6 +175,8 @@ pub struct Draft {
     // which way it goes (`cost`, the default, or `income`).
     pub amount: String,
     pub direction: String,
+    // The edit page's start, a date or empty for any time.
+    pub starts: String,
 }
 
 impl Draft {
@@ -172,6 +189,7 @@ impl Draft {
                 "title" => draft.title = value,
                 "due" => draft.due = value,
                 "repeat_from" => draft.repeat_from = value,
+                "starts" => draft.starts = value,
                 "repeat_every" => draft.repeat_every = value,
                 "repeat_unit" => draft.repeat_unit = value,
                 "event" => draft.event = value,
