@@ -33,7 +33,8 @@ impl Event {
         Repeat::from_columns(
             self.repeat_every.map(i64::from),
             self.repeat_unit.as_deref(),
-            Some(repeat::From::Due.column()),
+            // Occurrences come round whether or not anything was done.
+            Some(repeat::From::Skip.column()),
         )
     }
 

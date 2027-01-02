@@ -58,7 +58,7 @@ CREATE TABLE public.todos (
     amount bigint,
     CONSTRAINT todos_check CHECK ((((repeat_from IS NULL) = (repeat_every IS NULL)) AND ((repeat_from IS NULL) = (repeat_unit IS NULL)))),
     CONSTRAINT todos_repeat_every_check CHECK (((repeat_every >= 1) AND (repeat_every <= 999))),
-    CONSTRAINT todos_repeat_from_check CHECK ((repeat_from = ANY (ARRAY['due'::text, 'done'::text]))),
+    CONSTRAINT todos_repeat_from_check CHECK ((repeat_from = ANY (ARRAY['due'::text, 'skip'::text, 'done'::text]))),
     CONSTRAINT todos_repeat_unit_check CHECK ((repeat_unit = ANY (ARRAY['day'::text, 'week'::text, 'month'::text, 'year'::text]))),
     CONSTRAINT todos_stage_check CHECK ((stage = ANY (ARRAY['todo'::text, 'doing'::text])))
 );
