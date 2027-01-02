@@ -19,7 +19,7 @@ use std::collections::HashSet;
 use sqlx::PgConnection;
 use time::Date;
 
-use super::model::{Direction, Todo, TodoAtPlace, Where};
+use super::model::{Direction, Repeating, Todo, TodoAtPlace, Where};
 use crate::accounts::Owner;
 use crate::dates;
 use crate::db::{self, Error, Pool};
@@ -634,6 +634,27 @@ pub async fn with_done_since(pool: &Pool, owner: Owner, since: Date) -> Result<V
          ORDER BY list_path",
         owner.id(),
         since
+    )
+    .fetch_all(pool)
+    .await
+}
+
+// The account's open todos repeating "every…" (owed or skipping), any
+// date, with their series' first date: what the calendar projects. An
+// open top-level copy is never history, so `todos` itself will do.
+pub async fn repeating(pool: &Pool, owner: Owner) -> Result<Vec<Repeating>, Error> {
+    sqlx::query_as!(
+        Repeating,
+        r#"SELECT t.id, t.title, t.due AS "due!", t.repeat_every::bigint AS repeat_every,
+                  t.repeat_unit, t.repeat_from, f.due AS "first?", t.amount, u.currency
+           FROM todos t JOIN users u ON u.id = t.user_id
+               -- A first copy never ticked has no series yet: its own date,
+               -- as `roll` takes it.
+               LEFT JOIN todos f ON f.id = COALESCE(t.series_id, t.id) AND f.user_id = t.user_id
+           WHERE t.user_id = $1 AND t.parent_id IS NULL AND NOT t.done
+               AND t.repeat_from IN ('due', 'skip') AND t.due IS NOT NULL
+           ORDER BY t.position, t.id"#,
+        owner.id()
     )
     .fetch_all(pool)
     .await
