@@ -775,7 +775,8 @@ pub async fn at_located_places(pool: &Pool, owner: Owner) -> Result<Vec<TodoAtPl
            SELECT t.id AS "todo_id!",
                   CASE WHEN t.parent IS NULL THEN t.title ELSE t.title || ' (' || t.parent || ')' END
                       AS "title!",
-                  t.effective_due AS "due?", p.id AS "place_id!", p.name::text AS "place!",
+                  t.effective_due AS "due?", t.effective_starts AS "starts?",
+                  p.id AS "place_id!", p.name::text AS "place!",
                   p.lat AS "lat!", p.lon AS "lon!", pr.via AS "via!"
            FROM todo_rows($1) t
                CROSS JOIN LATERAL (

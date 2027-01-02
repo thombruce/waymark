@@ -14,7 +14,12 @@ pub async fn text(ctx: ScreenContext<Pool>) -> Result<Text<'static>, crate::db::
         return Ok(Text::from(crate::accounts::SSH_SIGN_IN));
     };
     let today = dates::today();
-    let stops = crate::todos::at_located_places(&pool, owner).await?;
+    // Open, and started (the web's map goes by the day shown).
+    let stops: Vec<_> = crate::todos::at_located_places(&pool, owner)
+        .await?
+        .into_iter()
+        .filter(|stop| stop.starts.is_none_or(|starts| starts <= today))
+        .collect();
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let mut lines = vec![
         Line::styled("Map", bold),

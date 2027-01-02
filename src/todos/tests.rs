@@ -2559,3 +2559,117 @@ async fn starts_at_the_edges() -> TestResult {
     );
     Ok(())
 }
+
+// Out of the way until it starts, everywhere but the calendar: the board
+// counts it under To do; the map shows it from its start (a sub-task not
+// before its todo's); a place's checklist keeps it in a closed "Not yet",
+// opened when a tick there moves a row into it; SSH's list leaves it out
+// with its sub-tasks, counted, and a later-starting sub-task says "from";
+// SSH's map leaves it out.
+#[tokio::test]
+async fn waiting_todos_stay_out_of_the_way() -> TestResult {
+    let pool = database().await?;
+    let app = app_on(pool.clone()).await?;
+    let today = crate::dates::today();
+    let days = |n: i64| -> Result<time::Date, BoxError> {
+        Ok(today.checked_add(time::Duration::days(n)).ok_or("date")?)
+    };
+    let (soon, later) = (days(2)?, days(5)?);
+    // Rent (1) waits until `later`, with Transfer (2) under it; Milk (3)
+    // is for now, with Pay back (4) starting `soon`; all at Home.
+    exec(
+        &pool,
+        &format!(
+            "INSERT INTO places (user_id, name, lat, lon) VALUES (1, 'Home', 54.3, -2.7);
+             INSERT INTO todos (user_id, title, position, starts) VALUES
+                 (1, 'Rent', 1, '{later}');
+             INSERT INTO todos (user_id, title, position, parent_id, starts) VALUES
+                 (1, 'Transfer', 1, 1, NULL);
+             INSERT INTO todos (user_id, title, position) VALUES (1, 'Milk', 2);
+             INSERT INTO todos (user_id, title, position, parent_id, starts) VALUES
+                 (1, 'Pay back', 1, 3, '{soon}');
+             INSERT INTO todo_places (user_id, todo_id, place_id) VALUES (1, 1, 1), (1, 3, 1);"
+        ),
+    )
+    .await?;
+    let page = |uri: String| {
+        let app = app.clone();
+        async move { body_string(app.oneshot(get(&uri)?).await?).await }
+    };
+
+    let board = page("/board".to_owned()).await?;
+    assert!(
+        !board.contains(r#"id="card-1""#) && board.contains(r#"id="card-3""#),
+        "{board}"
+    );
+    assert!(
+        board.contains("<p data-waiting>1 not yet started</p>"),
+        "{board}"
+    );
+
+    let map = |day: time::Date| page(format!("/map?day={day}"));
+    let today_map = map(today).await?;
+    assert!(
+        today_map.contains("Milk")
+            && !today_map.contains("Rent")
+            && !today_map.contains("Pay back"),
+        "{today_map}"
+    );
+    let start_day = map(later).await?;
+    assert!(
+        start_day.contains("Rent") && start_day.contains("Transfer (Rent)"),
+        "{start_day}"
+    );
+    assert!(map(soon).await?.contains("Pay back (Milk)"));
+
+    let place = page("/places/1".to_owned()).await?;
+    let (now, waiting) = place
+        .split_once(r#"<details id="here-not-yet">"#)
+        .ok_or("no Not yet")?;
+    assert!(
+        now.contains("Milk") && !now.contains(r#"here-done-1""#),
+        "{now}"
+    );
+    assert!(
+        waiting.starts_with("<summary>Not yet (1)</summary>") && waiting.contains("Transfer"),
+        "{waiting}"
+    );
+    // Ticked early, then unticked: back in "Not yet", opened.
+    app.clone()
+        .oneshot(post("/places/1/tick", "todo=1&done=on", true)?)
+        .await?;
+    let res = app
+        .clone()
+        .oneshot(post("/places/1/tick", "todo=1&done=", true)?)
+        .await?;
+    let contents = body_string(res).await?;
+    assert!(
+        contents.contains(r#"<details id="here-not-yet" open>"#),
+        "{contents}"
+    );
+
+    let ssh = || crate::testing::ssh(&pool, Some("ada"));
+    let list = super::ssh::text(ssh().await?).await?;
+    let lines: Vec<String> = list.lines.iter().map(ToString::to_string).collect();
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.contains("Rent") || l.contains("Transfer")),
+        "{lines:?}"
+    );
+    assert!(lines.iter().any(|l| l == "1 not yet started"), "{lines:?}");
+    let label = crate::dates::label(soon, today);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("Pay back") && l.contains(&format!("· from {label}"))),
+        "{lines:?}"
+    );
+    let map = crate::map::ssh::text(ssh().await?).await?;
+    let lines: Vec<String> = map.lines.iter().map(ToString::to_string).collect();
+    assert!(
+        lines.iter().any(|l| l.contains("Milk")) && !lines.iter().any(|l| l.contains("Rent")),
+        "{lines:?}"
+    );
+    Ok(())
+}

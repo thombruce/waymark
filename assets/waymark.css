@@ -377,7 +377,8 @@ a:has(> s) {
   flex-basis: 100%;
 }
 
-#board [data-empty] {
+#board [data-empty],
+#board [data-waiting] {
   font-size: var(--font-size-sm);
   color: var(--color-muted);
 }

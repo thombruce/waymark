@@ -56,7 +56,7 @@ pub fn section(content: &SiteContent, here: &Here, todos: &[Todo]) -> Markup {
             hx-swap="innerHTML" hx-sync="this:queue all"
             // An object literal: htmx wraps anything else in braces.
             hx-vals="js:{todo: event.target.dataset.todo, done: event.target.checked ? 'on' : ''}" {
-            (contents(content, here, todos))
+            (contents(content, here, todos, None))
         }
     }
 }
@@ -65,23 +65,44 @@ pub fn section(content: &SiteContent, here: &Here, todos: &[Todo]) -> Markup {
 // sub-tasks that are here too, and theirs, at every level (a sub-task here
 // whose parent isn't stands on its own, labelled with it). Open ones first,
 // done ones sinking, at each level.
-pub fn contents(content: &SiteContent, here: &Here, todos: &[Todo]) -> Markup {
+pub fn contents(content: &SiteContent, here: &Here, todos: &[Todo], ticked: Option<i64>) -> Markup {
     let today = crate::dates::today();
     let shown: HashSet<i64> = todos.iter().map(|t| t.id).collect();
     let subs = todos::tree(todos);
-    let top = sinking(
-        todos
-            .iter()
-            .filter(|t| t.parent_id.is_none_or(|parent| !shown.contains(&parent)))
-            .collect(),
-    );
+    // Those not yet started wait apart, at the end, as on the list.
+    let (later, top): (Vec<&Todo>, Vec<&Todo>) = todos
+        .iter()
+        .filter(|t| t.parent_id.is_none_or(|parent| !shown.contains(&parent)))
+        .partition(|t| t.not_yet(today));
+    let top = sinking(top);
+    // Open when the tick was in it (one unticked moves into it), so its
+    // checkbox can take the cursor back.
+    let by_id: std::collections::HashMap<i64, &Todo> = todos.iter().map(|t| (t.id, t)).collect();
+    let mut row_of = ticked.and_then(|id| by_id.get(&id).copied());
+    while let Some(parent) = row_of
+        .and_then(|t| t.parent_id)
+        .and_then(|parent| by_id.get(&parent).copied())
+    {
+        row_of = Some(parent);
+    }
+    let open = row_of.is_some_and(|t| later.iter().any(|l| l.id == t.id));
     html! {
         @if top.is_empty() {
-            p { "Nothing to do here." }
+            p { @if later.is_empty() { "Nothing to do here." } @else { "Nothing to do here now." } }
         } @else {
             ul {
                 @for todo in top {
                     (row(content, here, todo, &subs, false, today))
+                }
+            }
+        }
+        @if !later.is_empty() {
+            details id="here-not-yet" open[open] {
+                summary { "Not yet (" (later.len()) ")" }
+                ul {
+                    @for todo in later {
+                        (row(content, here, todo, &subs, false, today))
+                    }
                 }
             }
         }
