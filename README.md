@@ -40,7 +40,7 @@ The subdomain: `fly certs add waymark.thombruce.com -a waymark-thombruce`, then 
 
 An account (sign-up is closed), made on the machine once it's running (machines stop when idle: open the site, or `fly machine list -a waymark-thombruce` and `fly machine start <id> -a waymark-thombruce`): `fly ssh console --pty -a waymark-thombruce -C "waymark add-user NAME"`, and type the password (prompted without echo; 8 characters or more). `set-password NAME` the same way. `fly mpg connect` is a psql prompt on the database.
 
-After that, merging to `main` deploys (CI's `deploy` job, after the checks), once switched on: a deploy token for the app as the `FLY_API_TOKEN` secret, and the repository variable `FLY_DEPLOY` set to `on`:
+After that, a release deploys (CI's `deploy` job, after the checks, on a `v*` tag: "Releasing", below), once switched on: a deploy token for the app as the `FLY_API_TOKEN` secret, and the repository variable `FLY_DEPLOY` set to `on`:
 
 ```sh
 fly tokens create deploy -a waymark-thombruce --expiry 8760h   # a year, not the default 20; copy the token
@@ -49,6 +49,15 @@ gh secret list -R thombruce/waymark                            # FLY_API_TOKEN l
 gh variable set FLY_DEPLOY --body on -R thombruce/waymark
 ```
 
-The token can only deploy this app. Docs-only pushes (`README.md`, `CLAUDE.md`, `.gitignore`) skip it; a failed deploy isn't retried by a later docs-only push, so re-run the job or `fly deploy` by hand. `gh variable set FLY_DEPLOY --body off` pauses deploys; a new token before the year's out replaces the secret the same way.
+The token can only deploy this app. A failed deploy is re-run from its Actions run, or `fly deploy` by hand from the tag. `gh variable set FLY_DEPLOY --body off` pauses deploys; a new token before the year's out replaces the secret the same way.
+
+### Releasing
+
+Merging to `main` only checks, so features gather there, tried together locally, until a release. A PR adds a line for its change under `## [Unreleased]` in `CHANGELOG.md`. To release:
+
+1. A PR, `chore: release 0.N.0`: `version` in `Cargo.toml` bumped (a minor for features, a patch for fixes), `Cargo.lock` regenerated with the override moved aside (`mv .cargo/config.toml{,.off}`, `cargo check`, move it back; only `waymark`'s own entry changes), and `## [Unreleased]`'s lines moved under `## [0.N.0] - <date>`. Squash-merged.
+2. Tag the merge commit and push the tag: `git tag v0.N.0 <commit> && git push origin v0.N.0`. CI checks it, then deploys, migrations first.
+
+The deploy job refuses a tag on a commit not on `main`, or naming another version than `Cargo.toml`'s. There's no rolling back past a migration (the older binary won't start against a database with migrations it doesn't know, thombruce/sherwood#73): fix forward, with a patch release.
 
 Managed Postgres connections use TLS (sqlx's `tls-rustls`). The Developer plan's database pauses with no client connected and takes 15 to 25 seconds to wake, so the first request after a quiet spell is slow (Waymark waits up to 30 seconds for a connection); it keeps one daily backup for a day, with no point-in-time restore (that's from the Basic plan). Keep `DATABASE_URL` on the direct host on a bigger plan: its PgBouncer pools by transaction, which breaks sqlx's prepared statements, the migrations' lock, and the connection option that turns JIT off. A live deploy doesn't set `WAYMARK_LINK_KEYS` (thombruce/sherwood#59), so it serves the web only: `fly.toml` has no SSH service.
