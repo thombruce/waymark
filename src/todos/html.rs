@@ -253,11 +253,13 @@ pub(super) fn item(
 // `data-id`, so a drag's posted order leaves it out, and no handle.
 fn history_item(todo: &Todo) -> Markup {
     let checkbox = format!("done-{}", todo.id);
+    // Described, so it isn't heard as a second checkbox of the same name.
+    let note = format!("done-today-{}", todo.id);
     html! {
         li id=(format!("todo-{}", todo.id)) data-history {
-            input type="checkbox" id=(checkbox) checked disabled;
+            input type="checkbox" id=(checkbox) checked disabled aria-describedby=(note);
             label for=(checkbox) { s { (todo.title) } }
-            small data-repeat { "done today" }
+            small id=(note) data-repeat { "done today" }
         }
     }
 }

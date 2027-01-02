@@ -246,9 +246,15 @@ fn card(todo: &Todo, list: &[Todo], column: Column, today: Date, focused: bool) 
             @if let Some(at) = todo.at() {
                 small data-place { (at) }
             }
-            @if let Some(due) = todo.due {
+            // History says when it was done, not when it was due: a week of
+            // a daily habit is otherwise seven cards alike, and the date
+            // says why it has no buttons.
+            @if let Some(on) = todo.done_on.filter(|_| history) {
+                small data-done-on { "done " (dates::label(on, today)) }
+            } @else if let Some(due) = todo.due {
                 (todos::due_date(todo.id, due, todo.done, today))
             }
+            // (History's sub-tasks, under it, aren't read: no count.)
             @if !subs.is_empty() {
                 small data-subtasks { (done) " of " (subs.len()) " done" }
             }
@@ -573,6 +579,15 @@ mod tests {
             "UPDATE todos SET repeat_every = 1, repeat_unit = 'day', repeat_from = 'done'",
         )
         .await?;
+        // A sub-task, one of two done, so a count would mislead.
+        for title in ["Stretch", "Run"] {
+            crate::todos::insert_subtask(&pool, crate::testing::ADA, 1, title).await?;
+        }
+        exec(
+            &pool,
+            "UPDATE todos SET done = true, done_on = CURRENT_DATE WHERE title = 'Stretch'",
+        )
+        .await?;
         for id in [1, 2] {
             crate::todos::set_done(&pool, crate::testing::ADA, id, true).await?;
         }
@@ -583,7 +598,13 @@ mod tests {
         let card = card.split("</li>").next().unwrap_or_default();
         assert!(card.starts_with(" data-history"), "no id to drag: {card}");
         assert!(!card.contains("Move to"), "history doesn't move: {card}");
-        assert_eq!(column_of(&page, 3).as_deref(), Some("todo"), "its next");
+        let today = crate::dates::label(crate::dates::today(), crate::dates::today());
+        assert!(
+            card.contains(&format!("<small data-done-on>done {today}</small>")),
+            "when: {card}"
+        );
+        assert!(!card.contains(" done</small>"), "no sub-task count: {card}");
+        assert_eq!(column_of(&page, 5).as_deref(), Some("todo"), "its next");
         assert_eq!(column_of(&page, 2), None, "ticked eight days ago");
         // Its move is still refused, as gone.
         let res = app
