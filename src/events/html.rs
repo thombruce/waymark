@@ -7,7 +7,7 @@ use super::model::{Draft, Event};
 use crate::money::Direction;
 use crate::places::Place;
 use crate::todos::Refusal;
-use crate::todos::repeat::Unit;
+use crate::todos::repeat::{From, Repeat, Unit};
 
 // An event in a list: its title (its page), when it next is, how it
 // repeats, where.
@@ -24,8 +24,9 @@ pub(super) fn row(event: &Event, start: Date, today: Date) -> Markup {
 pub(super) fn details(event: &Event, start: Date, today: Date) -> Markup {
     html! {
         small data-when { time datetime=(start) { (event.when(start, today)) } }
+        // An event's occurrences come round regardless: no "missed".
         @if let Some(rule) = event.repeat() {
-            " " small data-repeat { "↻ " (rule.label()) }
+            " " small data-repeat { "↻ " (Repeat { from: From::Due, ..rule }.label()) }
         }
         @if let (Some(id), Some(place)) = (event.place_id, &event.place) {
             " " small data-place { "at " a href=(format!("/places/{id}")) { (place) } }

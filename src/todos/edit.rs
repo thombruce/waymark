@@ -170,7 +170,7 @@ fn repeat_rule(
         field: "repeat_unit",
         message: "Pick days, weeks, months or years.",
     })?;
-    if from == repeat::From::Due && due.is_none() {
+    if from != repeat::From::Done && due.is_none() {
         return Err(Refusal {
             field: "due",
             message: "Give it a date to repeat from.",
@@ -493,8 +493,8 @@ fn event_picker(
 }
 
 // The repeat rule's fields: how it repeats (not, every N units from its
-// date, or N units after it's done), then N and the unit; and when its
-// series was done before.
+// date, each owed or missed ones skipped, or N units after it's done),
+// then N and the unit; and when its series was done before.
 fn repeat_fields(draft: &Draft, problem: Option<Refusal>, history: &[Option<Date>]) -> Markup {
     let from_marks = Marks::of(problem, "repeat_from");
     let every_marks = Marks::of(problem, "repeat_every");
@@ -522,7 +522,10 @@ fn repeat_fields(draft: &Draft, problem: Option<Refusal>, history: &[Option<Date
             select id="repeat_from" name="repeat_from" autofocus[from_marks.focus]
                 aria-invalid=[from_marks.invalid] aria-describedby=[from_marks.described] {
                 option value="" selected[from.is_empty()] { "Doesn't repeat" }
-                option value="due" selected[from == "due"] { "Every…, from its date" }
+                option value="due" selected[from == "due"] { "Every…, from its date, each one owed" }
+                option value="skip" selected[from == "skip"] {
+                    "Every…, from its date, skipping missed ones"
+                }
                 option value="done" selected[from == "done"] { "…after it's done" }
             }
             label for="repeat_every" { "How many" }

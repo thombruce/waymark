@@ -2036,3 +2036,60 @@ async fn amounts_total_carry_and_show_everywhere() -> TestResult {
 
     Ok(())
 }
+
+// Ticked late, "every…" owes each slot: rent due two weeks ago, weekly,
+// comes again a week after its own date (overdue too), none missing;
+// "skipping missed ones" comes again after today. The edit page offers
+// both, and says which a todo has.
+#[tokio::test]
+async fn every_owes_each_slot_unless_skipping() -> TestResult {
+    let pool = database().await?;
+    let app = app_on(pool.clone()).await?;
+    let today = crate::dates::today();
+    let days = |n: i64| -> Result<time::Date, BoxError> {
+        Ok(today.checked_add(time::Duration::days(n)).ok_or("date")?)
+    };
+    let late = days(-14)?;
+    let mut ids = Vec::new();
+    for (title, from) in [("Rent", "due"), ("Bins", "skip")] {
+        let id = super::insert(&pool, crate::testing::ADA, title, None).await?;
+        ids.push(id);
+        let form = format!(
+            "title={title}&due={late}&place=&repeat_from={from}&repeat_every=1&repeat_unit=week"
+        );
+        let res = app
+            .clone()
+            .oneshot(post(&format!("/todos/{id}/edit"), &form, false)?)
+            .await?;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        super::set_done(&pool, crate::testing::ADA, id, true).await?;
+    }
+    let due = |id| {
+        let pool = pool.clone();
+        async move {
+            let next = super::next_copy(&pool, crate::testing::ADA, id)
+                .await?
+                .ok_or("next copy")?;
+            crate::testing::count(
+                &pool,
+                &format!("SELECT (due - DATE '{today}')::bigint FROM todos WHERE id = {next}"),
+            )
+            .await
+        }
+    };
+    let [rent, bins] = ids[..] else {
+        return Err("two todos".into());
+    };
+    assert_eq!(due(rent).await?, -7, "a week after its own date");
+    assert!(due(bins).await? > 0, "after today");
+    let edit = body_string(
+        app.clone()
+            .oneshot(get(&format!("/todos/{bins}/edit"))?)
+            .await?,
+    )
+    .await?;
+    assert!(edit.contains(r#"<option value="skip" selected>"#), "{edit}");
+    let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+    assert!(list.contains("↻ every week, missed ones skipped"), "{list}");
+    Ok(())
+}

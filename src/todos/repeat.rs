@@ -1,8 +1,10 @@
 // Repeating todos: a rule ("every 2 weeks", "a week after done") and the
 // date it gives the next copy, made when one is ticked (`todos::set_done`).
-// "Every" counts from the due date, skipping slots missed while late, and
-// months keep the series' day (the 31st, clamped in shorter months, never
-// drifting); "after done" counts from the day it's ticked.
+// "Every" counts from the due date, each slot owed (ticked late, the next
+// is the slot after the copy's own date, overdue too if that's past), or
+// skipping slots missed while late; months keep the series' day (the 31st,
+// clamped in shorter months, never drifting); "after done" counts from the
+// day it's ticked.
 use time::{Date, Month};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,8 +17,10 @@ pub enum Unit {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum From {
-    // Every N units from the due date.
+    // Every N units from the due date, each one owed (rent).
     Due,
+    // Every N units from the due date, missed ones skipped (bins).
+    Skip,
     // N units after it's done.
     Done,
 }
@@ -52,12 +56,13 @@ impl From {
     pub const fn column(self) -> &'static str {
         match self {
             Self::Due => "due",
+            Self::Skip => "skip",
             Self::Done => "done",
         }
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        [Self::Due, Self::Done]
+        [Self::Due, Self::Skip, Self::Done]
             .into_iter()
             .find(|from| from.column() == text)
     }
@@ -85,7 +90,7 @@ impl Repeat {
         let unit = self.unit.column();
         let amount = if self.every == 1 {
             match self.from {
-                From::Due => unit.to_owned(),
+                From::Due | From::Skip => unit.to_owned(),
                 From::Done => format!("a {unit}"),
             }
         } else {
@@ -93,6 +98,7 @@ impl Repeat {
         };
         match self.from {
             From::Due => format!("every {amount}"),
+            From::Skip => format!("every {amount}, missed ones skipped"),
             From::Done => format!("{amount} after done"),
         }
     }
@@ -104,7 +110,9 @@ impl Repeat {
     pub fn next(self, due: Option<Date>, day: u8, today: Date) -> Option<Date> {
         match self.from {
             From::Done => self.step(today, 1, today.day()),
-            From::Due => {
+            // The slot after its own date, however late it's ticked.
+            From::Due => self.step(due.unwrap_or(today), 1, day),
+            From::Skip => {
                 let due = due.unwrap_or(today);
                 // The first slot after the due date that's also after today:
                 // early, the next one; late, missed ones skipped. From the
@@ -212,10 +220,45 @@ mod tests {
         }
     }
 
+    fn skipping(every: i64, unit: Unit) -> Repeat {
+        Repeat {
+            every,
+            unit,
+            from: From::Skip,
+        }
+    }
+
+    // Owed: ticked late, the slot after its own date (overdue too), so
+    // none goes missing; early or on time, the same as skipping.
+    #[test]
+    fn every_owes_each_slot() -> TestResult {
+        let d = |text| parse(text).ok_or("date");
+        let monthly = every(1, Unit::Month);
+        assert_eq!(
+            monthly.next(Some(d("2027-03-01")?), 1, d("2027-04-10")?),
+            Some(d("2027-04-01")?)
+        );
+        assert_eq!(
+            monthly.next(Some(d("2027-03-01")?), 1, d("2027-02-27")?),
+            Some(d("2027-04-01")?)
+        );
+        // The 31st clamped, then back.
+        assert_eq!(
+            monthly.next(Some(d("2027-02-28")?), 31, d("2027-05-02")?),
+            Some(d("2027-03-31")?)
+        );
+        // Undated: from today.
+        assert_eq!(
+            every(3, Unit::Day).next(None, 1, d("2026-12-29")?),
+            Some(d("2027-01-01")?)
+        );
+        Ok(())
+    }
+
     #[test]
     fn every_counts_from_the_due_date_skipping_missed_slots() -> TestResult {
         let d = |text| parse(text).ok_or("date");
-        let weekly = every(1, Unit::Week);
+        let weekly = skipping(1, Unit::Week);
         // On time, or early: the next slot.
         assert_eq!(
             weekly.next(Some(d("2026-12-29")?), 29, d("2026-12-29")?),
@@ -232,7 +275,7 @@ mod tests {
         );
         // Undated: from today.
         assert_eq!(
-            every(3, Unit::Day).next(None, 1, d("2026-12-29")?),
+            skipping(3, Unit::Day).next(None, 1, d("2026-12-29")?),
             Some(d("2027-01-01")?)
         );
         Ok(())
@@ -314,6 +357,10 @@ mod tests {
     fn rules_read_naturally() {
         assert_eq!(every(1, Unit::Week).label(), "every week");
         assert_eq!(every(2, Unit::Month).label(), "every 2 months");
+        assert_eq!(
+            skipping(1, Unit::Week).label(),
+            "every week, missed ones skipped"
+        );
         let after = |every| Repeat {
             every,
             unit: Unit::Day,
@@ -347,14 +394,14 @@ mod tests {
                 .find(|slot| *slot > due && *slot > today)
         };
         for (due, rule) in [
-            ("1700-01-01", every(1, Unit::Day)),
-            ("0001-01-01", every(1, Unit::Week)),
-            ("1700-01-31", every(1, Unit::Month)),
-            ("1904-02-29", every(1, Unit::Year)),
-            ("2026-12-31", every(3, Unit::Day)),
-            ("2026-11-30", every(2, Unit::Month)),
-            ("2027-05-01", every(1, Unit::Month)),
-            ("2025-12-31", every(1, Unit::Year)),
+            ("1700-01-01", skipping(1, Unit::Day)),
+            ("0001-01-01", skipping(1, Unit::Week)),
+            ("1700-01-31", skipping(1, Unit::Month)),
+            ("1904-02-29", skipping(1, Unit::Year)),
+            ("2026-12-31", skipping(3, Unit::Day)),
+            ("2026-11-30", skipping(2, Unit::Month)),
+            ("2027-05-01", skipping(1, Unit::Month)),
+            ("2025-12-31", skipping(1, Unit::Year)),
         ] {
             let due = parse(due).ok_or("date")?;
             let day = due.day();
