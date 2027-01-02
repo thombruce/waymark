@@ -6,15 +6,22 @@ use sherwood::ratatui::text::{Line, Text};
 
 use crate::dates;
 
-// The map over SSH: the places on it with all their open todos, by place
-// (a screen holds no state to step through days with; the web does that).
+// The map over SSH: the places on it with their open todos started, by
+// place (a screen holds no state to step through days with; the web does
+// that), and how many wait to start.
 pub async fn text(ctx: ScreenContext<Pool>) -> Result<Text<'static>, crate::db::Error> {
     let pool = ctx.state.clone();
     let Some(owner) = crate::accounts::ssh_owner(&ctx) else {
         return Ok(Text::from(crate::accounts::SSH_SIGN_IN));
     };
     let today = dates::today();
-    let stops = crate::todos::at_located_places(&pool, owner).await?;
+    // Open, and started (the web's map goes by the day shown); the rest
+    // counted, once each.
+    let (stops, later): (Vec<_>, Vec<_>) = crate::todos::at_located_places(&pool, owner)
+        .await?
+        .into_iter()
+        .partition(|stop| stop.starts.is_none_or(|starts| starts <= today));
+    let waiting: std::collections::HashSet<i64> = later.iter().map(|stop| stop.todo_id).collect();
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let mut lines = vec![
         Line::styled("Map", bold),
@@ -25,7 +32,11 @@ pub async fn text(ctx: ScreenContext<Pool>) -> Result<Text<'static>, crate::db::
     ];
     if stops.is_empty() {
         lines.push(Line::default());
-        lines.push(Line::from("No open todos at places on the map."));
+        lines.push(Line::from(if waiting.is_empty() {
+            "No open todos at places on the map."
+        } else {
+            "No open todos at places on the map now."
+        }));
     }
     let mut place = None;
     for stop in &stops {
@@ -45,6 +56,13 @@ pub async fn text(ctx: ScreenContext<Pool>) -> Result<Text<'static>, crate::db::
             "  #{} ☐ {} · {when}{via}",
             stop.todo_id, stop.title
         )));
+    }
+    if !waiting.is_empty() {
+        lines.push(Line::default());
+        lines.push(Line::styled(
+            format!("{} not yet started", waiting.len()),
+            Style::default().add_modifier(Modifier::DIM),
+        ));
     }
     Ok(Text::from(lines))
 }

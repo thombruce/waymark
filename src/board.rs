@@ -170,7 +170,16 @@ pub async fn move_to(
     }
     match read(&pool, owner).await {
         Ok(list) => {
-            let said = format!("Moved {title} to {}.", to.name());
+            // Moved, but not yet started (unticked, say): off the board.
+            let waiting = list.iter().any(|t| t.id == id && t.not_yet(dates::today()));
+            let said = if waiting {
+                format!(
+                    "Moved {title} to {}; not yet started, so off the board.",
+                    to.name()
+                )
+            } else {
+                format!("Moved {title} to {}.", to.name())
+            };
             // Its contents swapped, not the element: a live region replaced
             // whole often goes unannounced.
             Html(html! {
@@ -198,7 +207,11 @@ fn board(
     let shown = |todo: &&Todo| {
         todo.parent_id.is_none() && (!todo.done || todo.done_on.is_some_and(|on| on > recent))
     };
-    let cards: Vec<&Todo> = list.iter().filter(shown).collect();
+    // What's not yet started is out of play: counted under To do, not shown.
+    let (waiting, cards): (Vec<&Todo>, Vec<&Todo>) = list
+        .iter()
+        .filter(shown)
+        .partition(|todo| todo.not_yet(today));
     // Each todo's sub-tasks, once for every card.
     let tree = todos::tree(list);
     let focus_card = moved
@@ -223,6 +236,9 @@ fn board(
                     }
                     @if here.is_empty() {
                         p data-empty { "Nothing here." }
+                    }
+                    @if column == Column::ALL[0] && !waiting.is_empty() {
+                        p data-waiting { (waiting.len()) " not yet started" }
                     }
                 }
             }

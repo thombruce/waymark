@@ -55,8 +55,9 @@ pub fn section(content: &SiteContent, here: &Here, todos: &[Todo]) -> Markup {
             hx-post=(tick) hx-trigger="change" hx-target="this"
             hx-swap="innerHTML" hx-sync="this:queue all"
             // An object literal: htmx wraps anything else in braces.
-            hx-vals="js:{todo: event.target.dataset.todo, done: event.target.checked ? 'on' : ''}" {
-            (contents(content, here, todos))
+            // `open`: "Not yet" open as the tick is sent, to keep it so.
+            hx-vals="js:{todo: event.target.dataset.todo, done: event.target.checked ? 'on' : '', open: document.getElementById('here-not-yet')?.open ? 'on' : ''}" {
+            (contents(content, here, todos, None, false))
         }
     }
 }
@@ -65,23 +66,50 @@ pub fn section(content: &SiteContent, here: &Here, todos: &[Todo]) -> Markup {
 // sub-tasks that are here too, and theirs, at every level (a sub-task here
 // whose parent isn't stands on its own, labelled with it). Open ones first,
 // done ones sinking, at each level.
-pub fn contents(content: &SiteContent, here: &Here, todos: &[Todo]) -> Markup {
+pub fn contents(
+    content: &SiteContent,
+    here: &Here,
+    todos: &[Todo],
+    ticked: Option<i64>,
+    was_open: bool,
+) -> Markup {
     let today = crate::dates::today();
     let shown: HashSet<i64> = todos.iter().map(|t| t.id).collect();
     let subs = todos::tree(todos);
-    let top = sinking(
-        todos
-            .iter()
-            .filter(|t| t.parent_id.is_none_or(|parent| !shown.contains(&parent)))
-            .collect(),
-    );
+    // Those not yet started wait apart, at the end, as on the list.
+    let (later, top): (Vec<&Todo>, Vec<&Todo>) = todos
+        .iter()
+        .filter(|t| t.parent_id.is_none_or(|parent| !shown.contains(&parent)))
+        .partition(|t| t.not_yet(today));
+    let top = sinking(top);
+    // Open as it was, or when the tick was in it (one unticked moves into
+    // it), so its checkbox can take the cursor back.
+    let by_id: std::collections::HashMap<i64, &Todo> = todos.iter().map(|t| (t.id, t)).collect();
+    let mut row_of = ticked.and_then(|id| by_id.get(&id).copied());
+    while let Some(parent) = row_of
+        .and_then(|t| t.parent_id)
+        .and_then(|parent| by_id.get(&parent).copied())
+    {
+        row_of = Some(parent);
+    }
+    let open = was_open || row_of.is_some_and(|t| later.iter().any(|l| l.id == t.id));
     html! {
         @if top.is_empty() {
-            p { "Nothing to do here." }
+            p { @if later.is_empty() { "Nothing to do here." } @else { "Nothing to do here now." } }
         } @else {
             ul {
                 @for todo in top {
                     (row(content, here, todo, &subs, false, today))
+                }
+            }
+        }
+        @if !later.is_empty() {
+            details id="here-not-yet" open[open] {
+                summary { "Not yet (" (later.len()) ")" }
+                ul {
+                    @for todo in later {
+                        (row(content, here, todo, &subs, false, today))
+                    }
                 }
             }
         }
@@ -112,8 +140,11 @@ fn row(
     let via_id = format!("here-via-{}", todo.id);
     let via = here.via(todo);
     let tick = here.tick();
+    // Its start (its own or its todo's), while that's to come.
+    let starts = todo.effective_starts.filter(|s| !todo.done && *s > today);
     let described: Vec<String> = [
         via.as_ref().map(|_| via_id.clone()),
+        starts.map(|_| format!("starts-{}", todo.id)),
         todo.effective_due
             .as_ref()
             .map(|_| format!("due-{}", todo.id)),
@@ -146,6 +177,9 @@ fn row(
             @if let Some(kinds) = &via {
                 " " small id=(via_id) data-via { (kinds) }
             }
+            @if let Some(starts) = starts {
+                " " (todos::starts_date(todo.id, starts, todo.effective_due.is_some(), today))
+            }
             @if let Some(due) = &todo.effective_due {
                 " " (todos::due_date(todo.id, *due, todo.done, today))
             }
@@ -171,12 +205,19 @@ fn row(
 pub struct Tick {
     todo: String,
     done: Option<String>,
+    // "on" when "Not yet" was open.
+    open: Option<String>,
 }
 
 impl Tick {
     // The todo ticked, if it's a todo's id.
     pub fn todo(&self) -> Option<i64> {
         self.todo.trim().parse().ok()
+    }
+
+    // Whether "Not yet" was open.
+    pub fn open(&self) -> bool {
+        self.open.as_deref() == Some("on")
     }
 }
 

@@ -29,15 +29,45 @@ pub async fn text(ctx: ScreenContext<Pool>) -> Result<Text<'static>, crate::db::
         Line::styled("Pick a todo by its #number.", dim),
         Line::default(),
     ];
-    if todos.is_empty() {
-        lines.push(Line::from("Nothing to do."));
-    }
     let today = dates::today();
     // In list order, depth first: each todo, then its sub-tasks, theirs.
+    // A todo not yet started is left out with its sub-tasks (as the web's
+    // "Not yet"), counted at the end.
     let subs = todos::tree(&todos);
-    for todo in &todos {
+    let waiting: std::collections::HashSet<i64> = todos
+        .iter()
+        .filter(|t| t.parent_id.is_none() && t.not_yet(today))
+        .map(|t| t.id)
+        .collect();
+    let parents: std::collections::HashMap<i64, Option<i64>> =
+        todos.iter().map(|t| (t.id, t.parent_id)).collect();
+    let top = |mut id: i64| {
+        while let Some(Some(parent)) = parents.get(&id) {
+            id = *parent;
+        }
+        id
+    };
+    let shown: Vec<&Todo> = todos
+        .iter()
+        .filter(|t| !waiting.contains(&top(t.id)))
+        .collect();
+    if shown.is_empty() {
+        lines.push(Line::from(if waiting.is_empty() {
+            "Nothing to do."
+        } else {
+            "Nothing to do now."
+        }));
+    }
+    for todo in shown {
         let own = subs.get(&todo.id).map_or(&[][..], Vec::as_slice);
         lines.push(line(todo, own, today));
+    }
+    if !waiting.is_empty() {
+        lines.push(Line::default());
+        lines.push(Line::styled(
+            format!("{} not yet started", waiting.len()),
+            dim,
+        ));
     }
     Ok(Text::from(lines))
 }
@@ -55,6 +85,11 @@ fn line(todo: &Todo, subs: &[&Todo], today: Date) -> Line<'static> {
     if let Some(at) = todo.at() {
         line.push_str(" · ");
         line.push_str(&at);
+    }
+    // A sub-task starting later than its todo, as on the web.
+    if let Some(starts) = todo.starts_later(today) {
+        line.push_str(" · from ");
+        line.push_str(&dates::label(starts, today));
     }
     // When it's due, as on the web: "· 30 Dec", ", overdue" if not done.
     if let Some(due) = todo.due {

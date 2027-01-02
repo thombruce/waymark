@@ -24,8 +24,12 @@ impl When {
 }
 
 // Whether a todo due `due` shows on `day`, and how: on its day (overdue if
-// that's past), overdue also on today, or undated (always).
-fn shows(due: Option<Date>, day: Date, today: Date) -> Option<When> {
+// that's past), overdue also on today, or undated (always); never before
+// it `starts`.
+fn shows(due: Option<Date>, starts: Option<Date>, day: Date, today: Date) -> Option<When> {
+    if starts.is_some_and(|starts| starts > day) {
+        return None;
+    }
     match due {
         None => Some(When::Any),
         Some(due) if due == day && due < today => Some(When::Overdue),
@@ -68,7 +72,7 @@ pub(super) struct Pin<'a> {
 pub(super) fn pins(stops: &[TodoAtPlace], day: Date, today: Date) -> Vec<Pin<'_>> {
     let mut pins: Vec<Pin> = Vec::new();
     for stop in stops {
-        let Some(when) = shows(stop.due, day, today) else {
+        let Some(when) = shows(stop.due, stop.starts, day, today) else {
             continue;
         };
         match pins.last_mut() {
@@ -101,20 +105,35 @@ mod tests {
     fn a_day_shows_its_todos_overdue_ones_today_and_undated_always() -> Result<(), &'static str> {
         let today = parse("2026-12-28").ok_or("date")?;
         let tomorrow = parse("2026-12-29").ok_or("date")?;
-        assert_eq!(shows(None, today, today), Some(When::Any));
-        assert_eq!(shows(None, tomorrow, today), Some(When::Any));
-        assert_eq!(shows(parse("2026-12-28"), today, today), Some(When::Due));
-        assert_eq!(shows(parse("2026-12-29"), today, today), None);
-        assert_eq!(shows(parse("2026-12-29"), tomorrow, today), Some(When::Due));
+        assert_eq!(shows(None, None, today, today), Some(When::Any));
+        assert_eq!(shows(None, None, tomorrow, today), Some(When::Any));
+        assert_eq!(
+            shows(parse("2026-12-28"), None, today, today),
+            Some(When::Due)
+        );
+        assert_eq!(shows(parse("2026-12-29"), None, today, today), None);
+        assert_eq!(
+            shows(parse("2026-12-29"), None, tomorrow, today),
+            Some(When::Due)
+        );
         // Overdue: on today only.
         assert_eq!(
-            shows(parse("2026-12-20"), today, today),
+            shows(parse("2026-12-20"), None, today, today),
             Some(When::Overdue)
         );
-        assert_eq!(shows(parse("2026-12-20"), tomorrow, today), None);
+        assert_eq!(shows(parse("2026-12-20"), None, tomorrow, today), None);
         // On its own day, past: overdue too.
         let past = parse("2026-12-20").ok_or("date")?;
-        assert_eq!(shows(parse("2026-12-20"), past, today), Some(When::Overdue));
+        assert_eq!(
+            shows(parse("2026-12-20"), None, past, today),
+            Some(When::Overdue)
+        );
+        // Not before its start: undated from tomorrow, then any day after.
+        assert_eq!(shows(None, Some(tomorrow), today, today), None);
+        assert_eq!(
+            shows(None, Some(tomorrow), tomorrow, today),
+            Some(When::Any)
+        );
         Ok(())
     }
 }

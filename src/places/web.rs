@@ -296,7 +296,8 @@ pub async fn tick(
                 place: id,
                 kinds: &kinds,
             };
-            Html(checklist::contents(&content, &here, &todos).into_string()).into_response()
+            let contents = checklist::contents(&content, &here, &todos, form.todo(), form.open());
+            Html(contents.into_string()).into_response()
         }
         Err(err) => checklist::failed(&hx, &content, &err),
     }
