@@ -173,7 +173,7 @@ mod tests {
     }
 
     #[test]
-    fn a_form_amount_is_digits_and_pence() {
+    fn a_form_amount_is_digits_and_smaller_units() {
         assert_eq!(parse("", "GBP"), Ok(None));
         assert_eq!(parse(" 12 ", "GBP"), Ok(Some(1200)));
         assert_eq!(parse("12.5", "GBP"), Ok(Some(1250)));

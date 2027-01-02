@@ -380,6 +380,11 @@ mod tests {
             lines.last().map(String::as_str),
             Some("  #1 ☐ Today's thing")
         );
+        // With its amount, when it has one.
+        crate::testing::exec(&pool, "UPDATE todos SET amount = -999 WHERE id = 1").await?;
+        let text = super::text(crate::testing::ssh(&pool, Some("ada")).await?).await?;
+        let last = text.lines.last().map(ToString::to_string);
+        assert_eq!(last.as_deref(), Some("  #1 ☐ Today's thing · £9.99"));
         let party = lines.iter().position(|l| l == "  ◆ Party");
         assert!(
             party.is_some_and(|at| lines

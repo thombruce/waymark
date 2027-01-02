@@ -172,7 +172,7 @@ main > form {
 #todos li > [data-place],
 #todos li > [data-event],
 #todos li > [data-repeat],
-#todos li > [data-amount],
+:is(#todos, #here) li > [data-amount],
 #todos li > [data-subtotal] {
   white-space: nowrap;
 }

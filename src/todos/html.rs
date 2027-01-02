@@ -95,6 +95,9 @@ pub fn subtotal(tree: &Tree<'_>, id: i64, currency: &str) -> Option<String> {
                 } else {
                     &mut *costs
                 };
+                // ponytail: past i64 (~92,000 amounts at the 12-digit most),
+                // the total stops growing rather than wrapping or saying
+                // nothing; checked, with an "over" marker, if that's real.
                 *total = Some(total.unwrap_or(0).saturating_add(amount));
             }
             walk(tree, sub.id, costs, income);

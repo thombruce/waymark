@@ -199,6 +199,8 @@ fn board(
         todo.parent_id.is_none() && (!todo.done || todo.done_on.is_some_and(|on| on > recent))
     };
     let cards: Vec<&Todo> = list.iter().filter(shown).collect();
+    // Each todo's sub-tasks, once for every card.
+    let tree = todos::tree(list);
     let focus_card = moved
         .map(|(id, _)| id)
         .filter(|id| cards.iter().any(|t| t.id == *id));
@@ -216,7 +218,7 @@ fn board(
                     ul data-column=(column.key())
                         data-sortable=(content.asset_href("vendor/sortable.esm.js")) {
                         @for todo in &here {
-                            (card(todo, list, column, today, focus_card == Some(todo.id)))
+                            (card(todo, &tree, column, today, focus_card == Some(todo.id)))
                         }
                     }
                     @if here.is_empty() {
@@ -228,11 +230,8 @@ fn board(
     }
 }
 
-fn card(todo: &Todo, list: &[Todo], column: Column, today: Date, focused: bool) -> Markup {
-    let subs: Vec<&Todo> = list
-        .iter()
-        .filter(|sub| sub.parent_id == Some(todo.id))
-        .collect();
+fn card(todo: &Todo, tree: &todos::Tree<'_>, column: Column, today: Date, focused: bool) -> Markup {
+    let subs = tree.get(&todo.id).map_or(&[][..], Vec::as_slice);
     let done = subs.iter().filter(|sub| sub.done).count();
     let action = format!("/board/{}/move", todo.id);
     // History (a repeating todo's ticked copy) stays where it is: no
@@ -257,7 +256,7 @@ fn card(todo: &Todo, list: &[Todo], column: Column, today: Date, focused: bool) 
             @if let Some(money) = todo.money() {
                 small data-amount { (money) }
             }
-            @if let Some(total) = todos::subtotal(&todos::tree(list), todo.id, &todo.currency) {
+            @if let Some(total) = todos::subtotal(tree, todo.id, &todo.currency) {
                 small data-subtotal { (total) }
             }
             // (History's sub-tasks, under it, aren't read: no count.)

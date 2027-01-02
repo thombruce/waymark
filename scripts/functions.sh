@@ -13,10 +13,11 @@ cd "$(dirname "$0")/.."
 status=0
 for file in db/functions/*.sql; do
   name=$(basename "$file" .sql)
-  # Any spelling: CREATE [OR REPLACE] / DROP, in any case, with or
-  # without a schema.
-  pattern="(create( or replace)?|drop) function (if exists )?(public\.)?${name}\("
-  latest=$(grep -Eil "$pattern" migrations/*.up.sql | sort | tail -n 1 || true)
+  # CREATE [OR REPLACE] / DROP [IF EXISTS], any case, any whitespace (a
+  # line break too: -z reads a file whole), the name quoted or not, with or
+  # without `public.`, then its arguments, the end, or another name.
+  pattern="(create([[:space:]]+or[[:space:]]+replace)?|drop)[[:space:]]+function[[:space:]]+(if[[:space:]]+exists[[:space:]]+)?(\"?public\"?\.)?\"?${name}\"?[[:space:]]*[(;,]"
+  latest=$(grep -Ezil "$pattern" migrations/*.up.sql | sort | tail -n 1 || true)
   if [ -z "$latest" ]; then
     echo "$file: no migration creates ${name}" >&2
     status=1

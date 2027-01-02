@@ -1834,9 +1834,8 @@ async fn todays_ticked_copy_stays_on_the_list() -> TestResult {
 }
 
 // A todo's amount: a cost reads plain, income marked; the form shows it
-// back; a bad amount is refused at its field; empty is none. A parent shows
-// its open sub-tasks' total; a repeating todo's next copy keeps its amount;
-// another currency reads in its own symbol and places.
+// back; a bad amount is refused at its field; empty is none; another
+// currency reads in its own symbol and places.
 #[tokio::test]
 async fn todos_carry_an_amount() -> TestResult {
     let pool = crate::testing::database().await?;
@@ -1891,6 +1890,11 @@ async fn todos_carry_an_amount() -> TestResult {
         form.contains(r#"value="income" checked"#),
         "the draft kept: {form}"
     );
+    assert_eq!(
+        form.matches(r#"id="amount-error""#).count(),
+        1,
+        "said once, not at the top too: {form}"
+    );
     let fieldset = form
         .split("<legend>Amount (optional)</legend>")
         .nth(1)
@@ -1903,13 +1907,25 @@ async fn todos_carry_an_amount() -> TestResult {
     let none = "SELECT COUNT(*) FROM todos WHERE id = 1 AND amount IS NULL";
     assert_eq!(count(&pool, none).await?, 1, "empty is none");
 
+    // The account's currency: yen, whole units.
+    crate::testing::exec(
+        &pool,
+        "UPDATE todos SET amount = -15000 WHERE id = 1;
+         UPDATE users SET currency = 'JPY' WHERE id = 1;",
+    )
+    .await?;
+    let list = page("/todos").await?;
+    assert!(
+        list.contains(r#"<small id="amount-1" data-amount>¥15,000</small>"#),
+        "{list}"
+    );
     Ok(())
 }
 
 // Amounts beyond a row: a parent's open sub-tasks' total (every level,
 // costs and income apart); a repeating bill's next copy, and its
 // sub-task's, keep theirs; the board, the calendar, a place's checklist and
-// an event's page say them; another currency reads in its own symbol.
+// an event's page say them.
 #[tokio::test]
 async fn amounts_total_carry_and_show_everywhere() -> TestResult {
     let pool = crate::testing::database().await?;
@@ -1929,10 +1945,17 @@ async fn amounts_total_carry_and_show_everywhere() -> TestResult {
     };
     // Rent (1) as in the test above, so the ids match its fixtures.
     super::insert(&pool, crate::testing::ADA, "Rent", None).await?;
-    // Groceries: Milk £1.20 (open), Bread £2.30 (done), and under Milk a
-    // refund of £5.00: every open level below, costs and income apart.
+    // Groceries: Milk £1.20 (open), Bread £2.30 (done), under Milk a
+    // refund of £5.00, and under Bread crumbs at £0.50, still open: every
+    // open sub-task below, at all levels (a done one's open ones too),
+    // costs and income apart.
     super::insert(&pool, crate::testing::ADA, "Groceries", None).await?;
-    for (parent, title, amount) in [(2, "Milk", -120), (2, "Bread", -230), (3, "Refund", 500)] {
+    for (parent, title, amount) in [
+        (2, "Milk", -120),
+        (2, "Bread", -230),
+        (3, "Refund", 500),
+        (4, "Crumbs", -50),
+    ] {
         let id = super::insert_subtask(&pool, crate::testing::ADA, parent, title)
             .await?
             .ok_or("sub-task")?;
@@ -1945,15 +1968,20 @@ async fn amounts_total_carry_and_show_everywhere() -> TestResult {
     crate::testing::exec(&pool, "UPDATE todos SET done = true WHERE title = 'Bread'").await?;
     let list = page("/todos").await?;
     assert!(
-        list.contains("<small data-subtotal>sub-tasks £1.20 · +£5.00</small>"),
+        list.contains("<small data-subtotal>sub-tasks £1.70 · +£5.00</small>"),
         "{list}"
+    );
+    let board = page("/board").await?;
+    assert!(
+        board.contains("<small data-subtotal>sub-tasks £1.70 · +£5.00</small>"),
+        "the board's too: {board}"
     );
 
     // A monthly bill comes again with its amount, and its sub-task's.
-    super::insert(&pool, crate::testing::ADA, "Council tax", None).await?;
+    let tax = super::insert(&pool, crate::testing::ADA, "Council tax", None).await?;
     let today = crate::dates::today();
-    save(6, &format!("title=Council+tax&due={today}&amount=150&direction=cost&repeat_from=due&repeat_every=1&repeat_unit=month")).await?;
-    let fee = super::insert_subtask(&pool, crate::testing::ADA, 6, "Fee")
+    save(tax, &format!("title=Council+tax&due={today}&amount=150&direction=cost&repeat_from=due&repeat_every=1&repeat_unit=month")).await?;
+    let fee = super::insert_subtask(&pool, crate::testing::ADA, tax, "Fee")
         .await?
         .ok_or("fee")?;
     crate::testing::exec(
@@ -1961,8 +1989,8 @@ async fn amounts_total_carry_and_show_everywhere() -> TestResult {
         &format!("UPDATE todos SET amount = -250 WHERE id = {fee}"),
     )
     .await?;
-    super::set_done(&pool, crate::testing::ADA, 6, true).await?;
-    let next = super::next_copy(&pool, crate::testing::ADA, 6)
+    super::set_done(&pool, crate::testing::ADA, tax, true).await?;
+    let next = super::next_copy(&pool, crate::testing::ADA, tax)
         .await?
         .ok_or("next")?;
     let kept = format!("SELECT COUNT(*) FROM todos WHERE id = {next} AND amount = -15000");
@@ -2006,14 +2034,5 @@ async fn amounts_total_carry_and_show_everywhere() -> TestResult {
         "{event}"
     );
 
-    // The account's currency: yen, whole units.
-    crate::testing::exec(&pool, "UPDATE users SET currency = 'JPY' WHERE id = 1").await?;
-    let list = page("/todos").await?;
-    assert!(
-        list.contains(&format!(
-            r#"<small id="amount-{next}" data-amount>¥15,000</small>"#
-        )),
-        "{list}"
-    );
     Ok(())
 }
