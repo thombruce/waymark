@@ -6,4 +6,4 @@ order: 1
 ---
 # Waymark
 
-Todos that know where and when: a list, a calendar, a grocery list, and a map you can scrub through time. Built on [Sherwood](https://github.com/thombruce/sherwood).
+Todos that know where and when: a list, a calendar, a grocery list, and a map of each day's todos by place. Built on [Sherwood](https://github.com/thombruce/sherwood).

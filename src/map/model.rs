@@ -1,5 +1,5 @@
 // The map's rules: what shows on a day (`shows`), places' pins, the
-// slider's span, the bounds.
+// bounds.
 use time::Date;
 
 use crate::todos::TodoAtPlace;
@@ -35,34 +35,8 @@ fn shows(due: Option<Date>, day: Date, today: Date) -> Option<When> {
     }
 }
 
-// The days the slider spans: from today (or the day shown, if earlier) to
-// the last due date (or the day shown, if later), and the day's place in it.
-pub(super) struct Span {
-    pub(super) from: Date,
-    pub(super) last: i32,
-    pub(super) offset: i32,
-}
-
-pub(super) fn span(stops: &[TodoAtPlace], day: Date, today: Date) -> Span {
-    let from = day.min(today);
-    let latest = stops
-        .iter()
-        .filter_map(|stop| stop.due)
-        .fold(day.max(today), Date::max);
-    let days = |date: Date| {
-        date.to_julian_day()
-            .checked_sub(from.to_julian_day())
-            .unwrap_or(0)
-    };
-    Span {
-        from,
-        last: days(latest),
-        offset: days(day),
-    }
-}
-
 // `south,west,north,east` around every pin, any day, so the view stays put
-// while scrubbing; None with no pins.
+// from day to day; None with no pins.
 pub(super) fn bounds(stops: &[TodoAtPlace]) -> Option<String> {
     let first = stops.first()?;
     let (s, w, n, e) = stops.iter().fold(
