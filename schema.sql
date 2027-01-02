@@ -90,6 +90,7 @@ CREATE TABLE public.events (
     repeat_every integer,
     repeat_unit text,
     place_id bigint,
+    amount bigint,
     CONSTRAINT events_check CHECK ((ends >= starts)),
     CONSTRAINT events_check1 CHECK (((repeat_every IS NULL) = (repeat_unit IS NULL))),
     CONSTRAINT events_repeat_every_check CHECK (((repeat_every >= 1) AND (repeat_every <= 999))),

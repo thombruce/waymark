@@ -14,8 +14,9 @@ pub(super) async fn all(pool: &Pool, owner: Owner) -> Result<Vec<Event>, Error> 
     sqlx::query_as!(
         Event,
         r#"SELECT e.id, e.title, e.starts, e.ends, e.repeat_every, e.repeat_unit,
-                  e.place_id, p.name::text AS "place?"
+                  e.place_id, p.name::text AS "place?", e.amount, u.currency
            FROM events e LEFT JOIN places p ON p.id = e.place_id AND p.user_id = e.user_id
+               JOIN users u ON u.id = e.user_id
            WHERE e.user_id = $1 ORDER BY e.starts, e.id"#,
         owner.id()
     )
@@ -43,7 +44,15 @@ pub async fn choices(pool: &Pool, owner: Owner) -> Result<Vec<(i64, String)>, Er
         .collect())
 }
 
-// The account's events on each day from `first` to `last`: id and title,
+// An event on a day, as the calendar shows it: its id, title and amount
+// said ("+£2,400.00"), if it has one.
+pub struct DayEvent {
+    pub id: i64,
+    pub title: String,
+    pub money: Option<String>,
+}
+
+// The account's events on each day from `first` to `last` (`DayEvent`s),
 // by when that occurrence started (a span under way first), then id (the
 // calendar's). ponytail: every event read and worked out in Rust for each
 // month (about 15µs one, debug); filter in SQL (`starts <= last`, and
@@ -53,26 +62,25 @@ pub async fn on_days(
     owner: Owner,
     first: Date,
     last: Date,
-) -> Result<BTreeMap<Date, Vec<(i64, String)>>, Error> {
-    let mut days: BTreeMap<Date, Vec<(Date, i64, String)>> = BTreeMap::new();
+) -> Result<BTreeMap<Date, Vec<DayEvent>>, Error> {
+    let mut days: BTreeMap<Date, Vec<(Date, DayEvent)>> = BTreeMap::new();
     for event in all(pool, owner).await? {
         for (day, occurrence) in event.days(first, last) {
-            days.entry(day)
-                .or_default()
-                .push((occurrence, event.id, event.title.clone()));
+            days.entry(day).or_default().push((
+                occurrence,
+                DayEvent {
+                    id: event.id,
+                    title: event.title.clone(),
+                    money: event.money(),
+                },
+            ));
         }
     }
     Ok(days
         .into_iter()
         .map(|(day, mut events)| {
-            events.sort();
-            (
-                day,
-                events
-                    .into_iter()
-                    .map(|(_, id, title)| (id, title))
-                    .collect(),
-            )
+            events.sort_by_key(|(occurrence, event)| (*occurrence, event.id));
+            (day, events.into_iter().map(|(_, event)| event).collect())
         })
         .collect())
 }
@@ -81,8 +89,9 @@ pub(super) async fn find(pool: &Pool, owner: Owner, id: i64) -> Result<Option<Ev
     sqlx::query_as!(
         Event,
         r#"SELECT e.id, e.title, e.starts, e.ends, e.repeat_every, e.repeat_unit,
-                  e.place_id, p.name::text AS "place?"
+                  e.place_id, p.name::text AS "place?", e.amount, u.currency
            FROM events e LEFT JOIN places p ON p.id = e.place_id AND p.user_id = e.user_id
+               JOIN users u ON u.id = e.user_id
            WHERE e.id = $1 AND e.user_id = $2"#,
         id,
         owner.id()
@@ -96,15 +105,16 @@ pub(super) async fn insert(pool: &Pool, owner: Owner, event: &Checked) -> Result
     let mut tx = pool.begin().await?;
     db::write_lock(&mut tx, owner).await?;
     let id = sqlx::query_scalar!(
-        "INSERT INTO events (user_id, title, starts, ends, repeat_every, repeat_unit, place_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+        "INSERT INTO events (user_id, title, starts, ends, repeat_every, repeat_unit, place_id, amount)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
         owner.id(),
         event.title,
         event.starts,
         event.ends,
         event.repeat.map(|(every, _)| every),
         event.repeat.map(|(_, unit)| unit),
-        event.place
+        event.place,
+        event.amount
     )
     .fetch_one(&mut *tx)
     .await?;
@@ -123,7 +133,7 @@ pub(super) async fn update(
     db::write_lock(&mut tx, owner).await?;
     let saved = sqlx::query!(
         "UPDATE events SET title = $1, starts = $2, ends = $3, repeat_every = $4,
-                repeat_unit = $5, place_id = $6
+                repeat_unit = $5, place_id = $6, amount = $9
          WHERE id = $7 AND user_id = $8",
         event.title,
         event.starts,
@@ -132,7 +142,8 @@ pub(super) async fn update(
         event.repeat.map(|(_, unit)| unit),
         event.place,
         id,
-        owner.id()
+        owner.id(),
+        event.amount
     )
     .execute(&mut *tx)
     .await?;

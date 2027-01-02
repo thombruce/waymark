@@ -11,7 +11,7 @@ mod web;
 #[cfg(test)]
 mod tests;
 
-pub use store::{choices, on_days};
+pub use store::{DayEvent, choices, on_days};
 
 // Events' routes and nav entry.
 pub fn mount(site: sherwood::Site<Pool>) -> sherwood::Site<Pool> {

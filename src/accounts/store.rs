@@ -150,3 +150,11 @@ pub async fn session_store(
 pub fn ssh_owner<S>(ctx: &ScreenContext<S>) -> Option<Owner> {
     ctx.account::<User>().map(|user| Owner(user.id))
 }
+
+// The account's currency, a code ('GBP'): what every amount in it is in
+// (`money`). For a form with no row of its own to carry it (a new event).
+pub async fn currency(pool: &Pool, owner: Owner) -> Result<String, Error> {
+    sqlx::query_scalar!("SELECT currency FROM users WHERE id = $1", owner.id())
+        .fetch_one(pool)
+        .await
+}

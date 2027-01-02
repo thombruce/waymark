@@ -135,8 +135,8 @@ fn by_day(todos: &[Todo]) -> BTreeMap<Date, Vec<&Todo>> {
     days
 }
 
-// A day's events: id and title (`events::on_days`).
-type Events = BTreeMap<Date, Vec<(i64, String)>>;
+// A day's events: id, title and amount said (`events::on_days`).
+type Events = BTreeMap<Date, Vec<crate::events::DayEvent>>;
 
 fn calendar(first: Date, last: Date, today: Date, todos: &[Todo], events: &Events) -> Markup {
     let days = by_day(todos);
@@ -220,13 +220,18 @@ fn calendar(first: Date, last: Date, today: Date, todos: &[Todo], events: &Event
 
 // A day's events, each linking to its page, a list of their own (named, so
 // it's heard apart from the todos'), cut to fit in the grid as todos are.
-fn day_events(events: Option<&Vec<(i64, String)>>, cut: bool) -> Markup {
+fn day_events(events: Option<&Vec<crate::events::DayEvent>>, cut: bool) -> Markup {
     html! {
         @if let Some(events) = events {
             ul aria-label="Events" data-events {
-                @for (id, title) in events {
+                @for event in events {
                     li {
-                        a href=(format!("/events/{id}")) title=[cut.then_some(title)] { (title) }
+                        a href=(format!("/events/{}", event.id)) title=[cut.then_some(&event.title)] {
+                            (event.title)
+                        }
+                        @if let Some(money) = &event.money {
+                            " " small data-amount { (money) }
+                        }
                     }
                 }
             }
@@ -289,8 +294,12 @@ pub async fn text(ctx: ScreenContext<Pool>) -> Result<Text<'static>, crate::db::
             name,
             Style::default().add_modifier(Modifier::BOLD),
         ));
-        for (_, title) in events.get(day).into_iter().flatten() {
-            lines.push(Line::from(format!("  ◆ {title}")));
+        for event in events.get(day).into_iter().flatten() {
+            let money = event
+                .money
+                .as_ref()
+                .map_or_else(String::new, |money| format!(" · {money}"));
+            lines.push(Line::from(format!("  ◆ {}{money}", event.title)));
         }
         for todo in days.get(day).into_iter().flatten() {
             let mark = if todo.done { "☑" } else { "☐" };

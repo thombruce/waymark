@@ -15,9 +15,19 @@ pub(super) struct Event {
     pub(super) repeat_unit: Option<String>,
     pub(super) place_id: Option<i64>,
     pub(super) place: Option<String>,
+    // What it brings in or costs (`money`): minor units, signed, in the
+    // account's currency; each occurrence has it.
+    pub(super) amount: Option<i64>,
+    pub(super) currency: String,
 }
 
 impl Event {
+    // Its amount said ("+£2,400.00"), if it has one.
+    pub(super) fn money(&self) -> Option<String> {
+        self.amount
+            .map(|amount| crate::money::format(amount, &self.currency))
+    }
+
     // Its rule: every N units, counted from its start.
     pub(super) fn repeat(&self) -> Option<Repeat> {
         Repeat::from_columns(
@@ -108,6 +118,10 @@ pub struct Draft {
     pub(super) repeat_every: String,
     // "" for nowhere, else a place's id.
     pub(super) place: String,
+    // Positive ("2400", empty for none), and which way: `income`, an
+    // event's default, or `cost`.
+    pub(super) amount: String,
+    pub(super) direction: String,
 }
 
 impl Draft {
@@ -121,6 +135,15 @@ impl Draft {
                 .repeat_every
                 .map_or_else(|| "1".to_owned(), |every| every.to_string()),
             place: event.place_id.map(|id| id.to_string()).unwrap_or_default(),
+            amount: event
+                .amount
+                .map(|amount| crate::money::field(amount, &event.currency))
+                .unwrap_or_default(),
+            direction: event
+                .amount
+                .map_or(crate::money::Direction::Income, crate::money::Direction::of)
+                .key()
+                .to_owned(),
         }
     }
 }
@@ -132,11 +155,13 @@ pub(super) struct Checked {
     pub(super) ends: Option<Date>,
     pub(super) repeat: Option<(i32, &'static str)>,
     pub(super) place: Option<i64>,
+    pub(super) amount: Option<i64>,
 }
 
 // The draft checked: a title, a start, an end not before it, a rule from
-// the list, and one of `places` (the account's own) or none.
-pub(super) fn check(draft: &Draft, places: &[i64]) -> Result<Checked, Refusal> {
+// the list, one of `places` (the account's own) or none, and an amount in
+// `currency` (income unless marked a cost) or none.
+pub(super) fn check(draft: &Draft, places: &[i64], currency: &str) -> Result<Checked, Refusal> {
     let refuse = |field, message| Err(Refusal { field, message });
     let title = match crate::todos::clean(&draft.title) {
         Ok(title) => title,
@@ -200,12 +225,19 @@ pub(super) fn check(draft: &Draft, places: &[i64]) -> Result<Checked, Refusal> {
             None => return refuse("place", "Pick a place from the list."),
         },
     };
+    let amount = crate::money::check(
+        &draft.amount,
+        &draft.direction,
+        crate::money::Direction::Income,
+        currency,
+    )?;
     Ok(Checked {
         title,
         starts,
         ends,
         repeat,
         place,
+        amount,
     })
 }
 
@@ -224,6 +256,8 @@ mod tests {
             repeat_unit: every.map(|(_, unit)| unit.to_owned()),
             place_id: None,
             place: None,
+            amount: None,
+            currency: "GBP".to_owned(),
         })
     }
 
@@ -324,8 +358,9 @@ mod tests {
             repeat_unit: unit.to_owned(),
             repeat_every: every.to_owned(),
             place: place.to_owned(),
+            ..Draft::default()
         };
-        let field = |d: Draft| check(&d, &[7]).err().map(|r| r.field);
+        let field = |d: Draft| check(&d, &[7], "GBP").err().map(|r| r.field);
         assert_eq!(field(draft("2027-02-03", "2027-02-08", "", "", "7")), None);
         assert_eq!(field(draft("", "", "", "", "")), Some("starts"));
         assert_eq!(
@@ -369,8 +404,8 @@ mod tests {
             Some("ends"),
             "a leap year's longer"
         );
-        let same_day =
-            check(&draft("2027-02-03", "2027-02-03", "", "", ""), &[]).map_err(|_| "refused")?;
+        let same_day = check(&draft("2027-02-03", "2027-02-03", "", "", ""), &[], "GBP")
+            .map_err(|_| "refused")?;
         assert_eq!(
             same_day.ends, None,
             "ending the day it starts is a single day"

@@ -10,7 +10,7 @@ mod web;
 #[cfg(test)]
 mod tests;
 
-pub use store::{Db, session_store, ssh_owner};
+pub use store::{Db, currency, session_store, ssh_owner};
 pub use web::Owner;
 
 // What an SSH screen says to a visitor it doesn't know.
