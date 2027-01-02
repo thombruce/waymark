@@ -4,6 +4,7 @@ use sherwood::form::Marks;
 use time::Date;
 
 use super::model::{Draft, Event};
+use crate::money::Direction;
 use crate::places::Place;
 use crate::todos::Refusal;
 use crate::todos::repeat::Unit;
@@ -29,12 +30,21 @@ pub(super) fn details(event: &Event, start: Date, today: Date) -> Markup {
         @if let (Some(id), Some(place)) = (event.place_id, &event.place) {
             " " small data-place { "at " a href=(format!("/places/{id}")) { (place) } }
         }
+        @if let Some(money) = event.money() {
+            " " small data-amount { (money) }
+        }
     }
 }
 
-// The event's fields: a refusal's message, then title, dates, how it
-// repeats and where, the refused one marked and focused.
-pub(super) fn fields(draft: &Draft, problem: Option<Refusal>, places: &[Place]) -> Markup {
+// The event's fields: a refusal's message (the amount's in its fieldset),
+// then title, dates, how it repeats, where and its amount in `currency`
+// (income by default), the refused one marked and focused.
+pub(super) fn fields(
+    draft: &Draft,
+    problem: Option<Refusal>,
+    places: &[Place],
+    currency: &str,
+) -> Markup {
     let title_marks = Marks::of(problem, "title");
     let starts_marks = Marks::of(problem, "starts");
     let ends_marks = Marks::of(problem, "ends");
@@ -43,7 +53,7 @@ pub(super) fn fields(draft: &Draft, problem: Option<Refusal>, places: &[Place]) 
     let place_marks = Marks::of(problem, "place");
     let unit = draft.repeat_unit.trim();
     html! {
-        @if let Some(problem) = problem {
+        @if let Some(problem) = problem.filter(|p| p.field != "amount") {
             (problem.error())
         }
         label for="title" { "Title" }
@@ -85,5 +95,7 @@ pub(super) fn fields(draft: &Draft, problem: Option<Refusal>, places: &[Place]) 
                 }
             }
         }
+        // An event's amount is income by default (a salary).
+        (crate::money::fields(currency, &draft.amount, &draft.direction, Direction::Income, problem))
     }
 }

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT e.id, e.title, e.starts, e.ends, e.repeat_every, e.repeat_unit,\n                  e.place_id, p.name::text AS \"place?\"\n           FROM events e LEFT JOIN places p ON p.id = e.place_id AND p.user_id = e.user_id\n           WHERE e.user_id = $1 ORDER BY e.starts, e.id",
+  "query": "SELECT e.id, e.title, e.starts, e.ends, e.repeat_every, e.repeat_unit,\n                  e.place_id, p.name::text AS \"place?\", e.amount, u.currency\n           FROM events e LEFT JOIN places p ON p.id = e.place_id AND p.user_id = e.user_id\n               JOIN users u ON u.id = e.user_id\n           WHERE e.user_id = $1 ORDER BY e.starts, e.id",
   "describe": {
     "columns": [
       {
@@ -85,6 +85,28 @@
         "name": "place?",
         "type_info": "Text",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "amount",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "amount"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "currency",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "currency"
+          }
+        }
       }
     ],
     "parameters": {
@@ -100,8 +122,10 @@
       true,
       true,
       true,
-      null
+      null,
+      true,
+      false
     ]
   },
-  "hash": "8892f62985e9e8b888494be0f0c398f831b656e5c637f75b3c4c730052a75d84"
+  "hash": "49eef18a514e914205631edca80e4c0ef122e1ec7c6a23b066e573ce62f47b8d"
 }

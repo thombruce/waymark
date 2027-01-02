@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO events (user_id, title, starts, ends, repeat_every, repeat_unit, place_id)\n         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+  "query": "INSERT INTO events (user_id, title, starts, ends, repeat_every, repeat_unit, place_id, amount)\n         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
   "describe": {
     "columns": [
       {
@@ -23,6 +23,7 @@
         "Date",
         "Int4",
         "Text",
+        "Int8",
         "Int8"
       ]
     },
@@ -30,5 +31,5 @@
       false
     ]
   },
-  "hash": "f59ddacddb0ffc1c459d924cb41a2495da6048fa303e433e92c76b78b8e4c93a"
+  "hash": "931cdb8bcb1482a0e82acaafae3f86f71198d48a1e3e233e24a8cb395515caf0"
 }

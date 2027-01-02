@@ -156,6 +156,65 @@ pub fn field(amount: i64, currency: &str) -> String {
     }
 }
 
+// A form's amount and direction, checked: none, or minor units signed by
+// the direction (`default` when the form names none: a todo's a cost, an
+// event's income). A refusal names the `amount` field.
+pub fn check(
+    amount: &str,
+    direction: &str,
+    default: Direction,
+    currency: &str,
+) -> Result<Option<i64>, sherwood::form::Refusal> {
+    let refused = |message| sherwood::form::Refusal {
+        field: "amount",
+        message,
+    };
+    let amount = parse(amount, currency).map_err(refused)?;
+    let direction = Direction::from_form(direction, default);
+    amount
+        .map(|amount| {
+            direction
+                .sign(amount)
+                .ok_or_else(|| refused("That's too large an amount."))
+        })
+        .transpose()
+}
+
+// The "Amount (optional)" fieldset: a refusal's message first (at its
+// field), the amount in `currency`, and which way, `default` unless the
+// draft says otherwise. Empty saves none.
+pub fn fields(
+    currency: &str,
+    amount: &str,
+    direction: &str,
+    default: Direction,
+    problem: Option<sherwood::form::Refusal>,
+) -> maud::Markup {
+    let marks = sherwood::form::Marks::of(problem, "amount");
+    let direction = Direction::from_form(direction, default);
+    maud::html! {
+        fieldset {
+            legend { "Amount (optional)" }
+            @if let Some(problem) = problem.filter(|p| p.field == "amount") {
+                (problem.error())
+            }
+            label for="amount" { "In " (currency) }
+            input id="amount" name="amount" value=(amount) inputmode="decimal"
+                autocomplete="off" placeholder="12.50"
+                autofocus[marks.focus]
+                aria-invalid=[marks.invalid] aria-describedby=[marks.described];
+            @for (value, label) in [(Direction::Cost, "A cost"), (Direction::Income, "Income")] {
+                @let id = format!("direction-{}", value.key());
+                div {
+                    input type="radio" id=(id) name="direction" value=(value.key())
+                        checked[direction == value];
+                    label for=(id) { (label) }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Direction, field, format, parse};

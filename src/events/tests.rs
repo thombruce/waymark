@@ -252,7 +252,7 @@ async fn an_update_is_the_accounts_own() -> TestResult {
         repeat_every: "1".to_owned(),
         ..super::model::Draft::default()
     };
-    let checked = super::model::check(&draft, &[]).map_err(|_| "refused")?;
+    let checked = super::model::check(&draft, &[], "GBP").map_err(|_| "refused")?;
     assert!(!super::store::update(&pool, bob, 1, &checked).await?);
     assert_eq!(
         count(&pool, "SELECT COUNT(*) FROM events WHERE title = 'Party'").await?,
@@ -586,5 +586,145 @@ async fn the_calendar_shows_events_on_their_days() -> TestResult {
         .next()
         .unwrap_or_default();
     assert_eq!(grid.matches("/events/2").count(), 2, "{grid}");
+    Ok(())
+}
+
+// An event's amount: income unless marked a cost (a salary, a concert);
+// shown back on its form, in the list, on its page, on the calendar (grid
+// and agenda) and over SSH; every occurrence has it.
+#[tokio::test]
+async fn events_carry_an_amount() -> TestResult {
+    let pool = database().await?;
+    let app = app_on(pool.clone()).await?;
+    let today = crate::dates::today();
+    let send = |uri: &str, form: String| {
+        let (app, uri) = (app.clone(), uri.to_owned());
+        async move { Ok::<_, BoxError>(app.oneshot(post(&uri, &form, false)?).await?) }
+    };
+    let page = |uri: &str| {
+        let (app, uri) = (app.clone(), uri.to_owned());
+        async move { body_string(app.oneshot(get(&uri)?).await?).await }
+    };
+    // A monthly salary: no direction named, so income.
+    let res = send(
+        "/events",
+        format!(
+            "{}&amount=2400",
+            form("Salary", &today.to_string(), "", "month", "")
+        ),
+    )
+    .await?;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let event = page("/events/1").await?;
+    assert!(
+        event.contains("<small data-amount>+£2,400.00</small>"),
+        "{event}"
+    );
+    let list = page("/events").await?;
+    assert!(
+        list.contains("<small data-amount>+£2,400.00</small>"),
+        "{list}"
+    );
+    let calendar = page("/calendar").await?;
+    assert!(
+        calendar.contains("<small data-amount>+£2,400.00</small>"),
+        "{calendar}"
+    );
+    let next_month = crate::calendar::month_param(
+        crate::calendar::start_of(today)
+            .checked_add(time::Duration::days(40))
+            .ok_or("date")?,
+    );
+    let later = page(&format!("/calendar?month={next_month}")).await?;
+    assert!(
+        later.contains("<small data-amount>+£2,400.00</small>"),
+        "every occurrence: {later}"
+    );
+    let form_page = page("/events/1/edit").await?;
+    assert!(
+        form_page.contains(r#"name="amount" value="2400.00""#),
+        "{form_page}"
+    );
+    assert!(
+        form_page.contains(r#"value="income" checked"#),
+        "{form_page}"
+    );
+    let text = crate::calendar::text(crate::testing::ssh(&pool, Some("ada")).await?).await?;
+    let lines: Vec<String> = text.lines.iter().map(ToString::to_string).collect();
+    assert!(
+        lines.iter().any(|l| l == "  ◆ Salary · +£2,400.00"),
+        "{lines:?}"
+    );
+
+    Ok(())
+}
+
+// An event's form: marked a cost, it says so; a bad amount refused at its
+// field, the draft kept; edited, the new one saved.
+#[tokio::test]
+async fn an_events_amount_is_checked_and_edited() -> TestResult {
+    let pool = database().await?;
+    let app = app_on(pool).await?;
+    let today = crate::dates::today();
+    let send = |uri: &str, form: String| {
+        let (app, uri) = (app.clone(), uri.to_owned());
+        async move { Ok::<_, BoxError>(app.oneshot(post(&uri, &form, false)?).await?) }
+    };
+    let page = |uri: &str| {
+        let (app, uri) = (app.clone(), uri.to_owned());
+        async move { body_string(app.oneshot(get(&uri)?).await?).await }
+    };
+    // A concert, marked a cost; a bad amount refused at its field, the draft kept.
+    send(
+        "/events",
+        format!(
+            "{}&amount=45&direction=cost",
+            form("Concert", &today.to_string(), "", "", "")
+        ),
+    )
+    .await?;
+    assert!(
+        page("/events/1")
+            .await?
+            .contains("<small data-amount>£45.00</small>")
+    );
+    let res = send(
+        "/events/1/edit",
+        format!(
+            "{}&amount=4.555&direction=cost",
+            form("Concert", &today.to_string(), "", "", "")
+        ),
+    )
+    .await?;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let refused = body_string(res).await?;
+    assert!(refused.contains(r#"value="cost" checked"#), "{refused}");
+    assert_eq!(
+        refused.matches(r#"id="amount-error""#).count(),
+        1,
+        "in its fieldset only: {refused}"
+    );
+    let fieldset = refused
+        .split("<legend>Amount (optional)</legend>")
+        .nth(1)
+        .unwrap_or_default();
+    assert!(
+        fieldset.starts_with(r#"<div id="amount-error" role="alert">"#),
+        "{refused}"
+    );
+    // Edited: the new amount saved.
+    send(
+        "/events/1/edit",
+        format!(
+            "{}&amount=50&direction=cost",
+            form("Concert", &today.to_string(), "", "", "")
+        ),
+    )
+    .await?;
+    assert!(
+        page("/events/1")
+            .await?
+            .contains("<small data-amount>£50.00</small>")
+    );
     Ok(())
 }

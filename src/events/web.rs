@@ -11,7 +11,7 @@ use time::Date;
 use super::html::{details, fields, row};
 use super::model::{Draft, Event, check};
 use super::store::{all, find, insert, remove, update};
-use crate::accounts::Owner;
+use crate::accounts::{self, Owner};
 use crate::dates;
 use crate::db::Pool;
 use crate::pages::Section;
@@ -48,9 +48,13 @@ async fn events_page(
     problem: Option<Refusal>,
 ) -> Response {
     let read = async {
-        Ok::<_, crate::db::Error>((all(pool, owner).await?, places::all(pool, owner).await?))
+        Ok::<_, crate::db::Error>((
+            all(pool, owner).await?,
+            places::all(pool, owner).await?,
+            accounts::currency(pool, owner).await?,
+        ))
     };
-    let (events, places) = match read.await {
+    let (events, places, currency) = match read.await {
         Ok(read) => read,
         Err(err) => return SECTION.unavailable(content, &err),
     };
@@ -89,17 +93,22 @@ async fn events_page(
         }
         h2 { "New event" }
         form method="post" action="/events" {
-            (fields(draft, problem, &places))
+            (fields(draft, problem, &places, &currency))
             button { "Save" }
         }
     };
     (status, Html(page("Events", &body, content))).into_response()
 }
 
-// The draft checked against the account's places.
-fn checked(draft: &Draft, places: &[Place]) -> Result<super::model::Checked, Refusal> {
+// The draft checked against the account's places, its amount in the
+// account's currency.
+fn checked(
+    draft: &Draft,
+    places: &[Place],
+    currency: &str,
+) -> Result<super::model::Checked, Refusal> {
     let ids: Vec<i64> = places.iter().map(|place| place.id).collect();
-    check(draft, &ids)
+    check(draft, &ids, currency)
 }
 
 // POST /events: save a new one, then its page.
@@ -109,11 +118,17 @@ pub async fn add(
     content: SiteContent,
     Form(draft): Form<Draft>,
 ) -> Response {
-    let places = match places::all(&pool, owner).await {
-        Ok(places) => places,
+    let read = async {
+        Ok::<_, crate::db::Error>((
+            places::all(&pool, owner).await?,
+            accounts::currency(&pool, owner).await?,
+        ))
+    };
+    let (places, currency) = match read.await {
+        Ok(read) => read,
         Err(err) => return SECTION.unavailable(&content, &err),
     };
-    let event = match checked(&draft, &places) {
+    let event = match checked(&draft, &places, &currency) {
         Ok(event) => event,
         Err(refusal) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
@@ -175,11 +190,13 @@ pub async fn here(
     Html(page(&event.title, &body, &content)).into_response()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn edit_page(
     content: &SiteContent,
     id: i64,
     draft: &Draft,
     places: &[Place],
+    currency: &str,
     problem: Option<Refusal>,
     status: StatusCode,
 ) -> Response {
@@ -187,7 +204,7 @@ fn edit_page(
     let body = html! {
         h1 { "Edit event" }
         form method="post" action=(action("edit")) {
-            (fields(draft, problem, places))
+            (fields(draft, problem, places, currency))
             button { "Save" }
             " "
             a href=(format!("/events/{id}")) { "Cancel" }
@@ -218,6 +235,7 @@ pub async fn edit(
             id,
             &Draft::of(&event),
             &places,
+            &event.currency,
             None,
             StatusCode::OK,
         ),
@@ -235,21 +253,29 @@ pub async fn save(
     Form(draft): Form<Draft>,
 ) -> Response {
     let read = async {
-        let Some(_) = find(&pool, owner, id).await? else {
+        let Some(event) = find(&pool, owner, id).await? else {
             return Ok(None);
         };
-        Ok::<_, crate::db::Error>(Some(places::all(&pool, owner).await?))
+        Ok::<_, crate::db::Error>(Some((event.currency, places::all(&pool, owner).await?)))
     };
-    let places = match read.await {
-        Ok(Some(places)) => places,
+    let (currency, places) = match read.await {
+        Ok(Some(read)) => read,
         Ok(None) => return gone(&content),
         Err(err) => return SECTION.unavailable(&content, &err),
     };
-    let event = match checked(&draft, &places) {
+    let event = match checked(&draft, &places, &currency) {
         Ok(event) => event,
         Err(refusal) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
-            return edit_page(&content, id, &draft, &places, Some(refusal), status);
+            return edit_page(
+                &content,
+                id,
+                &draft,
+                &places,
+                &currency,
+                Some(refusal),
+                status,
+            );
         }
     };
     match update(&pool, owner, id, &event).await {
