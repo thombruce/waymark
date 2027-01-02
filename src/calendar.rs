@@ -59,11 +59,13 @@ pub async fn show(
         Ok::<_, crate::db::Error>((
             todos,
             crate::events::on_days(&pool, owner, first, last).await?,
+            todos::repeating(&pool, owner).await?,
         ))
     };
     match read.await {
-        Ok((todos, events)) => {
-            let body = calendar(first, last, today, &todos, &events);
+        Ok((todos, events, repeating)) => {
+            let expected = projected(&repeating, today, (first, last));
+            let body = calendar(first, last, today, &todos, &events, &expected);
             let title = month_name(first);
             Html(page(&title, &body, &content)).into_response()
         }
@@ -138,11 +140,36 @@ fn by_day(todos: &[Todo]) -> BTreeMap<Date, Vec<&Todo>> {
 // A day's events: id, title and amount said (`events::on_days`).
 type Events = BTreeMap<Date, Vec<crate::events::DayEvent>>;
 
-fn calendar(first: Date, last: Date, today: Date, todos: &[Todo], events: &Events) -> Markup {
+// Each day's projected copies of repeating todos (`todos::Repeating`), in
+// the list's order.
+type Expected<'a> = BTreeMap<Date, Vec<&'a todos::Repeating>>;
+
+fn projected(repeating: &[todos::Repeating], today: Date, window: (Date, Date)) -> Expected<'_> {
+    let mut days: Expected<'_> = BTreeMap::new();
+    for todo in repeating {
+        for day in todo.upcoming(today, window) {
+            days.entry(day).or_default().push(todo);
+        }
+    }
+    days
+}
+
+fn calendar(
+    first: Date,
+    last: Date,
+    today: Date,
+    todos: &[Todo],
+    events: &Events,
+    expected: &Expected<'_>,
+) -> Markup {
     let days = by_day(todos);
-    // The agenda's days: any with an event or a todo.
-    let agenda: std::collections::BTreeSet<Date> =
-        days.keys().chain(events.keys()).copied().collect();
+    // The agenda's days: any with an event, a todo or one expected.
+    let agenda: std::collections::BTreeSet<Date> = days
+        .keys()
+        .chain(events.keys())
+        .chain(expected.keys())
+        .copied()
+        .collect();
     // No months before year 1 (dates start there).
     let previous = first
         .previous_day()
@@ -187,6 +214,7 @@ fn calendar(first: Date, last: Date, today: Date, todos: &[Todo], events: &Event
                                         time datetime=(date) { (date.day()) }
                                         (day_events(events.get(&date), true))
                                         (day_todos(days.get(&date), true))
+                                        (day_expected(expected.get(&date), true))
                                     },
                                     None => td {},
                                 }
@@ -210,6 +238,7 @@ fn calendar(first: Date, last: Date, today: Date, todos: &[Todo], events: &Event
                             }
                             (day_events(events.get(day), false))
                             (day_todos(days.get(day), false))
+                            (day_expected(expected.get(day), false))
                         }
                     }
                 }
@@ -262,6 +291,28 @@ fn day_todos(todos: Option<&Vec<&Todo>>, cut: bool) -> Markup {
     }
 }
 
+// A day's projected copies: not tickable (none exists yet), quieter, each
+// linking to its open copy's edit page; a list named "Expected", so it's
+// heard apart from the todos (the ↻ isn't read out).
+fn day_expected(todos: Option<&Vec<&todos::Repeating>>, cut: bool) -> Markup {
+    html! {
+        @if let Some(todos) = todos {
+            ul aria-label="Expected" data-projected {
+                @for todo in todos {
+                    li {
+                        a href=(format!("/todos/{}/edit", todo.id)) title=[cut.then_some(&todo.title)] {
+                            span aria-hidden="true" { "↻ " } (todo.title)
+                        }
+                        @if let Some(money) = todo.money() {
+                            " " small data-amount { (money) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // The calendar over SSH: this month's agenda (the screen has no state of its
 // own to page through months with; the web does that).
 pub async fn text(ctx: ScreenContext<Pool>) -> Result<Text<'static>, crate::db::Error> {
@@ -273,16 +324,25 @@ pub async fn text(ctx: ScreenContext<Pool>) -> Result<Text<'static>, crate::db::
     let first = start_of(today);
     let todos = todos::due_between(&pool, owner, first, end_of(first)).await?;
     let events = crate::events::on_days(&pool, owner, first, end_of(first)).await?;
+    let repeating = todos::repeating(&pool, owner).await?;
+    let expected = projected(&repeating, today, (first, end_of(first)));
     let days = by_day(&todos);
-    let agenda: std::collections::BTreeSet<Date> =
-        days.keys().chain(events.keys()).copied().collect();
+    let agenda: std::collections::BTreeSet<Date> = days
+        .keys()
+        .chain(events.keys())
+        .chain(expected.keys())
+        .copied()
+        .collect();
     let dim = Style::default().add_modifier(Modifier::DIM);
     let mut lines = vec![
         Line::styled(
             month_name(first),
             Style::default().add_modifier(Modifier::BOLD),
         ),
-        Line::styled("This month's events, and todos by due date.", dim),
+        Line::styled(
+            "This month's events, todos by due date, and repeats expected (↻).",
+            dim,
+        ),
         Line::default(),
     ];
     if agenda.is_empty() {
@@ -312,6 +372,13 @@ pub async fn text(ctx: ScreenContext<Pool>) -> Result<Text<'static>, crate::db::
             } else {
                 Line::from(line)
             });
+        }
+        // Expected: no number, as there's nothing yet to act on.
+        for todo in expected.get(day).into_iter().flatten() {
+            let money = todo
+                .money()
+                .map_or_else(String::new, |money| format!(" · {money}"));
+            lines.push(Line::styled(format!("  ↻ {}{money}", todo.title), dim));
         }
     }
     Ok(Text::from(lines))

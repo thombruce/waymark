@@ -276,3 +276,37 @@ pub struct TodoAtPlace {
     // kind and not by the place itself.
     pub via: Vec<String>,
 }
+
+// An open repeating todo, as the calendar projects it: its title, its
+// open copy's date, its rule and the series' first date (its day of the
+// month), and its amount. Only top-level todos repeat.
+pub struct Repeating {
+    pub id: i64,
+    pub title: String,
+    pub due: Date,
+    pub repeat_every: Option<i64>,
+    pub repeat_unit: Option<String>,
+    pub repeat_from: Option<String>,
+    pub first: Option<Date>,
+    pub amount: Option<i64>,
+    pub currency: String,
+}
+
+impl Repeating {
+    // The days its copies will come on, from `since` through `until`.
+    pub fn upcoming(&self, today: Date, window: (Date, Date)) -> Vec<Date> {
+        Repeat::from_columns(
+            self.repeat_every,
+            self.repeat_unit.as_deref(),
+            self.repeat_from.as_deref(),
+        )
+        .map_or_else(Vec::new, |rule| {
+            rule.upcoming(self.due, self.first, today, window)
+        })
+    }
+
+    pub fn money(&self) -> Option<String> {
+        self.amount
+            .map(|amount| crate::money::format(amount, &self.currency))
+    }
+}

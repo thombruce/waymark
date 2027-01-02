@@ -279,6 +279,12 @@ a:has(> s) {
   font-weight: var(--font-weight-bold);
 }
 
+/* Expected copies of repeating todos: quieter, as nothing's there yet. */
+[data-projected],
+[data-projected] a {
+  color: var(--color-muted);
+}
+
 #agenda > ul {
   list-style: none;
   padding: 0;

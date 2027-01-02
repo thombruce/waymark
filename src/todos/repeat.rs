@@ -127,6 +127,37 @@ impl Repeat {
         }
     }
 
+    // The dates a series' copies will come on after the open one's (`due`),
+    // from `since` through `until`: what ticking each on its day would make
+    // (`next`, the series' day as `roll` works it out from `first`, the
+    // series' first copy's date), starting from what ticking now makes, so
+    // an owed one overdue projects the slots it still owes. None for "after
+    // done", whose dates wait on the tick. ponytail: 10,000 steps at most
+    // (a daily series owed 27 years back); projected, never stored.
+    pub fn upcoming(
+        self,
+        due: Date,
+        first: Option<Date>,
+        today: Date,
+        (since, until): (Date, Date),
+    ) -> Vec<Date> {
+        if self.from == From::Done {
+            return Vec::new();
+        }
+        let mut next = self.next(Some(due), series_day(Some(due), first, today), today);
+        let mut dates = Vec::new();
+        for _ in 0..10_000 {
+            let Some(date) = next.filter(|date| *date <= until) else {
+                break;
+            };
+            if date >= since {
+                dates.push(date);
+            }
+            next = self.next(Some(date), series_day(Some(date), first, date), date);
+        }
+        dates
+    }
+
     // About how many intervals from `from` to `to`, rounded down, less one
     // (a month's slot on a clamped day can fall either side of `to` in its
     // month): a count of slots all on or before `to`.
@@ -411,6 +442,65 @@ mod tests {
                 "{due} {rule:?}"
             );
         }
+        Ok(())
+    }
+
+    // Projected: a monthly rent owed since March, in April, is still due on
+    // the 1st (April's) then May's; skipping, only after today; the 31st
+    // clamped then back; nothing after done, or past the window.
+    #[test]
+    fn upcoming_is_what_ticking_would_make() -> TestResult {
+        let d = |text| parse(text).ok_or("date");
+        let window = |a, b| Ok::<_, &str>((d(a)?, d(b)?));
+        let today = d("2027-04-10")?;
+        let monthly = every(1, Unit::Month);
+        assert_eq!(
+            monthly.upcoming(
+                d("2027-03-01")?,
+                None,
+                today,
+                window("2027-04-01", "2027-05-31")?
+            ),
+            [d("2027-04-01")?, d("2027-05-01")?]
+        );
+        assert_eq!(
+            skipping(1, Unit::Month).upcoming(
+                d("2027-03-01")?,
+                None,
+                today,
+                window("2027-04-01", "2027-05-31")?
+            ),
+            [d("2027-05-01")?]
+        );
+        assert_eq!(
+            monthly.upcoming(
+                d("2027-01-31")?,
+                Some(d("2027-01-31")?),
+                d("2027-01-31")?,
+                window("2027-02-01", "2027-04-30")?
+            ),
+            [d("2027-02-28")?, d("2027-03-31")?, d("2027-04-30")?]
+        );
+        let after = Repeat {
+            every: 1,
+            unit: Unit::Week,
+            from: From::Done,
+        };
+        assert!(
+            after
+                .upcoming(today, None, today, window("2027-04-01", "2027-05-31")?)
+                .is_empty()
+        );
+        // A weekly one, in its window only (the 17th before it, 1 May after).
+        assert_eq!(
+            every(1, Unit::Week).upcoming(
+                d("2027-04-10")?,
+                None,
+                today,
+                window("2027-04-20", "2027-04-30")?
+            ),
+            [d("2027-04-24")?]
+        );
         Ok(())
     }
 }

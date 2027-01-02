@@ -2093,3 +2093,128 @@ async fn every_owes_each_slot_unless_skipping() -> TestResult {
     assert!(list.contains("↻ every week, missed ones skipped"), "{list}");
     Ok(())
 }
+
+// Projected: a monthly rent shows on the calendar's months to come, quiet
+// ("Expected", ↻), with its amount and a link to its open copy, never
+// where a real copy is; ticked, the copy made is real and projections
+// start after it. "After done" and sub-tasks aren't projected.
+#[tokio::test]
+async fn the_calendar_projects_repeats() -> TestResult {
+    let pool = database().await?;
+    let app = app_on(pool.clone()).await?;
+    let today = crate::dates::today();
+    let this = today.replace_day(1)?;
+    let month = |n: i64| -> Result<time::Date, BoxError> {
+        let mut first = this;
+        for _ in 0..n {
+            first = first
+                .checked_add(time::Duration::days(40))
+                .ok_or("date")?
+                .replace_day(1)?;
+        }
+        Ok(first)
+    };
+    let expected = |uri: String| {
+        let app = app.clone();
+        async move {
+            let page = body_string(app.oneshot(get(&uri)?).await?).await?;
+            // The grid's lists (the agenda repeats them).
+            let grid = page
+                .split(r#"<section id="agenda""#)
+                .next()
+                .unwrap_or_default();
+            let lists: Vec<String> = grid
+                .split(r#"<ul aria-label="Expected" data-projected>"#)
+                .skip(1)
+                .filter_map(|rest| rest.split("</ul>").next().map(str::to_owned))
+                .collect();
+            Ok::<_, BoxError>(lists)
+        }
+    };
+    let at = |n: i64| -> Result<String, BoxError> {
+        let first = month(n)?;
+        Ok(format!(
+            "/calendar?month={}-{:02}",
+            first.year(),
+            u8::from(first.month())
+        ))
+    };
+    exec(
+        &pool,
+        &format!(
+            "INSERT INTO todos (user_id, title, position, due, repeat_every, repeat_unit, repeat_from, amount)
+             VALUES (1, 'Rent', 1, '{this}', 1, 'month', 'due', -85000),
+                    (1, 'Water plants', 2, '{today}', 1, 'week', 'done', NULL);
+             -- A sub-task never repeats on its own (the edit page gives it
+             -- no rule); one that somehow had one isn't projected either.
+             INSERT INTO todos (user_id, title, position, parent_id, due, repeat_every, repeat_unit, repeat_from)
+             VALUES (1, 'Transfer', 1, 1, '{this}', 1, 'month', 'due');"
+        ),
+    )
+    .await?;
+    assert!(
+        expected(at(0)?).await?.is_empty(),
+        "its own month has the real one"
+    );
+    let next = expected(at(1)?).await?;
+    assert_eq!(
+        next,
+        [
+            r#"<li><a href="/todos/1/edit" title="Rent"><span aria-hidden="true">↻ </span>Rent</a> <small data-amount>£850.00</small></li>"#
+        ],
+        "the 1st of next month"
+    );
+    assert_eq!(expected(at(2)?).await?.len(), 1, "and the month after");
+    // The agenda (phones) lists the day too.
+    let page = body_string(app.clone().oneshot(get(&at(1)?)?).await?).await?;
+    let agenda = page
+        .split(r#"<section id="agenda""#)
+        .nth(1)
+        .unwrap_or_default();
+    assert!(
+        agenda.contains(r#"<ul aria-label="Expected" data-projected>"#),
+        "{agenda}"
+    );
+
+    // Ticked: next month's copy is real, so only the month after projects.
+    super::set_done(&pool, crate::testing::ADA, 1, true).await?;
+    assert!(expected(at(1)?).await?.is_empty());
+    let later = expected(at(2)?).await?;
+    let copy = super::next_copy(&pool, crate::testing::ADA, 1)
+        .await?
+        .ok_or("copy")?;
+    assert!(
+        later
+            .first()
+            .is_some_and(|li| li.contains(&format!(r#"href="/todos/{copy}/edit""#))),
+        "{later:?}"
+    );
+    Ok(())
+}
+
+// Over SSH, this month's agenda says what's expected, dimmed, unnumbered.
+#[tokio::test]
+async fn the_terminal_calendar_projects_repeats() -> TestResult {
+    let pool = database().await?;
+    let today = crate::dates::today();
+    let this = today.replace_day(1)?;
+    // Owed daily since before the month: every day of it expected.
+    let due = this.checked_sub(time::Duration::days(10)).ok_or("date")?;
+    exec(
+        &pool,
+        &format!(
+            "INSERT INTO todos (user_id, title, position, due, repeat_every, repeat_unit, repeat_from, amount)
+             VALUES (1, 'Pills', 1, '{due}', 1, 'day', 'due', -120)"
+        ),
+    )
+    .await?;
+    let text = crate::calendar::text(crate::testing::ssh(&pool, Some("ada")).await?).await?;
+    let lines: Vec<String> = text.lines.iter().map(ToString::to_string).collect();
+    let days = this.month().length(this.year());
+    assert_eq!(
+        lines.iter().filter(|l| *l == "  ↻ Pills · £1.20").count(),
+        usize::from(days),
+        "{lines:?}"
+    );
+    Ok(())
+}
