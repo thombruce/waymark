@@ -9,6 +9,7 @@ on:
     # `**.md`: content pages are Markdown embedded in the binary. Tag pushes
     # ignore path filters, so a release always runs. PRs have no filter.
     paths-ignore:
+      - 'CHANGELOG.md'
       - 'CLAUDE.md'
       - 'README.md'
       - '.gitignore'
@@ -86,6 +87,10 @@ jobs:
       # stops here.
       - run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
       - run: test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+      # And only the newest release: an older tag's run (pushed late, or
+      # re-run) would roll the app back, silently without a migration
+      # between.
+      - run: test "$GITHUB_REF_NAME" = "$(git tag -l 'v*' --sort=-v:refname | head -n 1)"
       # Pinned to a commit (the 1.5 release): this job holds the deploy
       # token, so a moving ref would run whatever lands there next.
       - uses: superfly/flyctl-actions/setup-flyctl@fc53c09e1bc3be6f54706524e3b82c4f462f77be # 1.5
