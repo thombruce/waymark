@@ -3,10 +3,13 @@ name: CI
 on:
   push:
     branches: [main]
-    # Skip check + deploy for docs-only pushes to main. Listed by name, not
-    # `**.md`: content pages are Markdown embedded in the binary, so a
-    # content change must still deploy. PRs (below) have no filter.
+    # A release: a `v*` tag on a commit on main deploys it (below).
+    tags: ['v*']
+    # Skip the checks for docs-only pushes to main. Listed by name, not
+    # `**.md`: content pages are Markdown embedded in the binary. Tag pushes
+    # ignore path filters, so a release always runs. PRs have no filter.
     paths-ignore:
+      - 'CHANGELOG.md'
       - 'CLAUDE.md'
       - 'README.md'
       - '.gitignore'
@@ -63,19 +66,31 @@ jobs:
       # would (sqlx-cli in CI) if that ever bites.
       - run: touch src/db.rs && SQLX_OFFLINE=true cargo check --locked --all-targets
 
-  # Merging to main deploys, once switched on: the repository variable
-  # FLY_DEPLOY set to `on` and the FLY_API_TOKEN secret (a deploy token for
-  # the app, `fly tokens create deploy`). fly.toml's release_command runs
-  # `waymark migrate` first, so a failed migration stops the deploy before
-  # traffic moves. One at a time (`concurrency`).
+  # A release deploys: a `v*` tag (`v0.2.0`), once switched on (the
+  # repository variable FLY_DEPLOY set to `on` and the FLY_API_TOKEN secret,
+  # a deploy token for the app, `fly tokens create deploy`). Merging to main
+  # only checks, so features gather on main until a release. fly.toml's
+  # release_command runs `waymark migrate` first, so a failed migration
+  # stops the deploy before traffic moves. One at a time (`concurrency`).
   deploy:
     name: Deploy
     needs: check
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.FLY_DEPLOY == 'on'
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.FLY_DEPLOY == 'on'
     runs-on: ubuntu-latest
     concurrency: deploy-group
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      # Only what's on main goes live, as the version it says it is: a tag
+      # on a branch's commit, or naming another version than Cargo.toml's,
+      # stops here.
+      - run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - run: test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+      # And only the newest release: an older tag's run (pushed late, or
+      # re-run) would roll the app back, silently without a migration
+      # between.
+      - run: test "$GITHUB_REF_NAME" = "$(git tag -l 'v*' --sort=-v:refname | head -n 1)"
       # Pinned to a commit (the 1.5 release): this job holds the deploy
       # token, so a moving ref would run whatever lands there next.
       - uses: superfly/flyctl-actions/setup-flyctl@fc53c09e1bc3be6f54706524e3b82c4f462f77be # 1.5
