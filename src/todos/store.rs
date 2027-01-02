@@ -42,7 +42,7 @@ macro_rules! select_todos {
                    repeat_every AS "repeat_every?", repeat_unit AS "repeat_unit?",
                    repeat_from AS "repeat_from?", series_id AS "series_id?",
                    stage AS "stage!", done_on AS "done_on?", event_id AS "event_id?", event AS "event?",
-                   parent_event AS "parent_event?", depth AS "depth!"
+                   parent_event AS "parent_event?", depth AS "depth!", current AS "current!"
                FROM "# + $rest
             $(, $arg)*
         )
@@ -613,6 +613,22 @@ pub async fn for_event(pool: &Pool, owner: Owner, event: i64) -> Result<Vec<Todo
          ORDER BY list_path",
         owner.id(),
         event
+    )
+    .fetch_all(pool)
+    .await
+}
+
+// Every current todo, as `todos`, and with them the history ticked after
+// `since` (a repeating todo's ticked copy is history the moment its next
+// exists; its sub-tasks, under it, stay out), in list order: the board's
+// Done and the list's today.
+pub async fn with_done_since(pool: &Pool, owner: Owner, since: Date) -> Result<Vec<Todo>, Error> {
+    select_todos!(
+        "todo_rows($1) WHERE current
+            OR (done AND NOT under_history AND done_on > $2)
+         ORDER BY list_path",
+        owner.id(),
+        since
     )
     .fetch_all(pool)
     .await

@@ -24,8 +24,9 @@ async function setUp(elt) {
       // Only across columns: order within one is the list's.
       sort: false,
       animation: 150,
-      // A card's link and buttons still click.
-      filter: "a, button",
+      // A card's link and buttons still click; history (a repeating todo's
+      // ticked copy, no id) doesn't move.
+      filter: "a, button, [data-history]",
       preventOnFilter: false,
       onAdd(event) {
         const id = event.item.dataset.id;

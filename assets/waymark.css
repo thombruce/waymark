@@ -44,6 +44,11 @@ main > form {
   cursor: pointer;
 }
 
+/* Today's ticked copy of a repeating todo: nothing to click. */
+#todos li[data-history] > label {
+  cursor: default;
+}
+
 /* Sub-tasks: a <details> last in the row (so keyboard and reading order are
    the row's own controls, then its sub-tasks). Where ::details-content
    works, the details box goes (display: contents), so its summary, "2 of 5

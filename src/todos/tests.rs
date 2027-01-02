@@ -988,12 +988,14 @@ async fn repeating_todos_come_again_when_ticked() -> TestResult {
         .await?;
     let list = body_string(res).await?;
     assert!(list.starts_with(r#"<section id="todos">"#), "{list}");
-    // The cursor on the next one's checkbox (the ticked one's is gone).
+    // The cursor on the next one's checkbox; the ticked one (history) in
+    // view above it, today, without a form of its own.
     assert!(
         list.contains(r#"id="done-2" name="done" autocomplete="off" autofocus"#),
         "{list}"
     );
-    assert_eq!(titles(&app).await?, ["Bins"]);
+    assert_eq!(titles(&app).await?, ["Bins", "Bins"]);
+    assert!(list.contains(r#"<li id="todo-1" data-history>"#), "{list}");
     assert!(
         list.contains(&format!(r#"<time datetime="{next_week}">"#)),
         "{list}"
@@ -1071,10 +1073,17 @@ async fn after_done_repeats_carry_their_sub_tasks() -> TestResult {
         .oneshot(post("/todos/1/done", "done=on", false)?)
         .await?;
     // The next: due in three days, its sub-tasks back, none ticked;
-    // the done one and its sub-tasks are history.
+    // the done one is history (in view today, above its next) and its
+    // sub-tasks with it (off the list).
     assert_eq!(
         titles(&app).await?,
-        ["Pick up groceries", "Milk", "Bread", "Post the letter"]
+        [
+            "Pick up groceries",
+            "Pick up groceries",
+            "Milk",
+            "Bread",
+            "Post the letter"
+        ]
     );
     let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
     assert!(
@@ -1111,6 +1120,9 @@ async fn history_stays_out_of_the_way() -> TestResult {
     app.clone()
         .oneshot(post("/todos/2/done", "done=on", false)?)
         .await?;
+    // Ticked before today: history, off the list (today's stays in view,
+    // `todays_ticked_copy_stays_on_the_list`).
+    crate::testing::exec(&pool, "UPDATE todos SET done_on = done_on - 1 WHERE id = 2").await?;
     assert_eq!(titles(&app).await?, ["X", "S", "Y"]);
     // Moves skip the hidden history (it shares the new copy's place).
     app.clone()
@@ -1778,5 +1790,44 @@ async fn history_is_one_rule() -> TestResult {
     )
     .await?;
     assert_eq!(disagree, 0, "on any row");
+    Ok(())
+}
+
+// The list keeps today's ticks in view, a repeating todo's ticked copy
+// (history) beside its next: drawn ticked and struck, with nothing to do
+// and no id for a drag; yesterday's copy off the list.
+#[tokio::test]
+async fn todays_ticked_copy_stays_on_the_list() -> TestResult {
+    let pool = crate::testing::database().await?;
+    let app = app_on(pool.clone()).await?;
+    for title in ["Read", "Old"] {
+        super::insert(&pool, crate::testing::ADA, title, None).await?;
+    }
+    crate::testing::exec(
+        &pool,
+        "UPDATE todos SET repeat_every = 1, repeat_unit = 'day', repeat_from = 'done'",
+    )
+    .await?;
+    for id in [1, 2] {
+        super::set_done(&pool, crate::testing::ADA, id, true).await?;
+    }
+    crate::testing::exec(&pool, "UPDATE todos SET done_on = done_on - 1 WHERE id = 2").await?;
+    let list = body_string(app.oneshot(get("/todos")?).await?).await?;
+    let row = list.split(r#"<li id="todo-1""#).nth(1).unwrap_or_default();
+    let row = row.split("</li>").next().unwrap_or_default();
+    assert!(row.starts_with(" data-history>"), "no data-id: {row}");
+    assert!(
+        row.contains("checked disabled") && row.contains("<s>Read</s>"),
+        "{row}"
+    );
+    assert!(
+        !row.contains("<form") && !row.contains("data-handle"),
+        "{row}"
+    );
+    assert!(
+        list.find(r#"<li id="todo-1""#) < list.find(r#"<li id="todo-3""#),
+        "beside its next: {list}"
+    );
+    assert!(!list.contains(r#"<li id="todo-2""#), "yesterday's: {list}");
     Ok(())
 }

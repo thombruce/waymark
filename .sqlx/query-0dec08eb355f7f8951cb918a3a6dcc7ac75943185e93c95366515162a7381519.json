@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id AS \"id!\", title AS \"title!\", done AS \"done!\", due AS \"due?\",\n                   place_ids AS \"place_ids!\", places AS \"places!\", kind_ids AS \"kind_ids!\",\n                   kinds AS \"kinds!\", parent_id AS \"parent_id?\", parent AS \"parent?\",\n                   effective_due AS \"effective_due?\", effective_place_ids AS \"effective_place_ids!\",\n                   effective_kinds AS \"effective_kinds!\",\n                   parent_places AS \"parent_places!\", parent_kinds AS \"parent_kinds!\",\n                   repeat_every AS \"repeat_every?\", repeat_unit AS \"repeat_unit?\",\n                   repeat_from AS \"repeat_from?\", series_id AS \"series_id?\",\n                   stage AS \"stage!\", done_on AS \"done_on?\", event_id AS \"event_id?\", event AS \"event?\",\n                   parent_event AS \"parent_event?\", depth AS \"depth!\"\n               FROM todo_rows($1) WHERE ($2 = ANY(effective_place_ids)\n            OR effective_kind_ids && ARRAY(SELECT kind_id FROM place_kinds WHERE place_id = $2))\n         AND current\n         ORDER BY list_path",
+  "query": "SELECT id AS \"id!\", title AS \"title!\", done AS \"done!\", due AS \"due?\",\n                   place_ids AS \"place_ids!\", places AS \"places!\", kind_ids AS \"kind_ids!\",\n                   kinds AS \"kinds!\", parent_id AS \"parent_id?\", parent AS \"parent?\",\n                   effective_due AS \"effective_due?\", effective_place_ids AS \"effective_place_ids!\",\n                   effective_kinds AS \"effective_kinds!\",\n                   parent_places AS \"parent_places!\", parent_kinds AS \"parent_kinds!\",\n                   repeat_every AS \"repeat_every?\", repeat_unit AS \"repeat_unit?\",\n                   repeat_from AS \"repeat_from?\", series_id AS \"series_id?\",\n                   stage AS \"stage!\", done_on AS \"done_on?\", event_id AS \"event_id?\", event AS \"event?\",\n                   parent_event AS \"parent_event?\", depth AS \"depth!\", current AS \"current!\"\n               FROM todo_rows($1) WHERE effective_event_id = $2 AND current\n         ORDER BY list_path",
   "describe": {
     "columns": [
       {
@@ -152,6 +152,12 @@
         "name": "depth!",
         "type_info": "Int4",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 25,
+        "name": "current!",
+        "type_info": "Bool",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -185,8 +191,9 @@
       null,
       null,
       null,
+      null,
       null
     ]
   },
-  "hash": "79435252a5a5b15d649467a7ce1eec3e50d803732d8665685306953f43748d6e"
+  "hash": "0dec08eb355f7f8951cb918a3a6dcc7ac75943185e93c95366515162a7381519"
 }
