@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id AS \"id!\", title AS \"title!\", done AS \"done!\", due AS \"due?\",\n                   place_ids AS \"place_ids!\", places AS \"places!\", kind_ids AS \"kind_ids!\",\n                   kinds AS \"kinds!\", parent_id AS \"parent_id?\", parent AS \"parent?\",\n                   effective_due AS \"effective_due?\", effective_place_ids AS \"effective_place_ids!\",\n                   effective_kinds AS \"effective_kinds!\",\n                   parent_places AS \"parent_places!\", parent_kinds AS \"parent_kinds!\",\n                   repeat_every AS \"repeat_every?\", repeat_unit AS \"repeat_unit?\",\n                   repeat_from AS \"repeat_from?\", series_id AS \"series_id?\",\n                   stage AS \"stage!\", done_on AS \"done_on?\", event_id AS \"event_id?\", event AS \"event?\",\n                   parent_event AS \"parent_event?\", depth AS \"depth!\", current AS \"current!\",\n                   amount AS \"amount?\", currency AS \"currency!\",\n                   starts AS \"starts?\", effective_starts AS \"effective_starts?\"\n               FROM todo_rows($1) WHERE effective_due BETWEEN $2 AND $3 AND NOT under_history\n         ORDER BY effective_due, list_path",
+  "query": "SELECT id AS \"id!\", title AS \"title!\", done AS \"done!\", due AS \"due?\",\n                   place_ids AS \"place_ids!\", places AS \"places!\", kind_ids AS \"kind_ids!\",\n                   kinds AS \"kinds!\", parent_id AS \"parent_id?\", parent AS \"parent?\",\n                   effective_due AS \"effective_due?\", effective_place_ids AS \"effective_place_ids!\",\n                   effective_kinds AS \"effective_kinds!\",\n                   parent_places AS \"parent_places!\", parent_kinds AS \"parent_kinds!\",\n                   repeat_every AS \"repeat_every?\", repeat_unit AS \"repeat_unit?\",\n                   repeat_from AS \"repeat_from?\", repeat_on AS \"repeat_on?\", series_id AS \"series_id?\",\n                   stage AS \"stage!\", done_on AS \"done_on?\", event_id AS \"event_id?\", event AS \"event?\",\n                   parent_event AS \"parent_event?\", depth AS \"depth!\", current AS \"current!\",\n                   amount AS \"amount?\", currency AS \"currency!\",\n                   starts AS \"starts?\", effective_starts AS \"effective_starts?\"\n               FROM todo_rows($1) WHERE current\n            OR (done AND NOT under_history AND done_on > $2)\n         ORDER BY list_path",
   "describe": {
     "columns": [
       {
@@ -113,72 +113,78 @@
       },
       {
         "ordinal": 18,
+        "name": "repeat_on?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 19,
         "name": "series_id?",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 19,
+        "ordinal": 20,
         "name": "stage!",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 20,
+        "ordinal": 21,
         "name": "done_on?",
         "type_info": "Date",
         "origin": "Expression"
       },
       {
-        "ordinal": 21,
+        "ordinal": 22,
         "name": "event_id?",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 22,
+        "ordinal": 23,
         "name": "event?",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 23,
+        "ordinal": 24,
         "name": "parent_event?",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 24,
+        "ordinal": 25,
         "name": "depth!",
         "type_info": "Int4",
         "origin": "Expression"
       },
       {
-        "ordinal": 25,
+        "ordinal": 26,
         "name": "current!",
         "type_info": "Bool",
         "origin": "Expression"
       },
       {
-        "ordinal": 26,
+        "ordinal": 27,
         "name": "amount?",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 27,
+        "ordinal": 28,
         "name": "currency!",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 28,
+        "ordinal": 29,
         "name": "starts?",
         "type_info": "Date",
         "origin": "Expression"
       },
       {
-        "ordinal": 29,
+        "ordinal": 30,
         "name": "effective_starts?",
         "type_info": "Date",
         "origin": "Expression"
@@ -187,7 +193,6 @@
     "parameters": {
       "Left": [
         "Int8",
-        "Date",
         "Date"
       ]
     },
@@ -221,8 +226,9 @@
       null,
       null,
       null,
+      null,
       null
     ]
   },
-  "hash": "ab25c04975d914b2a5d8baeef147c63af90fca0b37437e70f4caac4d81d8ec8b"
+  "hash": "8daf41adf201c50729b42dd53b39c240ab6919d8674ccee97f201373853a7876"
 }

@@ -34,6 +34,8 @@
 -- `starts` (not before: a todo not meant to be done yet) and
 -- `effective_starts`, the latest of its own and its ancestors' (a sub-task
 -- can't start before its todo; NULLs ignored) (20270102000005_todos_starts).
+-- `repeat_on`: 'last' for months and years on the month's last day, else
+-- NULL (20270102000006_repeat_on).
 CREATE FUNCTION todo_rows(owner BIGINT) RETURNS TABLE (
     id BIGINT, title TEXT, done BOOLEAN, done_on DATE, due DATE, "position" BIGINT,
     place_ids BIGINT[], places TEXT[], kind_ids BIGINT[], kinds TEXT[],
@@ -43,7 +45,8 @@ CREATE FUNCTION todo_rows(owner BIGINT) RETURNS TABLE (
     repeat_every BIGINT, repeat_unit TEXT, repeat_from TEXT, series_id BIGINT,
     under_history BOOLEAN, current BOOLEAN, list_path BIGINT[], user_id BIGINT, stage TEXT,
     event_id BIGINT, effective_event_id BIGINT, event TEXT, parent_event TEXT,
-    depth INTEGER, amount BIGINT, currency TEXT, starts DATE, effective_starts DATE
+    depth INTEGER, amount BIGINT, currency TEXT, starts DATE, effective_starts DATE,
+    repeat_on TEXT
 )
 LANGUAGE sql STABLE
 BEGIN ATOMIC
@@ -113,7 +116,7 @@ BEGIN ATOMIC
         t.repeat_every, t.repeat_unit, t.repeat_from, t.series_id,
         tr.under_history, NOT tr.history AND NOT tr.under_history, tr.list_path, t.user_id, t.stage,
         t.event_id, tr.event_id, e.title, pe.title,
-        tr.depth, t.amount, u.currency, t.starts, tr.starts
+        tr.depth, t.amount, u.currency, t.starts, tr.starts, t.repeat_on
     FROM tree tr
         JOIN todos t ON t.id = tr.id AND t.user_id = todo_rows.owner
         JOIN users u ON u.id = todo_rows.owner

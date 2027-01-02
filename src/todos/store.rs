@@ -40,7 +40,7 @@ macro_rules! select_todos {
                    effective_kinds AS "effective_kinds!",
                    parent_places AS "parent_places!", parent_kinds AS "parent_kinds!",
                    repeat_every AS "repeat_every?", repeat_unit AS "repeat_unit?",
-                   repeat_from AS "repeat_from?", series_id AS "series_id?",
+                   repeat_from AS "repeat_from?", repeat_on AS "repeat_on?", series_id AS "series_id?",
                    stage AS "stage!", done_on AS "done_on?", event_id AS "event_id?", event AS "event?",
                    parent_event AS "parent_event?", depth AS "depth!", current AS "current!",
                    amount AS "amount?", currency AS "currency!",
@@ -185,7 +185,7 @@ pub async fn update(
     let saved = sqlx::query!(
         "UPDATE todos SET title = $1, due = $2,
              repeat_every = $3, repeat_unit = $4, repeat_from = $5, event_id = $8, amount = $9,
-             starts = $10
+             starts = $10, repeat_on = $11
          WHERE id = $6 AND user_id = $7",
         title,
         due,
@@ -196,7 +196,8 @@ pub async fn update(
         owner.id(),
         event,
         amount,
-        starts
+        starts,
+        repeat.and_then(Repeat::on_column)
     )
     .execute(&mut *tx)
     .await?;
@@ -340,7 +341,8 @@ pub async fn toggle_done(pool: &Pool, owner: Owner, id: i64) -> Result<bool, Err
 async fn roll(conn: &mut PgConnection, owner: Owner, id: i64, today: Date) -> Result<(), Error> {
     let ticked = sqlx::query!(
         "SELECT title, due, parent_id, position,
-                repeat_every, repeat_unit, repeat_from, series_id, event_id, amount, starts
+                repeat_every, repeat_unit, repeat_from, series_id, event_id, amount, starts,
+                repeat_on
          FROM todos WHERE id = $1 AND user_id = $2",
         id,
         owner.id()
@@ -354,6 +356,7 @@ async fn roll(conn: &mut PgConnection, owner: Owner, id: i64, today: Date) -> Re
         ticked.repeat_every,
         ticked.repeat_unit.as_deref(),
         ticked.repeat_from.as_deref(),
+        ticked.repeat_on.as_deref(),
     );
     let Some(rule) = rule else {
         return Ok(());
@@ -400,8 +403,8 @@ async fn roll(conn: &mut PgConnection, owner: Owner, id: i64, today: Date) -> Re
     let copy = sqlx::query_scalar!(
         "INSERT INTO todos (user_id, title, due, position,
                             repeat_every, repeat_unit, repeat_from, series_id, event_id, amount,
-                            starts)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id",
+                            starts, repeat_on)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id",
         owner.id(),
         ticked.title,
         next,
@@ -412,7 +415,8 @@ async fn roll(conn: &mut PgConnection, owner: Owner, id: i64, today: Date) -> Re
         series,
         ticked.event_id,
         ticked.amount,
-        starts
+        starts,
+        rule.on_column()
     )
     .fetch_one(&mut *conn)
     .await?;
@@ -691,7 +695,7 @@ pub async fn repeating(pool: &Pool, owner: Owner) -> Result<Vec<Repeating>, Erro
     sqlx::query_as!(
         Repeating,
         r#"SELECT t.id, t.title, t.due AS "due!", t.repeat_every::bigint AS repeat_every,
-                  t.repeat_unit, t.repeat_from, f.due AS "first?", t.amount, u.currency
+                  t.repeat_unit, t.repeat_from, t.repeat_on, f.due AS "first?", t.amount, u.currency
            FROM todos t JOIN users u ON u.id = t.user_id
                -- A first copy never ticked has no series yet: its own date,
                -- as `roll` takes it.

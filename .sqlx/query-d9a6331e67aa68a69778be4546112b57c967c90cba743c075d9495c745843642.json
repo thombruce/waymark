@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT e.id, e.title, e.starts, e.ends, e.repeat_every, e.repeat_unit,\n                  e.place_id, p.name::text AS \"place?\", e.amount, u.currency\n           FROM events e LEFT JOIN places p ON p.id = e.place_id AND p.user_id = e.user_id\n               JOIN users u ON u.id = e.user_id\n           WHERE e.id = $1 AND e.user_id = $2",
+  "query": "SELECT e.id, e.title, e.starts, e.ends, e.repeat_every, e.repeat_unit, e.repeat_on,\n                  e.place_id, p.name::text AS \"place?\", e.amount, u.currency\n           FROM events e LEFT JOIN places p ON p.id = e.place_id AND p.user_id = e.user_id\n               JOIN users u ON u.id = e.user_id\n           WHERE e.id = $1 AND e.user_id = $2",
   "describe": {
     "columns": [
       {
@@ -71,6 +71,17 @@
       },
       {
         "ordinal": 6,
+        "name": "repeat_on",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "events",
+            "name": "repeat_on"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
         "name": "place_id",
         "type_info": "Int8",
         "origin": {
@@ -81,13 +92,13 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "place?",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "amount",
         "type_info": "Int8",
         "origin": {
@@ -98,7 +109,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "currency",
         "type_info": "Text",
         "origin": {
@@ -123,10 +134,11 @@
       true,
       true,
       true,
+      true,
       null,
       true,
       false
     ]
   },
-  "hash": "cfdb1014dff87a15a0f84c7af9ff9625e81463888bae6418cf95809472a92a26"
+  "hash": "d9a6331e67aa68a69778be4546112b57c967c90cba743c075d9495c745843642"
 }

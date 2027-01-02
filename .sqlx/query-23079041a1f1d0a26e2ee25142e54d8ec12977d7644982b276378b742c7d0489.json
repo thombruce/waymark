@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT e.id, e.title, e.starts, e.ends, e.repeat_every, e.repeat_unit,\n                  e.place_id, p.name::text AS \"place?\", e.amount, u.currency\n           FROM events e LEFT JOIN places p ON p.id = e.place_id AND p.user_id = e.user_id\n               JOIN users u ON u.id = e.user_id\n           WHERE e.user_id = $1 ORDER BY e.starts, e.id",
+  "query": "SELECT t.id, t.title, t.due AS \"due!\", t.repeat_every::bigint AS repeat_every,\n                  t.repeat_unit, t.repeat_from, t.repeat_on, f.due AS \"first?\", t.amount, u.currency\n           FROM todos t JOIN users u ON u.id = t.user_id\n               -- A first copy never ticked has no series yet: its own date,\n               -- as `roll` takes it.\n               LEFT JOIN todos f ON f.id = COALESCE(t.series_id, t.id) AND f.user_id = t.user_id\n           WHERE t.user_id = $1 AND t.parent_id IS NULL AND NOT t.done\n               AND t.repeat_from IN ('due', 'skip') AND t.due IS NOT NULL\n           ORDER BY t.position, t.id",
   "describe": {
     "columns": [
       {
@@ -9,7 +9,7 @@
         "type_info": "Int8",
         "origin": {
           "Table": {
-            "table": "events",
+            "table": "todos",
             "name": "id"
           }
         }
@@ -20,71 +20,76 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "events",
+            "table": "todos",
             "name": "title"
           }
         }
       },
       {
         "ordinal": 2,
-        "name": "starts",
+        "name": "due!",
         "type_info": "Date",
         "origin": {
           "Table": {
-            "table": "events",
-            "name": "starts"
+            "table": "todos",
+            "name": "due"
           }
         }
       },
       {
         "ordinal": 3,
-        "name": "ends",
-        "type_info": "Date",
-        "origin": {
-          "Table": {
-            "table": "events",
-            "name": "ends"
-          }
-        }
-      },
-      {
-        "ordinal": 4,
         "name": "repeat_every",
-        "type_info": "Int4",
+        "type_info": "Int8",
         "origin": {
           "Table": {
-            "table": "events",
+            "table": "todos",
             "name": "repeat_every"
           }
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 4,
         "name": "repeat_unit",
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "events",
+            "table": "todos",
             "name": "repeat_unit"
           }
         }
       },
       {
-        "ordinal": 6,
-        "name": "place_id",
-        "type_info": "Int8",
+        "ordinal": 5,
+        "name": "repeat_from",
+        "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "events",
-            "name": "place_id"
+            "table": "todos",
+            "name": "repeat_from"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "repeat_on",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "todos",
+            "name": "repeat_on"
           }
         }
       },
       {
         "ordinal": 7,
-        "name": "place?",
-        "type_info": "Text",
-        "origin": "Expression"
+        "name": "first?",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "todos",
+            "name": "due"
+          }
+        }
       },
       {
         "ordinal": 8,
@@ -92,7 +97,7 @@
         "type_info": "Int8",
         "origin": {
           "Table": {
-            "table": "events",
+            "table": "todos",
             "name": "amount"
           }
         }
@@ -117,15 +122,15 @@
     "nullable": [
       false,
       false,
-      false,
       true,
       true,
       true,
       true,
-      null,
+      true,
+      true,
       true,
       false
     ]
   },
-  "hash": "49eef18a514e914205631edca80e4c0ef122e1ec7c6a23b066e573ce62f47b8d"
+  "hash": "23079041a1f1d0a26e2ee25142e54d8ec12977d7644982b276378b742c7d0489"
 }

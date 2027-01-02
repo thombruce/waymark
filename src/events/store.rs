@@ -13,7 +13,7 @@ use crate::db::{self, Error, Pool};
 pub(super) async fn all(pool: &Pool, owner: Owner) -> Result<Vec<Event>, Error> {
     sqlx::query_as!(
         Event,
-        r#"SELECT e.id, e.title, e.starts, e.ends, e.repeat_every, e.repeat_unit,
+        r#"SELECT e.id, e.title, e.starts, e.ends, e.repeat_every, e.repeat_unit, e.repeat_on,
                   e.place_id, p.name::text AS "place?", e.amount, u.currency
            FROM events e LEFT JOIN places p ON p.id = e.place_id AND p.user_id = e.user_id
                JOIN users u ON u.id = e.user_id
@@ -88,7 +88,7 @@ pub async fn on_days(
 pub(super) async fn find(pool: &Pool, owner: Owner, id: i64) -> Result<Option<Event>, Error> {
     sqlx::query_as!(
         Event,
-        r#"SELECT e.id, e.title, e.starts, e.ends, e.repeat_every, e.repeat_unit,
+        r#"SELECT e.id, e.title, e.starts, e.ends, e.repeat_every, e.repeat_unit, e.repeat_on,
                   e.place_id, p.name::text AS "place?", e.amount, u.currency
            FROM events e LEFT JOIN places p ON p.id = e.place_id AND p.user_id = e.user_id
                JOIN users u ON u.id = e.user_id
@@ -105,8 +105,9 @@ pub(super) async fn insert(pool: &Pool, owner: Owner, event: &Checked) -> Result
     let mut tx = pool.begin().await?;
     db::write_lock(&mut tx, owner).await?;
     let id = sqlx::query_scalar!(
-        "INSERT INTO events (user_id, title, starts, ends, repeat_every, repeat_unit, place_id, amount)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+        "INSERT INTO events (user_id, title, starts, ends, repeat_every, repeat_unit, place_id, amount,
+                             repeat_on)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
         owner.id(),
         event.title,
         event.starts,
@@ -114,7 +115,8 @@ pub(super) async fn insert(pool: &Pool, owner: Owner, event: &Checked) -> Result
         event.repeat.map(|(every, _)| every),
         event.repeat.map(|(_, unit)| unit),
         event.place,
-        event.amount
+        event.amount,
+        event.repeat_on
     )
     .fetch_one(&mut *tx)
     .await?;
@@ -133,7 +135,7 @@ pub(super) async fn update(
     db::write_lock(&mut tx, owner).await?;
     let saved = sqlx::query!(
         "UPDATE events SET title = $1, starts = $2, ends = $3, repeat_every = $4,
-                repeat_unit = $5, place_id = $6, amount = $9
+                repeat_unit = $5, place_id = $6, amount = $9, repeat_on = $10
          WHERE id = $7 AND user_id = $8",
         event.title,
         event.starts,
@@ -143,7 +145,8 @@ pub(super) async fn update(
         event.place,
         id,
         owner.id(),
-        event.amount
+        event.amount,
+        event.repeat_on
     )
     .execute(&mut *tx)
     .await?;

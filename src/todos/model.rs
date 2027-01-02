@@ -45,6 +45,7 @@ pub struct Todo {
     pub repeat_every: Option<i64>,
     pub repeat_unit: Option<String>,
     pub repeat_from: Option<String>,
+    pub repeat_on: Option<String>,
     pub series_id: Option<i64>,
     // Its stage before done, "todo" or "doing" (the board's columns), kept
     // while it's done, to go back to; and the day it was ticked.
@@ -119,6 +120,7 @@ impl Todo {
             self.repeat_every,
             self.repeat_unit.as_deref(),
             self.repeat_from.as_deref(),
+            self.repeat_on.as_deref(),
         )
     }
 
@@ -169,6 +171,8 @@ pub struct Draft {
     pub repeat_from: String,
     pub repeat_every: String,
     pub repeat_unit: String,
+    // "last" for the month's last day (the edit page's checkbox).
+    pub repeat_on: String,
     // The edit page's event, an event's id or empty for none.
     pub event: String,
     // The edit page's amount, positive ("12.50", empty for none), and
@@ -189,6 +193,7 @@ impl Draft {
                 "title" => draft.title = value,
                 "due" => draft.due = value,
                 "repeat_from" => draft.repeat_from = value,
+                "repeat_on" => draft.repeat_on = value,
                 "starts" => draft.starts = value,
                 "repeat_every" => draft.repeat_every = value,
                 "repeat_unit" => draft.repeat_unit = value,
@@ -307,6 +312,7 @@ pub struct Repeating {
     pub repeat_every: Option<i64>,
     pub repeat_unit: Option<String>,
     pub repeat_from: Option<String>,
+    pub repeat_on: Option<String>,
     pub first: Option<Date>,
     pub amount: Option<i64>,
     pub currency: String,
@@ -319,6 +325,7 @@ impl Repeating {
             self.repeat_every,
             self.repeat_unit.as_deref(),
             self.repeat_from.as_deref(),
+            self.repeat_on.as_deref(),
         )
         .map_or_else(Vec::new, |rule| {
             rule.upcoming(self.due, self.first, today, window)

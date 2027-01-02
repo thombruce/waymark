@@ -2779,3 +2779,87 @@ async fn waiting_todos_at_the_edges() -> TestResult {
     assert!(lines.iter().any(|l| l == "Nothing to do now."), "{lines:?}");
     Ok(())
 }
+
+// On the month's last day: offered on the edit page, refused but for
+// months and years from a month's last day, shown on the row, and kept by
+// the next copy (30 April, then 31 May); an event likewise.
+#[tokio::test]
+async fn a_rule_keeps_to_the_months_last_day() -> TestResult {
+    let pool = database().await?;
+    let app = app_on(pool.clone()).await?;
+    let save = |uri: &'static str, form: &'static str| {
+        let app = app.clone();
+        async move { Ok::<_, BoxError>(app.oneshot(post(uri, form, false)?).await?) }
+    };
+    super::insert(&pool, crate::testing::ADA, "Rent", None).await?;
+    let refused = save(
+        "/todos/1/edit",
+        "title=Rent&due=2027-04-29&repeat_from=due&repeat_every=1&repeat_unit=month&repeat_on=last",
+    )
+    .await?;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let page = body_string(refused).await?;
+    assert!(
+        page.contains("Give it a month's last day as its date first."),
+        "{page}"
+    );
+    assert!(
+        page.contains(
+            r#"id="repeat_on" name="repeat_on" value="last" checked autofocus aria-invalid="true""#
+        ),
+        "{page}"
+    );
+    let weekly = save(
+        "/todos/1/edit",
+        "title=Rent&due=2027-04-30&repeat_from=due&repeat_every=1&repeat_unit=week&repeat_on=last",
+    )
+    .await?;
+    assert_eq!(weekly.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let res = save(
+        "/todos/1/edit",
+        "title=Rent&due=2027-04-30&repeat_from=due&repeat_every=1&repeat_unit=month&repeat_on=last",
+    )
+    .await?;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let form = body_string(app.clone().oneshot(get("/todos/1/edit")?).await?).await?;
+    assert!(form.contains(r#"value="last" checked"#), "{form}");
+    let list = body_string(app.clone().oneshot(get("/todos")?).await?).await?;
+    assert!(
+        list.contains("↻ every month, on its last day</small>"),
+        "{list}"
+    );
+    super::set_done(&pool, crate::testing::ADA, 1, true).await?;
+    let copy = super::next_copy(&pool, crate::testing::ADA, 1)
+        .await?
+        .ok_or("copy")?;
+    assert_eq!(
+        count(&pool, &format!("SELECT count(*) FROM todos WHERE id = {copy} AND due = '2027-05-31' AND repeat_on = 'last'")).await?,
+        1,
+        "31 May, still on the last day"
+    );
+
+    let res = save(
+        "/events",
+        "title=Payday&starts=2027-04-30&ends=&repeat_unit=month&repeat_every=1&place=&repeat_on=last",
+    )
+    .await?;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let may = body_string(app.clone().oneshot(get("/calendar?month=2027-05")?).await?).await?;
+    let grid = may
+        .split(r#"<section id="agenda""#)
+        .next()
+        .unwrap_or_default();
+    assert!(
+        grid.contains(
+            r#"<time datetime="2027-05-31">31</time><ul aria-label="Events" data-events>"#
+        ),
+        "{grid}"
+    );
+    let refused = save(
+        "/events",
+        "title=Payday&starts=2027-04-29&ends=&repeat_unit=month&repeat_every=1&place=&repeat_on=last",
+    )
+    .await?;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    Ok(())
+}

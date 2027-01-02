@@ -13,6 +13,7 @@ pub(super) struct Event {
     pub(super) ends: Option<Date>,
     pub(super) repeat_every: Option<i32>,
     pub(super) repeat_unit: Option<String>,
+    pub(super) repeat_on: Option<String>,
     pub(super) place_id: Option<i64>,
     pub(super) place: Option<String>,
     // What it brings in or costs (`money`): minor units, signed, in the
@@ -35,6 +36,7 @@ impl Event {
             self.repeat_unit.as_deref(),
             // Occurrences come round whether or not anything was done.
             Some(repeat::From::Skip.column()),
+            self.repeat_on.as_deref(),
         )
     }
 
@@ -117,6 +119,8 @@ pub struct Draft {
     // "" for not repeating.
     pub(super) repeat_unit: String,
     pub(super) repeat_every: String,
+    // "last" for the month's last day.
+    pub(super) repeat_on: String,
     // "" for nowhere, else a place's id.
     pub(super) place: String,
     // Positive ("2400", empty for none), and which way: `income`, an
@@ -132,6 +136,7 @@ impl Draft {
             starts: event.starts.to_string(),
             ends: event.ends.map(|ends| ends.to_string()).unwrap_or_default(),
             repeat_unit: event.repeat_unit.clone().unwrap_or_default(),
+            repeat_on: event.repeat_on.clone().unwrap_or_default(),
             repeat_every: event
                 .repeat_every
                 .map_or_else(|| "1".to_owned(), |every| every.to_string()),
@@ -155,6 +160,8 @@ pub(super) struct Checked {
     pub(super) starts: Date,
     pub(super) ends: Option<Date>,
     pub(super) repeat: Option<(i32, &'static str)>,
+    // "last" (months and years from a month's last day), or none.
+    pub(super) repeat_on: Option<&'static str>,
     pub(super) place: Option<i64>,
     pub(super) amount: Option<i64>,
 }
@@ -216,9 +223,26 @@ pub(super) fn check(draft: &Draft, places: &[i64], currency: &str) -> Result<Che
             if length >= gap {
                 return refuse("ends", "End it before it comes round again.");
             }
-            Some((every, unit.column()))
+            Some((every, unit))
         }
     };
+    // The month's last day: months and years, from a month's last day.
+    let repeat_on = match (draft.repeat_on.trim() == "last", repeat) {
+        (false, _) => None,
+        (true, Some((_, unit))) if unit.counts_months() => {
+            if starts.day() != starts.month().length(starts.year()) {
+                return refuse("repeat_on", "Start it on a month's last day first.");
+            }
+            Some("last")
+        }
+        (true, _) => {
+            return refuse(
+                "repeat_on",
+                "Only months and years keep to a month's last day.",
+            );
+        }
+    };
+    let repeat = repeat.map(|(every, unit)| (every, unit.column()));
     let place = match draft.place.trim() {
         "" => None,
         place => match place.parse::<i64>().ok().filter(|id| places.contains(id)) {
@@ -237,6 +261,7 @@ pub(super) fn check(draft: &Draft, places: &[i64], currency: &str) -> Result<Che
         starts,
         ends,
         repeat,
+        repeat_on,
         place,
         amount,
     })
@@ -255,6 +280,7 @@ mod tests {
             ends: ends.and_then(dates::parse),
             repeat_every: every.map(|(n, _)| n),
             repeat_unit: every.map(|(_, unit)| unit.to_owned()),
+            repeat_on: None,
             place_id: None,
             place: None,
             amount: None,
