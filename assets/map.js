@@ -112,4 +112,6 @@ htmx.on("htmx:beforeCleanupElement", (event) => {
 });
 // Arriving by a boosted link, this module can run after htmx has already
 // fired its load event for the new page, so set up what's there now too.
+// (On a first load both may run: harmless, as `view` keeps one map a box
+// and the pins are cleared and redrawn.)
 if (document.getElementById("map-day")) update(false);

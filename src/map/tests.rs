@@ -186,7 +186,7 @@ async fn the_map_moves_by_day_not_by_scrubbing() -> TestResult {
     let (app, _) = shops().await?;
     let page = body_string(app.oneshot(get("/map")?).await?).await?;
     assert!(
-        !page.contains("day-slider") && !page.contains("data-offset"),
+        !page.contains(r#"type="range""#) && !page.contains("data-offset"),
         "{page}"
     );
     assert!(
