@@ -303,7 +303,9 @@ async fn reorder(
             StatusCode::OK,
             &Draft::default(),
             None,
-            false,
+            // The cursor stays on the ↑/↓ used (htmx, by its id), its
+            // section open.
+            Focus::Near(id),
         )
         .await
     } else {

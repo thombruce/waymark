@@ -2492,20 +2492,28 @@ async fn starts_at_the_edges() -> TestResult {
         list.contains(r#"id="done-1" name="done" checked autocomplete="off" autofocus"#),
         "{list}"
     );
+    // Milk ↑ past the done-early Rent, ↓ back past it; Rent, done, ↓ past
+    // Milk: each side check counts done as started.
+    let at = |id: i64| {
+        let pool = pool.clone();
+        async move {
+            count(
+                &pool,
+                &format!("SELECT position FROM todos WHERE id = {id}"),
+            )
+            .await
+        }
+    };
     app.clone().oneshot(post("/todos/2/up", "", false)?).await?;
-    assert_eq!(
-        count(&pool, "SELECT position FROM todos WHERE id = 2").await?,
-        1,
-        "swapped"
-    );
-    // And Rent, done, moves among the started too.
-    app.clone().oneshot(post("/todos/1/up", "", false)?).await?;
-    assert_eq!(
-        count(&pool, "SELECT position FROM todos WHERE id = 1").await?,
-        1,
-        "back"
-    );
-
+    assert_eq!(at(2).await?, 1, "up past it");
+    app.clone()
+        .oneshot(post("/todos/2/down", "", false)?)
+        .await?;
+    assert_eq!(at(2).await?, 2, "down past it");
+    app.clone()
+        .oneshot(post("/todos/1/down", "", false)?)
+        .await?;
+    assert_eq!(at(1).await?, 2, "it moves too");
     // Unticked: back in "Not yet", opened, as the cursor's on it.
     let res = app
         .clone()
@@ -2513,6 +2521,21 @@ async fn starts_at_the_edges() -> TestResult {
         .await?;
     let list = body_string(res).await?;
     assert!(list.contains(r#"<details id="not-yet" open>"#), "{list}");
+    // ↑ there keeps it open (the cursor stays on the button); with all
+    // else waiting, "Nothing to do now."
+    exec(
+        &pool,
+        &format!("UPDATE todos SET starts = '{later}', due = '{later}' WHERE id = 2"),
+    )
+    .await?;
+    let res = app.clone().oneshot(post("/todos/1/up", "", true)?).await?;
+    let list = body_string(res).await?;
+    assert!(list.contains(r#"<details id="not-yet" open>"#), "{list}");
+    assert!(list.contains("<p>Nothing to do now.</p>"), "{list}");
+    assert!(
+        !list.contains("autofocus"),
+        "the cursor stays on the button: {list}"
+    );
 
     // A sub-task's earlier start doesn't start it before its todo.
     let sub = super::insert_subtask(&pool, crate::testing::ADA, 1, "Transfer")

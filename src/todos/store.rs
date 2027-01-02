@@ -240,7 +240,7 @@ pub async fn update(
 }
 
 // Just its due date (the terminal's `w`), so it can't undo a title edited
-// meanwhile; false if it's gone.
+// meanwhile.
 pub async fn set_due(
     pool: &Pool,
     owner: Owner,

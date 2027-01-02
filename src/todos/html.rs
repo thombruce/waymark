@@ -23,12 +23,21 @@ pub fn suggestions_list(titles: &[String], oob: bool) -> Markup {
 
 // Where the cursor goes when the list is drawn: the add form (after an
 // add, a delete, a refusal), a todo's checkbox (a repeating one's next,
-// after ticking it), or nowhere (htmx keeps it on the control used).
+// after ticking it), or nowhere (htmx keeps it on the control used; `Near`
+// a todo's, so its section is drawn open to hold it: a move in "Not yet").
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
     None,
     Form,
     Todo(i64),
+    Near(i64),
+}
+
+impl Focus {
+    // Whether the cursor goes to this todo's row.
+    fn on(self, id: i64) -> bool {
+        self == Self::Todo(id) || self == Self::Near(id)
+    }
 }
 
 impl From<bool> for Focus {
@@ -83,9 +92,9 @@ pub(super) fn list(
             // them; ↑/↓ move among them.
             @if !later.is_empty() {
                 // Open when the cursor goes to one of them (a repeating
-                // todo's next copy, or one just unticked): a hidden
-                // checkbox can't take it.
-                details id="not-yet" open[later.iter().any(|t| focus == Focus::Todo(t.id))] {
+                // todo's next copy, one just unticked, or the ↑/↓ just
+                // used): a hidden control can't take it.
+                details id="not-yet" open[later.iter().any(|t| focus.on(t.id))] {
                     summary { "Not yet (" (later.len()) ")" }
                     ul {
                         @for todo in later {
